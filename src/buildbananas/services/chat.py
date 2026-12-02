@@ -1,0 +1,383 @@
+"""A multi-turn chat with Claude over the Agent SDK, used by task chat (`c`).
+
+No Textual import: the chat dock renders the events sent to `on_event`.
+"""
+
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    Message,
+    ResultMessage,
+    ToolUseBlock,
+)
+from claude_agent_sdk.types import StreamEvent, SystemPromptPreset
+
+from buildbananas.core.jobs import JobState
+from buildbananas.core.models import Comment, Issue, latest_handoff
+from buildbananas.core.stream import BUDGET_SUBTYPE, tool_summary
+from buildbananas.services.runner import (
+    BUILD_ALLOWED,
+    BUILD_BUDGET_USD,
+    BUILD_TOOLS,
+    DESIGN_TOOLS,
+    LINE_LIMIT,
+    MAX_BUDGET_USD,
+)
+from buildbananas.services.worktree import ensure_worktree
+from buildbananas.state.chat_files import ChatRecord, load_chat, save_chat
+from buildbananas.state.files import WriteError
+
+ABORTED = ("aborted_streaming", "aborted_tools")
+CLOSE_GRACE_SECONDS = 10
+
+CHAT_BRIEF = """You are the {role} in a staged workflow. The user wants to talk through the {stage} output of the task below with you: answer their questions and make the changes they ask for. Keep replies short, in markdown. Rewrite the full output only when asked."""
+
+BUILD_RULES = """You are in the task's git worktree. Stay inside it. Do not commit, push or switch branches. The user commits."""
+
+
+class ChatError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class TextChunk:
+    text: str
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    name: str
+    summary: str | None
+
+
+@dataclass(frozen=True)
+class TurnEnded:
+    stopped: bool
+    error: str | None
+    # This chat's spend since it was opened.
+    cost_usd: float
+
+
+@dataclass(frozen=True)
+class Notice:
+    text: str
+
+
+@dataclass(frozen=True)
+class ChatClosed:
+    """Claude went away without being asked to; the chat has to be reopened."""
+
+    error: str
+
+
+ChatEvent = TextChunk | ToolCall | TurnEnded | Notice | ChatClosed
+OnChatEvent = Callable[[ChatEvent], None]
+
+
+class Client(Protocol):
+    async def connect(self) -> None: ...
+    async def query(self, prompt: str) -> None: ...
+    def receive_messages(self) -> AsyncIterator[Message]: ...
+    async def interrupt(self) -> None: ...
+    async def disconnect(self) -> None: ...
+
+
+ClientFactory = Callable[[ClaudeAgentOptions], Client]
+
+
+@dataclass(frozen=True)
+class ChatSetup:
+    cwd: str
+    tools: tuple[str, ...]
+    allowed: tuple[str, ...]
+    budget_usd: float
+    resume: str | None = None
+    fork: bool = False
+    # Appended to the system prompt of a chat that starts fresh.
+    context: str | None = None
+    # What a resumed session's cost total already holds before this chat spends anything.
+    baseline_usd: float = 0.0
+
+
+def chat_options(setup: ChatSetup) -> ClaudeAgentOptions:
+    system_prompt: SystemPromptPreset = {"type": "preset", "preset": "claude_code"}
+    if setup.context:
+        system_prompt["append"] = setup.context
+    # The same limits as the stage run in `runner._start`.
+    return ClaudeAgentOptions(
+        tools=list(setup.tools),
+        allowed_tools=list(setup.allowed),
+        system_prompt=system_prompt,
+        strict_mcp_config=True,
+        permission_mode="dontAsk",
+        resume=setup.resume,
+        fork_session=setup.fork,
+        max_budget_usd=setup.budget_usd,
+        cwd=setup.cwd,
+        include_partial_messages=True,
+        env={"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
+        extra_args={"restricted": None, "disable-slash-commands": None},
+        max_buffer_size=LINE_LIMIT,
+    )
+
+
+class ChatSession:
+    """One Claude session that stays open across turns.
+
+    A message sent while a turn runs steers that turn: Claude reads it after the
+    current tool call and answers both with one result, so there is no queue.
+    """
+
+    def __init__(
+        self,
+        setup: ChatSetup,
+        on_event: OnChatEvent,
+        remember: Callable[[str, float], None] | None = None,
+        client_factory: ClientFactory = ClaudeSDKClient,
+    ) -> None:
+        self.setup = setup
+        self.on_event = on_event
+        self.remember = remember
+        self.client_factory = client_factory
+        self.busy = False
+        self.session_id: str | None = None
+        self.total_usd: float | None = None
+        self._baseline = setup.baseline_usd
+        self._client: Client | None = None
+        self._reader: asyncio.Task[None] | None = None
+        self._closing = False
+        self._lost = False
+
+    @property
+    def open(self) -> bool:
+        return self._client is not None and not self._closing and not self._lost
+
+    @property
+    def cost_usd(self) -> float:
+        if self.total_usd is None:
+            return 0.0
+        return max(0.0, self.total_usd - self._baseline)
+
+    async def start(self) -> None:
+        client = self.client_factory(chat_options(self.setup))
+        try:
+            await client.connect()
+        except Exception as error:
+            raise ChatError(f"Could not start Claude: {error}") from error
+        self._client = client
+        self._reader = asyncio.create_task(self._read(client))
+
+    async def send(self, text: str) -> None:
+        if not self.open or self._client is None:
+            raise ChatError("The chat is closed")
+        if not text.strip():
+            return
+        self.busy = True
+        try:
+            await self._client.query(text)
+        except Exception as error:
+            self.busy = False
+            raise ChatError(f"Could not send: {error}") from error
+
+    async def interrupt(self) -> bool:
+        """Stop the running turn; its end arrives as a stopped `TurnEnded`."""
+        if not self.busy or not self.open or self._client is None:
+            return False
+        try:
+            await self._client.interrupt()
+        except Exception as error:
+            raise ChatError(f"Could not interrupt: {error}") from error
+        return True
+
+    async def close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self.busy = False
+        client, reader = self._client, self._reader
+        if client is not None:
+            # Disconnecting ends the message stream, so the reader returns on its own.
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+        if reader is not None:
+            try:
+                async with asyncio.timeout(CLOSE_GRACE_SECONDS):
+                    await reader
+            except TimeoutError:
+                reader.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await reader
+
+    async def _read(self, client: Client) -> None:
+        # The SDK re-raises a transport failure as whatever it caught, not only
+        # its own error types, so anything that ends the stream closes the chat.
+        try:
+            async for message in client.receive_messages():
+                self._handle(message)
+        except Exception as error:
+            if not self._closing:
+                self._end(str(error) or type(error).__name__)
+        else:
+            if not self._closing:
+                self._end("Claude exited")
+
+    def _end(self, error: str) -> None:
+        # `close` still has to run, to disconnect what is left of the client.
+        self.busy = False
+        self._lost = True
+        self.on_event(ChatClosed(error))
+
+    def _handle(self, message: Message) -> None:
+        if isinstance(message, StreamEvent):
+            text = _text_delta(message.event)
+            if text:
+                self.busy = True
+                self.on_event(TextChunk(text))
+        elif isinstance(message, AssistantMessage):
+            # Subagent messages carry their parent call; only the chat's own are shown.
+            if message.parent_tool_use_id is None:
+                self.busy = True
+                for block in message.content:
+                    if isinstance(block, ToolUseBlock):
+                        self.on_event(ToolCall(block.name, tool_summary(block.input)))
+        elif isinstance(message, ResultMessage):
+            self._turn_ended(message)
+
+    def _turn_ended(self, message: ResultMessage) -> None:
+        self.busy = False
+        self.session_id = message.session_id
+        total = message.total_cost_usd
+        if total is not None:
+            if self.total_usd is None and total < self._baseline:
+                # The earlier totals were not restored (the session that wrote them
+                # did not exit cleanly), so this total is the chat's own.
+                self._baseline = 0.0
+            # A crash can report zeroed totals; a total never goes down.
+            self.total_usd = max(total, self.total_usd or 0.0)
+        stopped = message.terminal_reason in ABORTED
+        self.on_event(
+            TurnEnded(stopped, None if stopped else _turn_error(message), self.cost_usd)
+        )
+        if self.remember and self.session_id and self.total_usd is not None:
+            self.remember(self.session_id, self.total_usd)
+
+
+def _text_delta(event: dict[str, Any]) -> str | None:
+    if event.get("type") != "content_block_delta":
+        return None
+    delta = event.get("delta") or {}
+    if delta.get("type") != "text_delta":
+        return None
+    text = delta.get("text")
+    return text if isinstance(text, str) else None
+
+
+def _turn_error(message: ResultMessage) -> str | None:
+    if message.subtype == BUDGET_SUBTYPE:
+        return "the chat budget is used up"
+    if message.subtype != "success":
+        return "; ".join(message.errors or ()) or message.subtype
+    if message.is_error:
+        return message.result or message.terminal_reason or "failed"
+    return None
+
+
+@dataclass(frozen=True)
+class ChatStart:
+    resume: str | None
+    fork: bool
+    forked_from: str | None
+    baseline_usd: float
+
+
+def chat_start(
+    record: ChatRecord | None, job: JobState | None, stage: str
+) -> ChatStart:
+    """Continue the stored chat, fork the stage session, or start fresh.
+
+    The stage session is the last run of this stage that finished. A stored chat
+    is continued unless a newer finished run replaced the output it was about.
+    """
+    stage_session = (
+        job.session_id if job and job.stage == stage and job.state == "done" else None
+    )
+    if record and (stage_session is None or record.forked_from == stage_session):
+        return ChatStart(record.session_id, False, record.forked_from, record.total_usd)
+    if job and stage_session:
+        return ChatStart(stage_session, True, stage_session, job.cost_usd or 0.0)
+    return ChatStart(None, False, None, 0.0)
+
+
+def chat_context(issue: Issue, comments: Sequence[Comment]) -> str:
+    """What a fresh chat knows: the task, the stage's current output and the comments."""
+    role = "builder" if issue.stage == "build" else "designer"
+    parts = [CHAT_BRIEF.format(role=role, stage=issue.stage)]
+    if role == "builder":
+        parts.append(BUILD_RULES)
+    parts.append(
+        f"# Task {issue.identifier}: {issue.title}\n\n"
+        f"{issue.description or '(no description)'}"
+    )
+    if role == "builder":
+        design = latest_handoff(comments, "designer")
+        parts.append(f"# Approved design\n\n{design or '(none)'}")
+    output = latest_handoff(comments, role)
+    parts.append(f"# Current {issue.stage} output\n\n{output or '(none yet)'}")
+    discussion = "\n\n".join(
+        f"{c.author}: {c.body}" for c in comments if not c.is_handoff
+    )
+    parts.append(f"# Comments, oldest first\n\n{discussion or '(none)'}")
+    return "\n\n".join(parts)
+
+
+async def open_task_chat(
+    root: Path,
+    repo: str,
+    issue: Issue,
+    comments: Sequence[Comment],
+    job: JobState | None,
+    on_event: OnChatEvent,
+    budget_usd: float | None = None,
+    client_factory: ClientFactory = ClaudeSDKClient,
+) -> ChatSession:
+    """Open the chat on the task's current stage, with that stage's tools and folder."""
+    stage = issue.stage
+    if stage == "design":
+        cwd, tools, allowed, budget = repo, DESIGN_TOOLS, (), MAX_BUDGET_USD
+    elif stage == "build":
+        worktree = await ensure_worktree(repo, issue.identifier)
+        cwd, tools, allowed = str(worktree.path), BUILD_TOOLS, BUILD_ALLOWED
+        budget = BUILD_BUDGET_USD
+    else:
+        raise ChatError(f"{issue.identifier} is at stage {stage}: no chat for it yet")
+
+    start = chat_start(load_chat(root, issue.identifier, stage), job, stage)
+    setup = ChatSetup(
+        cwd=cwd,
+        tools=tuple(tools.split(",")),
+        allowed=allowed,
+        budget_usd=budget_usd or float(budget),
+        resume=start.resume,
+        fork=start.fork,
+        context=None if start.resume else chat_context(issue, comments),
+        baseline_usd=start.baseline_usd,
+    )
+
+    def remember(session_id: str, total_usd: float) -> None:
+        record = ChatRecord(session_id, start.forked_from, total_usd)
+        try:
+            save_chat(root, issue.identifier, stage, record)
+        except WriteError as error:
+            on_event(Notice(f"This chat will not continue after closing: {error}"))
+
+    session = ChatSession(setup, on_event, remember, client_factory)
+    await session.start()
+    return session

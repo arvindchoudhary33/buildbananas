@@ -149,7 +149,7 @@ class Progress:
                     {
                         "type": "tool_use",
                         "name": name,
-                        "input": _summary(block.get("input")),
+                        "input": tool_summary(block.get("input")),
                     }
                 )
             elif block_type == "text":
@@ -207,7 +207,7 @@ class Progress:
         }
 
 
-def _summary(tool_input: Any) -> str | None:
+def tool_summary(tool_input: Any) -> str | None:
     if not isinstance(tool_input, dict):
         return None
     for key in SUMMARY_KEYS:

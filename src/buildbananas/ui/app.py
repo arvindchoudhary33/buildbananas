@@ -1,4 +1,8 @@
 import asyncio
+import os
+import shlex
+import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -7,7 +11,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from textual import events, on
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.timer import Timer
@@ -16,6 +20,7 @@ from textual.widgets import Input
 
 from buildbananas.core.commands import (
     BOARD,
+    CHAT,
     COMMANDS,
     DETAIL,
     PANES,
@@ -28,6 +33,7 @@ from buildbananas.core.commands import (
 from buildbananas.core.jobs import STOPPED, Job, superseded
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.settings import DEFAULT_STALL_MINUTES
+from buildbananas.services.chat import ChatError, ChatSession, open_task_chat
 from buildbananas.services.jobs import (
     JobControlError,
     cancel_job,
@@ -42,6 +48,7 @@ from buildbananas.services.linear import (
     fetch_issues,
     reject,
 )
+from buildbananas.services.worktree import WorktreeError
 from buildbananas.state import cache as cache_files
 from buildbananas.state import job_files
 from buildbananas.state import view as view_files
@@ -49,6 +56,7 @@ from buildbananas.state.cache import Cache
 from buildbananas.state.files import WriteError, project_folder
 from buildbananas.state.store import Event, SelectionChanged, Store
 from buildbananas.state.view import View, load_view, save_view
+from buildbananas.ui import vim
 from buildbananas.ui.board_rows import TaskRow
 from buildbananas.ui.keys.engine import (
     KeyEngine,
@@ -62,6 +70,8 @@ from buildbananas.ui.keys.keymap import default_bindings, default_path, load_key
 from buildbananas.ui.keys.tokens import from_key
 from buildbananas.ui.theme import GRUVBOX_DARK_HARD
 from buildbananas.ui.widgets.board import Board
+from buildbananas.ui.widgets.chat_dock import ChatDock
+from buildbananas.ui.widgets.chat_input import ChatInput
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
 from buildbananas.ui.widgets.detail import Detail
@@ -75,7 +85,7 @@ PENDING_TIMEOUT = 2.5
 NARROW_WIDTH = 100
 VIEW_SAVE_INTERVAL = 2.0
 JOB_POLL_INTERVAL = 2.0
-PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body"}
+PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body", CHAT: "#chat-input"}
 
 Handler = Callable[[int | None, str | None], None]
 CANCELLED = "Cancelled: nothing changed"
@@ -111,16 +121,20 @@ class BuildBananasApp(App):
     #board { width: 2fr; }
     #right { width: 3fr; }
     #chat { display: none; }
-    #board, #detail {
+    #board, #detail, #chat {
         border: round $border-blurred;
         border-title-color: $text-muted;
         border-title-style: bold;
+        border-subtitle-color: $text-muted;
     }
-    #board:focus, #detail:focus-within {
+    #board:focus, #detail:focus-within, #chat:focus-within {
         border: round $border;
         border-title-color: $border;
     }
-    #board.-maximized, #detail.-maximized { width: 1fr; height: 1fr; }
+    #board.-maximized, #detail.-maximized, #chat.-maximized {
+        width: 1fr;
+        height: 1fr;
+    }
     #status { dock: bottom; height: auto; }
     """
 
@@ -133,6 +147,7 @@ class BuildBananasApp(App):
         cache_root: Path | None = None,
         state_root: Path | None = None,
         stall_minutes: int = DEFAULT_STALL_MINUTES,
+        chat_budget_usd: float | None = None,
     ) -> None:
         super().__init__()
         self.register_theme(GRUVBOX_DARK_HARD)
@@ -152,6 +167,8 @@ class BuildBananasApp(App):
         # Jobs share the state root with the view, outside any project folder.
         self.jobs_root = state_root or job_files.default_root()
         self.stall_minutes = stall_minutes
+        self.chat_budget_usd = chat_budget_usd
+        self.chat_dock = ChatDock(id=CHAT)
         self.polling = False
         self.poll_warned = False
         self.stopping: set[str] = set()
@@ -178,6 +195,7 @@ class BuildBananasApp(App):
             "next_tab": lambda count, _: self.detail.switch_tab(count or 1),
             "focus_board": lambda *_: self.focus_pane(BOARD),
             "focus_detail": lambda *_: self.focus_pane(DETAIL),
+            "focus_chat": lambda *_: self.focus_pane(CHAT),
             "next_pane": lambda *_: self.cycle_pane(1),
             "prev_pane": lambda *_: self.cycle_pane(-1),
             "zoom": lambda *_: self.toggle_zoom(),
@@ -186,6 +204,34 @@ class BuildBananasApp(App):
             "cancel": lambda *_: self.action_cancel(),
             "approve": lambda *_: self.action_approve(),
             "reject": lambda _, note: self.action_reject(note or ""),
+            "chat": lambda *_: self.open_chat(),
+            "insert": lambda *_: self.enter_insert(),
+            "append": lambda *_: self.enter_insert(self.chat_input.append),
+            "open_line": lambda *_: self.enter_insert(self.chat_input.open_line),
+            "send": lambda *_: self.send_chat(),
+            "interrupt": lambda *_: self.interrupt_chat(),
+            "yank_reply": lambda *_: self.yank_reply(),
+            "cursor_left": lambda count, _: self.chat_input.left(count),
+            "cursor_right": lambda count, _: self.chat_input.right(count),
+            "word_next": lambda count, _: self.chat_input.move(
+                vim.next_word_start, count
+            ),
+            "word_back": lambda count, _: self.chat_input.move(
+                vim.prev_word_start, count
+            ),
+            "word_end": lambda count, _: self.chat_input.move(vim.word_end, count),
+            "line_start": lambda *_: self.chat_input.line_start(),
+            "line_end": lambda *_: self.chat_input.line_end(),
+            "delete_word": lambda count, _: self.chat_input.delete_to(
+                vim.delete_word_end, count
+            ),
+            "change_word": lambda count, _: self.enter_insert(
+                partial(self.chat_input.delete_to, vim.change_word_end, count)
+            ),
+            "delete_line": lambda count, _: self.chat_input.delete_lines(count),
+            "paste": lambda *_: self.chat_input.paste(),
+            "undo": lambda *_: self.chat_input.undo(),
+            "close_chat": lambda *_: self.close_chat(),
             "refresh": lambda *_: self.action_refresh(),
             "command_line": lambda *_: self.open_command_line(),
             "help": lambda *_: self.open_help(),
@@ -205,7 +251,7 @@ class BuildBananasApp(App):
             yield Board(self.store, id=BOARD)
             with Vertical(id="right"):
                 yield Detail(self.store, self.project, id=DETAIL)
-                yield Vertical(id="chat")
+                yield self.chat_dock
         yield WhichKey()
         with Vertical(id="status"):
             yield ModeLine()
@@ -219,7 +265,14 @@ class BuildBananasApp(App):
     def detail(self) -> Detail:
         return self.query_one(Detail)
 
+    @property
+    def chat_input(self) -> ChatInput:
+        return self.chat_dock.input
+
     async def on_unmount(self) -> None:
+        session = self.chat_dock.hide()
+        if session:
+            await session.close()
         await close_client()
 
     def on_mount(self) -> None:
@@ -251,7 +304,7 @@ class BuildBananasApp(App):
             view.selected, view.board_line, view.folded, view.open_closed
         )
         self.detail.restore(view.selected, view.tab, view.detail_scroll)
-        self.focus_pane(view.pane if view.pane in PANES else BOARD)
+        self.focus_pane(view.pane if view.pane in (BOARD, DETAIL) else BOARD)
 
     def current_view(self) -> View:
         board, detail = self.board, self.detail
@@ -296,11 +349,14 @@ class BuildBananasApp(App):
 
     def handle_key(self, event: events.Key) -> bool:
         was_command = self.keys.mode is Mode.COMMAND
+        was_insert = self.keys.mode is Mode.INSERT
         result = self.keys.feed(
             from_key(event.key, event.character), self.focused_pane()
         )
         if was_command and self.keys.mode is Mode.NORMAL:
             self.close_command_line()
+        if was_insert and self.keys.mode is Mode.NORMAL:
+            self.chat_input.set_insert(False)
         self.stop_key_timers()
         which_key = self.query_one(WhichKey)
         if isinstance(result, Pending):
@@ -323,7 +379,12 @@ class BuildBananasApp(App):
         return not isinstance(result, PassThrough)
 
     def context(self) -> Context:
-        return Context(self.highlighted_issue(), self.repo, self.store.busy)
+        return Context(
+            self.highlighted_issue(),
+            self.repo,
+            self.store.busy,
+            self.chat_dock.identifier,
+        )
 
     def dispatch(
         self,
@@ -456,6 +517,8 @@ class BuildBananasApp(App):
         command_line = self.query_one(CommandLine)
         if command_line.is_open and event.widget not in command_line.query(Input):
             self.close_command_line(restore_focus=False)
+        if self.keys.mode is Mode.INSERT and event.widget is not self.chat_input:
+            self.leave_insert()
         pane = self.focused_pane()
         if pane is not None and pane != self._pane:
             self._pane = pane
@@ -477,10 +540,14 @@ class BuildBananasApp(App):
     def focus_pane(self, pane: str) -> None:
         self.pane_target(pane).focus()
 
+    def open_panes(self) -> tuple[str, ...]:
+        return PANES if self.chat_dock.is_open else (BOARD, DETAIL)
+
     def cycle_pane(self, step: int) -> None:
+        panes = self.open_panes()
         current = self.focused_pane()
-        position = PANES.index(current) if current in PANES else -1
-        self.focus_pane(PANES[(position + step) % len(PANES)])
+        position = panes.index(current) if current in panes else -1
+        self.focus_pane(panes[(position + step) % len(panes)])
 
     def toggle_zoom(self) -> None:
         if self.narrow:
@@ -510,20 +577,25 @@ class BuildBananasApp(App):
         else:
             self.board.toggle_fold()
 
+    def scroller(self, pane: str) -> Widget:
+        if pane == CHAT:
+            return self.chat_dock.log
+        return self.detail.body if pane == DETAIL else self.board
+
     def move(self, delta: int) -> None:
         pane = self.focused_pane()
         if pane == BOARD:
             self.board.move(delta)
-        elif pane == DETAIL:
-            self.detail.body.scroll_relative(y=delta, animate=False)
+        elif pane is not None:
+            self.scroller(pane).scroll_relative(y=delta, animate=False)
 
     def jump(self, line: int | None, end: bool) -> None:
         pane = self.focused_pane()
         if pane == BOARD:
             last = len(self.board.rows) - 1
             self.board.move_to(line - 1 if line else (last if end else 0))
-        elif pane == DETAIL:
-            body = self.detail.body
+        elif pane is not None:
+            body = self.scroller(pane)
             if line:
                 body.scroll_to(y=line - 1, animate=False)
             elif end:
@@ -535,7 +607,7 @@ class BuildBananasApp(App):
         pane = self.focused_pane()
         if pane is None:
             return
-        height = self.pane_target(pane).scrollable_content_region.height
+        height = self.scroller(pane).scrollable_content_region.height
         self.move(direction * max(1, height // 2))
 
     def action_refresh(self) -> None:
@@ -658,6 +730,166 @@ class BuildBananasApp(App):
                 severity="error",
                 timeout=15,
             )
+
+    def open_chat(self) -> None:
+        issue = self.highlighted_issue()
+        if issue is None:
+            return
+        dock = self.chat_dock
+        if dock.identifier == issue.identifier:
+            self.focus_pane(CHAT)
+            return
+        if dock.busy:
+            self.notify(
+                f"The chat on {dock.identifier} is still answering: "
+                "stop it with Esc in the chat, or wait",
+                severity="warning",
+                timeout=8,
+            )
+            return
+        self.close_chat()
+        generation = dock.show(issue)
+        self.focus_pane(CHAT)
+        self.enter_insert()
+        self.run_worker(
+            self.start_chat(issue, generation), group="chat", exit_on_error=False
+        )
+
+    async def start_chat(self, issue: Issue, generation: int) -> None:
+        dock = self.chat_dock
+        # `c` is refused without a repo, so it is set here.
+        assert self.repo is not None
+        job = self.store.jobs.get(issue.identifier)
+        try:
+            comments = self.store.comments.get(issue.identifier)
+            if comments is None:
+                comments = tuple(await self.fetch_comments(issue))
+            session = await open_task_chat(
+                self.jobs_root,
+                self.repo,
+                issue,
+                comments,
+                job.state if job else None,
+                partial(dock.deliver, generation),
+                self.chat_budget_usd,
+            )
+        except (ChatError, WorktreeError, LinearError) as error:
+            dock.failed(generation, str(error))
+            return
+        if not dock.attach(generation, session):
+            await session.close()
+
+    def close_chat(self) -> None:
+        dock = self.chat_dock
+        if not dock.is_open:
+            return
+        in_chat = self.focused_pane() == CHAT
+        if in_chat:
+            self.focus_pane(DETAIL)
+        if self.keys.mode is Mode.INSERT:
+            self.leave_insert()
+        session = dock.hide()
+        if session:
+            self.run_worker(self.end_session(session), exit_on_error=False)
+        self.refresh_mode_line()
+
+    async def end_session(self, session: ChatSession) -> None:
+        busy = session.busy
+        await session.close()
+        if busy:
+            self.notify("Closed the chat while it was answering: that reply stopped")
+
+    def enter_insert(self, edit: Callable[[], None] | None = None) -> None:
+        if edit:
+            edit()
+        self.keys.enter(Mode.INSERT)
+        self.chat_input.set_insert(True)
+        self.refresh_mode_line()
+
+    def leave_insert(self) -> None:
+        self.keys.enter(Mode.NORMAL)
+        self.chat_input.set_insert(False)
+        self.refresh_mode_line()
+
+    def send_chat(self) -> None:
+        dock, field = self.chat_dock, self.chat_input
+        text = field.text
+        if not text.strip():
+            return
+        problem = dock.problem()
+        if problem or dock.session is None:
+            self.notify(problem or "", severity="warning", timeout=8)
+            return
+        field.clear()
+        dock.said(text)
+        self.run_worker(
+            self.send_message(dock.session, text),
+            group="chat-send",
+            exit_on_error=False,
+        )
+
+    async def send_message(self, session: ChatSession, text: str) -> None:
+        dock, field = self.chat_dock, self.chat_input
+        try:
+            await session.send(text)
+        except ChatError as error:
+            self.notify(str(error), title="Chat", severity="error", timeout=10)
+            if dock.session is session and not field.text:
+                field.text = text
+            return
+        dock.refresh_header()
+
+    def interrupt_chat(self) -> None:
+        session = self.chat_dock.session
+        if session is None or not session.busy:
+            return
+        self.chat_dock.stop_requested()
+        self.run_worker(self.stop_reply(session), exit_on_error=False)
+
+    async def stop_reply(self, session: ChatSession) -> None:
+        try:
+            await session.interrupt()
+        except ChatError as error:
+            self.notify(str(error), title="Chat", severity="error", timeout=10)
+
+    def yank_reply(self) -> None:
+        reply = self.chat_dock.last_reply
+        if not reply:
+            self.notify("No reply to yank yet")
+            return
+        self.chat_input.register = (reply, False)
+        self.copy_to_clipboard(reply)
+        self.notify("Yanked the last reply")
+
+    @on(ChatInput.EditorRequested)
+    def edit_message(self) -> None:
+        """Ctrl-g: write the message in $VISUAL or $EDITOR, as in a shell."""
+        editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+        field = self.chat_input
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".md", prefix="buildbananas-", delete=False, encoding="utf-8"
+        ) as file:
+            file.write(field.text)
+        path = Path(file.name)
+        try:
+            with self.suspend():
+                code = subprocess.run([*shlex.split(editor), str(path)]).returncode
+            text = path.read_text(encoding="utf-8")
+        except SuspendNotSupported:
+            self.notify("This terminal cannot hand over to an editor", severity="error")
+            return
+        except (OSError, ValueError) as error:
+            self.notify(
+                f"Could not run {editor}: {error}", severity="error", timeout=10
+            )
+            return
+        finally:
+            path.unlink(missing_ok=True)
+        if code != 0:
+            self.notify(f"{editor} exited with {code}: the message is unchanged")
+            return
+        field.text = text.removesuffix("\n")
+        field.go(len(field.text))
 
     def highlighted_issue(self) -> Issue | None:
         return self.store.selected_issue

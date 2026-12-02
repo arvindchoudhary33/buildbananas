@@ -1,0 +1,234 @@
+"""The docked chat under the detail pane: transcript, header and message box.
+
+Everything that changes the transcript goes through this widget's message queue,
+so text, tool lines and the user's messages land in the order they happened.
+"""
+
+from typing import Literal
+
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.containers import Vertical, VerticalScroll
+from textual.message import Message
+from textual.widgets import Markdown, Static
+from textual.widgets.markdown import MarkdownStream
+
+from buildbananas.core.models import Issue
+from buildbananas.services.chat import (
+    ChatClosed,
+    ChatEvent,
+    ChatSession,
+    Notice,
+    TextChunk,
+    ToolCall,
+    TurnEnded,
+)
+from buildbananas.ui.widgets.chat_input import ChatInput
+
+State = Literal["closed", "opening", "open", "failed", "ended"]
+
+
+class ChatDock(Vertical):
+    ALLOW_MAXIMIZE = True
+    DEFAULT_CSS = """
+    ChatDock > #chat-log { height: 1fr; padding: 0 1; }
+    ChatDock > #chat-log > Markdown { margin: 0; padding: 0; }
+    ChatDock > #chat-log > .chat--user {
+        margin: 1 0;
+        padding: 0 1;
+        border-left: outer $accent;
+        color: $foreground;
+    }
+    ChatDock > #chat-log > .chat--tool { color: $text-muted; }
+    ChatDock > #chat-log > .chat--notice { color: $text-muted; text-style: italic; margin-bottom: 1; }
+    ChatDock > #chat-log > .chat--error { color: $error; margin-bottom: 1; }
+    ChatDock > #chat-log { border-bottom: hkey $border-blurred; }
+    ChatDock:focus-within > #chat-log { border-bottom: hkey $border; }
+    ChatDock > ChatInput { padding: 0 1; }
+    """
+
+    class Update(Message):
+        bubble = False
+
+        def __init__(self, generation: int, item: ChatEvent | str | None) -> None:
+            super().__init__()
+            self.generation = generation
+            # A string is the user's message; None clears the transcript.
+            self.item = item
+
+    def __init__(self, *, id: str | None = None) -> None:
+        super().__init__(id=id)
+        self.identifier: str | None = None
+        self.stage = ""
+        self.state: State = "closed"
+        self.session: ChatSession | None = None
+        # Bumped on every open and close, so events from a chat that was replaced are dropped.
+        self.generation = 0
+        self.cost_usd = 0.0
+        self.stopping = False
+        self.last_reply = ""
+        self._reply: list[str] = []
+        self._stream: MarkdownStream | None = None
+
+    def compose(self) -> ComposeResult:
+        yield VerticalScroll(id="chat-log", can_focus=False)
+        yield ChatInput(id="chat-input")
+
+    @property
+    def log(self) -> VerticalScroll:
+        return self.query_one("#chat-log", VerticalScroll)
+
+    @property
+    def input(self) -> ChatInput:
+        return self.query_one(ChatInput)
+
+    @property
+    def busy(self) -> bool:
+        return self.session is not None and self.session.busy
+
+    @property
+    def is_open(self) -> bool:
+        return self.state != "closed"
+
+    def show(self, issue: Issue) -> int:
+        """Open the dock on `issue`; returns the generation its session must use."""
+        self.generation += 1
+        self.identifier = issue.identifier
+        self.stage = issue.stage
+        self.state = "opening"
+        self.session = None
+        self.cost_usd = 0.0
+        self.stopping = False
+        self.last_reply = ""
+        self._reply = []
+        self.input.clear()
+        self.display = True
+        self.post_message(self.Update(self.generation, None))
+        self.log.anchor()
+        self.refresh_header()
+        return self.generation
+
+    def hide(self) -> ChatSession | None:
+        """Close the dock; returns the session for the caller to close."""
+        session = self.session
+        self.generation += 1
+        self.identifier = None
+        self.state = "closed"
+        self.session = None
+        self.display = False
+        return session
+
+    def attach(self, generation: int, session: ChatSession) -> bool:
+        if generation != self.generation:
+            return False
+        self.session = session
+        self.state = "open"
+        self.refresh_header()
+        return True
+
+    def failed(self, generation: int, error: str) -> None:
+        if generation == self.generation:
+            self.state = "failed"
+            self.post_message(
+                self.Update(generation, Notice(f"Could not open: {error}"))
+            )
+            self.refresh_header()
+
+    def deliver(self, generation: int, event: ChatEvent) -> None:
+        """The session's `on_event`; called from its reader task."""
+        self.post_message(self.Update(generation, event))
+
+    def said(self, text: str) -> None:
+        self.post_message(self.Update(self.generation, text))
+
+    def stop_requested(self) -> None:
+        self.stopping = True
+        self.refresh_header()
+
+    def problem(self) -> str | None:
+        """Why a message cannot be sent now."""
+        if self.state == "opening":
+            return "The chat is still opening"
+        if self.state == "failed":
+            return "The chat did not open: close it with q and press c to try again"
+        if self.state == "ended" or self.session is None or not self.session.open:
+            return "The chat has ended: close it with q and press c to reopen it"
+        return None
+
+    async def on_chat_dock_update(self, message: Update) -> None:
+        if message.generation != self.generation:
+            return
+        item = message.item
+        log = self.log
+        if item is None:
+            await self.end_stream()
+            await log.remove_children()
+        elif isinstance(item, str):
+            await self.end_stream()
+            await log.mount(Static(Text(item), classes="chat--user"))
+        elif isinstance(item, TextChunk):
+            if self._stream is None:
+                markdown = Markdown()
+                await log.mount(markdown)
+                self._stream = Markdown.get_stream(markdown)
+            self._reply.append(item.text)
+            await self._stream.write(item.text)
+        elif isinstance(item, ToolCall):
+            await self.end_stream()
+            if self._reply:
+                self._reply.append("\n\n")
+            line = f"{item.name} {item.summary}" if item.summary else item.name
+            await log.mount(
+                Static(
+                    Text(line, no_wrap=True, overflow="ellipsis"), classes="chat--tool"
+                )
+            )
+        elif isinstance(item, TurnEnded):
+            await self.end_stream()
+            self.turn_ended(item)
+            if item.stopped:
+                await log.mount(Static("Stopped.", classes="chat--notice"))
+            elif item.error:
+                await log.mount(
+                    Static(Text(f"Error: {item.error}"), classes="chat--error")
+                )
+        elif isinstance(item, Notice):
+            await self.end_stream()
+            await log.mount(Static(Text(item.text), classes="chat--notice"))
+        elif isinstance(item, ChatClosed):
+            await self.end_stream()
+            self.state = "ended"
+            self.stopping = False
+            await log.mount(
+                Static(
+                    Text(
+                        f"The chat ended: {item.error}. Close it with q and press c to reopen it."
+                    ),
+                    classes="chat--error",
+                )
+            )
+        self.refresh_header()
+
+    def turn_ended(self, event: TurnEnded) -> None:
+        self.stopping = False
+        self.cost_usd = event.cost_usd
+        reply = "".join(self._reply).strip()
+        if reply:
+            self.last_reply = reply
+        self._reply = []
+
+    async def end_stream(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            await stream.stop()
+
+    def refresh_header(self) -> None:
+        self.border_title = f"Chat {self.identifier or ''} · {self.stage}"
+        self.border_subtitle = f"{self.status()} · ${self.cost_usd:.2f}"
+
+    def status(self) -> str:
+        if self.state != "open":
+            return self.state
+        if self.stopping:
+            return "stopping"
+        return "answering" if self.busy else "ready"

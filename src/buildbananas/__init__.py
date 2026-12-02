@@ -20,4 +20,5 @@ def main() -> None:
         settings.project,
         settings.repo,
         stall_minutes=settings.stall_minutes,
+        chat_budget_usd=settings.chat_budget_usd,
     ).run()

@@ -19,6 +19,7 @@ from buildbananas.ui.keys.tokens import display
 CLOSE_HINT = "j/k scroll · q, Esc or ? closes"
 # Below this the descriptions get too narrow to read with four columns.
 WHERE_MIN_WIDTH = 76
+KEYS_MAX_WIDTH = 22
 
 
 @dataclass(frozen=True)
@@ -75,7 +76,8 @@ def render_sections(sections: Sequence[HelpSection], where: bool = True) -> Tabl
     # One table so the columns line up across sections. Cells are Text because
     # Rich reads a plain string as markup and would drop "[count]".
     table = Table(box=None, show_header=False, pad_edge=False, padding=(0, 2, 0, 0))
-    table.add_column(no_wrap=True)
+    # Long key lists wrap at " / " rather than squeezing the descriptions.
+    table.add_column(max_width=KEYS_MAX_WIDTH)
     table.add_column()
     table.add_column(no_wrap=True)
     if where:

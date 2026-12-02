@@ -152,3 +152,34 @@ def test_questions(command: str, task: Issue, arg: str | None, question: str) ->
     confirm = COMMAND_BY_ID[command].confirm
     assert confirm is not None
     assert confirm(Context(task), arg) == question
+
+
+def test_chat_availability(tmp_path) -> None:
+    chat = COMMAND_BY_ID["chat"].available
+    repo = str(tmp_path)
+    assert chat(Context()) == "No task selected"
+    assert chat(Context(issue(), repo)) is None
+    assert chat(Context(issue(status="In Review", stage="build"), repo)) is None
+    assert chat(Context(issue(), repo, chat="PRE-1")) is None
+    assert "has an agent running (running)" in (
+        chat(Context(issue(), repo, {"PRE-1": "running"})) or ""
+    )
+    assert "BUILDBANANAS_REPO" in (chat(Context(issue(), None)) or "")
+    assert "have a chat" in (chat(Context(issue(stage="verify"), repo)) or "")
+    done = Issue("PRE-1", "Task", "Done", "completed", "me", ("stage: build",), "", "u")
+    assert chat(Context(done, repo)) == "PRE-1 is Done"
+
+
+def test_run_is_refused_while_the_task_has_a_chat(tmp_path) -> None:
+    run = COMMAND_BY_ID["run"].available
+    assert "has a chat open" in (
+        run(Context(issue(), str(tmp_path), chat="PRE-1")) or ""
+    )
+    assert run(Context(issue(), str(tmp_path), chat="PRE-2")) is None
+
+
+def test_chat_window_commands_need_an_open_chat() -> None:
+    for command in ("focus_chat", "close_chat"):
+        available = COMMAND_BY_ID[command].available
+        assert "No chat is open" in (available(Context()) or "")
+        assert available(Context(chat="PRE-1")) is None

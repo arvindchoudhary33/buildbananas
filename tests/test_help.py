@@ -11,14 +11,14 @@ def rows(sections) -> dict[str, HelpRow]:
 
 def test_every_command_once_in_registry_order() -> None:
     sections = help_sections(COMMANDS, default_bindings(COMMANDS))
-    assert [s.title for s in sections] == ["Move", "Panes", "Task", "App"]
+    assert [s.title for s in sections] == ["Move", "Panes", "Task", "Chat input", "App"]
     descriptions = [row.description for s in sections for row in s.rows]
     assert descriptions == [command.description for command in COMMANDS]
 
 
 def test_row_columns() -> None:
     found = rows(help_sections(COMMANDS, default_bindings(COMMANDS)))
-    assert found["down"] == HelpRow("j / <Down>", "down", "", "board, detail")
+    assert found["down"] == HelpRow("j / <Down>", "down", "", "board, detail, chat")
     assert found["board pane"].keys == "<C-w>h / <Space>wh"
     assert found["send back with a note"].names == ":reject <note>"
     assert found["send back with a note"].where == "everywhere"

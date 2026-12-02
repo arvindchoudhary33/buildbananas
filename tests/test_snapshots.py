@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pytest
 from conftest import SAMPLE, wait_for
+from sdk_fakes import FakeClient, result, text, tool
 from textual.widgets import Markdown
 
+from buildbananas.services import chat as chat_module
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import project_folder
 from buildbananas.ui import app as app_module
@@ -83,3 +85,51 @@ def test_cached_tasks_while_refreshing(
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+def chat_with_a_reply(app: BuildBananasApp, monkeypatch: pytest.MonkeyPatch):
+    clients: list[FakeClient] = []
+
+    def factory(options) -> FakeClient:
+        clients.append(FakeClient(options))
+        return clients[-1]
+
+    async def open_task_chat(*args):
+        return await chat_module.open_task_chat(*args, client_factory=factory)
+
+    monkeypatch.setattr(app_module, "open_task_chat", open_task_chat)
+    dock = app.chat_dock
+
+    async def run_before(pilot) -> None:
+        await settled(app)(pilot)
+        await pilot.press("c")
+        await wait_for(pilot, lambda: dock.state == "open")
+        await pilot.press(*"why", "space", *"two", "space", *"files", "escape", "enter")
+        clients[-1].push(
+            text(
+                "Because the **engine** has no Textual import, so it is tested alone."
+            ),
+            tool("Read", {"file_path": "src/buildbananas/services/chat.py"}),
+            text("Checked: `ChatSession` only emits events."),
+            result(0.04),
+        )
+        await wait_for(pilot, lambda: dock.border_subtitle == "ready · $0.04")
+        await pilot.press("i", *"and", "space", *"the", "space", *"store?")
+        await pilot.pause(0.3)
+
+    return run_before
+
+
+@pytest.mark.parametrize("size", [WIDE, NARROW], ids=["wide", "narrow"])
+def test_chat_dock(
+    make_app,
+    snap_compare,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    size: tuple[int, int],
+) -> None:
+    app = make_app()
+    app.repo = str(tmp_path)
+    assert snap_compare(
+        app, terminal_size=size, run_before=chat_with_a_reply(app, monkeypatch)
+    )

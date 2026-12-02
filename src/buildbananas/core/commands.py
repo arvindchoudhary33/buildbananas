@@ -12,11 +12,13 @@ from buildbananas.core.models import STAGES, WORKING_STATUS, Issue, gate_problem
 GLOBAL = "global"
 BOARD = "board"
 DETAIL = "detail"
-PANES = (BOARD, DETAIL)
+CHAT = "chat"
+PANES = (BOARD, DETAIL, CHAT)
 
 MOVE = "move"
 WINDOWS = "panes"
 TASK = "task"
+INPUT = "chat input"
 APP = "app"
 
 
@@ -25,6 +27,8 @@ class Context:
     issue: Issue | None = None
     repo: str | None = None
     jobs: Mapping[str, str] = field(default_factory=dict)
+    # The task whose chat is open in the dock.
+    chat: str | None = None
 
 
 def _always(_: Context) -> str | None:
@@ -54,19 +58,49 @@ class CommandLineError(ValueError):
     pass
 
 
+def _repo_problem(ctx: Context) -> str | None:
+    if not ctx.repo or not os.path.isdir(ctx.repo):
+        return "Set BUILDBANANAS_REPO in .env to the project folder the agents should work in"
+    return None
+
+
 def _can_run(ctx: Context) -> str | None:
     issue = ctx.issue
     if not issue:
         return "No task selected"
     if issue.identifier in ctx.jobs:
         return f"{issue.identifier} already has an agent ({ctx.jobs[issue.identifier]})"
-    if not ctx.repo or not os.path.isdir(ctx.repo):
-        return "Set BUILDBANANAS_REPO in .env to the project folder the agents should work in"
+    if issue.identifier == ctx.chat:
+        return f"{issue.identifier} has a chat open: close it first (q in the chat)"
+    if problem := _repo_problem(ctx):
+        return problem
     if issue.stage not in ("design", "build"):
         return "Only the design and build stages can run so far"
     if issue.status not in ("Todo", WORKING_STATUS):
         return f"{issue.identifier} is {issue.status}: approve or reject it first"
     return None
+
+
+def _can_chat(ctx: Context) -> str | None:
+    issue = ctx.issue
+    if not issue:
+        return "No task selected"
+    if issue.identifier in ctx.jobs:
+        return (
+            f"{issue.identifier} has an agent running ({ctx.jobs[issue.identifier]}): "
+            "chat once it finishes, or stop it with X"
+        )
+    if problem := _repo_problem(ctx):
+        return problem
+    if issue.stage not in ("design", "build"):
+        return "Only the design and build stages have a chat so far"
+    if issue.closed:
+        return f"{issue.identifier} is {issue.status}"
+    return None
+
+
+def _chat_open(ctx: Context) -> str | None:
+    return None if ctx.chat else "No chat is open: press c on a task"
 
 
 def _can_cancel(ctx: Context) -> str | None:
@@ -143,7 +177,21 @@ COMMANDS = (
     Command("prev_tab", MOVE, (GLOBAL,), ("H", "gT"), "previous detail tab"),
     Command("next_tab", MOVE, (GLOBAL,), ("L", "gt"), "next detail tab"),
     Command("focus_board", WINDOWS, (GLOBAL,), ("<C-w>h", "<Space>wh"), "board pane"),
-    Command("focus_detail", WINDOWS, (GLOBAL,), ("<C-w>l", "<Space>wl"), "detail pane"),
+    Command(
+        "focus_detail",
+        WINDOWS,
+        (GLOBAL,),
+        ("<C-w>l", "<C-w>k", "<Space>wl", "<Space>wk"),
+        "detail pane",
+    ),
+    Command(
+        "focus_chat",
+        WINDOWS,
+        (GLOBAL,),
+        ("<C-w>j", "<Space>wj"),
+        "chat pane",
+        available=_chat_open,
+    ),
     Command("next_pane", WINDOWS, (GLOBAL,), ("<Tab>",), "next pane"),
     Command("prev_pane", WINDOWS, (GLOBAL,), ("<S-Tab>",), "previous pane"),
     Command(
@@ -190,6 +238,42 @@ COMMANDS = (
         arg="note",
         available=_at_gate,
         confirm=_confirm_reject,
+    ),
+    Command(
+        "chat",
+        TASK,
+        (BOARD, DETAIL),
+        ("c",),
+        "chat with the stage agent",
+        ("chat",),
+        available=_can_chat,
+    ),
+    Command("insert", INPUT, (CHAT,), ("i",), "insert before the cursor"),
+    Command("append", INPUT, (CHAT,), ("a",), "insert after the cursor"),
+    Command("open_line", INPUT, (CHAT,), ("o",), "insert on a new line below"),
+    Command("send", INPUT, (CHAT,), ("<CR>",), "send the message"),
+    Command("interrupt", INPUT, (CHAT,), ("<Esc>",), "stop the running reply"),
+    Command("yank_reply", INPUT, (CHAT,), ("yy",), "yank the last reply"),
+    Command("cursor_left", INPUT, (CHAT,), ("h",), "left"),
+    Command("cursor_right", INPUT, (CHAT,), ("l",), "right"),
+    Command("word_next", INPUT, (CHAT,), ("w",), "next word"),
+    Command("word_back", INPUT, (CHAT,), ("b",), "previous word"),
+    Command("word_end", INPUT, (CHAT,), ("e",), "end of word"),
+    Command("line_start", INPUT, (CHAT,), ("0",), "start of line"),
+    Command("line_end", INPUT, (CHAT,), ("$",), "end of line"),
+    Command("delete_word", INPUT, (CHAT,), ("dw",), "delete word"),
+    Command("change_word", INPUT, (CHAT,), ("cw",), "change word"),
+    Command("delete_line", INPUT, (CHAT,), ("dd",), "delete line"),
+    Command("paste", INPUT, (CHAT,), ("p",), "paste after the cursor"),
+    Command("undo", INPUT, (CHAT,), ("u",), "undo"),
+    Command(
+        "close_chat",
+        INPUT,
+        (CHAT,),
+        ("q", "<C-w>q", "<Space>wq"),
+        "close the chat",
+        ("close",),
+        available=_chat_open,
     ),
     Command("refresh", APP, (GLOBAL,), ("R",), "refresh", ("refresh",)),
     Command("command_line", APP, (GLOBAL,), (":",), "command line"),
