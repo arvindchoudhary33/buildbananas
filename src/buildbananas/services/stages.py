@@ -9,6 +9,7 @@ from buildbananas.core.models import WORKING_STATUS, Comment, Issue, latest_hand
 from buildbananas.services.linear import LinearError, finish_stage, set_status
 from buildbananas.services.runner import (
     AgentResult,
+    OnEvent,
     build_build_prompt,
     build_design_prompt,
     run_build,
@@ -20,27 +21,39 @@ LoadComments = Callable[[Issue], Awaitable[list[Comment]]]
 
 
 async def run_stage(
-    api_key: str, repo: str, issue: Issue, load_comments: LoadComments
+    api_key: str,
+    repo: str,
+    issue: Issue,
+    load_comments: LoadComments,
+    on_event: OnEvent | None = None,
 ) -> AgentResult:
     role = "builder" if issue.stage == "build" else "designer"
     if role == "builder":
-        result = await build_stage(api_key, repo, issue, load_comments)
+        result = await build_stage(api_key, repo, issue, load_comments, on_event)
     else:
-        result = await design_stage(api_key, repo, issue, load_comments)
+        result = await design_stage(api_key, repo, issue, load_comments, on_event)
     await finish_stage(api_key, issue, role, result.text)
     return result
 
 
 async def design_stage(
-    api_key: str, repo: str, issue: Issue, load_comments: LoadComments
+    api_key: str,
+    repo: str,
+    issue: Issue,
+    load_comments: LoadComments,
+    on_event: OnEvent | None = None,
 ) -> AgentResult:
     comments = await load_comments(issue)
     await mark_working(api_key, issue)
-    return await run_design(repo, build_design_prompt(issue, comments))
+    return await run_design(repo, build_design_prompt(issue, comments), on_event)
 
 
 async def build_stage(
-    api_key: str, repo: str, issue: Issue, load_comments: LoadComments
+    api_key: str,
+    repo: str,
+    issue: Issue,
+    load_comments: LoadComments,
+    on_event: OnEvent | None = None,
 ) -> AgentResult:
     comments = await load_comments(issue)
     design = latest_handoff(comments, "designer")
@@ -50,7 +63,7 @@ async def build_stage(
     await mark_working(api_key, issue)
     worktree = await ensure_worktree(repo, issue.identifier)
     result = await run_build(
-        str(worktree.path), build_build_prompt(issue, feedback, design)
+        str(worktree.path), build_build_prompt(issue, feedback, design), on_event
     )
     return AgentResult(await handoff_text(worktree, result.text), result.cost_usd)
 

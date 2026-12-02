@@ -4,10 +4,12 @@ import sys
 from dotenv import load_dotenv
 
 from buildbananas.core.settings import SettingsError, read_settings
-from buildbananas.ui.app import BuildBananasApp
 
 
 def main() -> None:
+    # Imported here so `python -m buildbananas.job` does not load Textual.
+    from buildbananas.ui.app import BuildBananasApp
+
     load_dotenv()
     try:
         settings = read_settings(os.environ)

@@ -1,5 +1,7 @@
 import asyncio
+import contextlib
 import os
+import signal
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -9,6 +11,8 @@ from buildbananas.core.stream import Outcome, Progress
 
 # A big tool result arrives as one stream-json line; asyncio's default is 64 KiB.
 LINE_LIMIT = 16 * 1024 * 1024
+# Stays under the unit's TimeoutStopSec=60, after which systemd kills everything.
+INTERRUPT_GRACE_SECONDS = 30
 MAX_BUDGET_USD = "2"
 BUILD_BUDGET_USD = "5"
 DESIGN_TOOLS = "Read,Grep,Glob"
@@ -108,27 +112,19 @@ async def _run(
         process = await _start(cwd, prompt, tools, budget, allowed)
     except OSError as error:
         raise AgentError(f"Could not start claude in {cwd}: {error}") from error
-    assert process.stdout and process.stderr
+    assert process.stderr
     progress = Progress()
     stderr = asyncio.create_task(process.stderr.read())
     try:
-        # Read to EOF: messages can follow the result line.
-        while True:
-            try:
-                line = await process.stdout.readline()
-            except ValueError:
-                event = {"type": "oversized", "limit": LINE_LIMIT}
-            else:
-                if not line:
-                    break
-                event = progress.feed(line.decode(errors="replace"))
-            if on_event:
-                on_event(progress, event)
+        await _read_stream(process, progress, on_event)
         exit_code = await process.wait()
         errors = (await stderr).decode(errors="replace")
+    except asyncio.CancelledError:
+        await _interrupt(process, progress, on_event)
+        stderr.cancel()
+        raise
     except BaseException:
-        process.kill()
-        await process.wait()
+        await _kill(process)
         stderr.cancel()
         raise
 
@@ -138,8 +134,49 @@ async def _run(
     return AgentResult(text=outcome.text, cost_usd=outcome.cost_usd or 0.0)
 
 
+async def _read_stream(
+    process: asyncio.subprocess.Process, progress: Progress, on_event: OnEvent | None
+) -> None:
+    assert process.stdout
+    # Read to EOF: messages can follow the result line.
+    while True:
+        try:
+            line = await process.stdout.readline()
+        except ValueError:
+            event = {"type": "oversized", "limit": LINE_LIMIT}
+        else:
+            if not line:
+                return
+            event = progress.feed(line.decode(errors="replace"))
+        if on_event:
+            on_event(progress, event)
+
+
+async def _interrupt(
+    process: asyncio.subprocess.Process, progress: Progress, on_event: OnEvent | None
+) -> None:
+    # SIGTERM ends `claude -p` with no result line; SIGINT ends the turn and still
+    # reports the cost, which the caller reads from `progress`.
+    try:
+        process.send_signal(signal.SIGINT)
+        async with asyncio.timeout(INTERRUPT_GRACE_SECONDS):
+            await _read_stream(process, progress, on_event)
+            await process.wait()
+    except (ProcessLookupError, TimeoutError):
+        pass
+    finally:
+        await _kill(process)
+
+
+async def _kill(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
+
+
 def _failure(outcome: Outcome) -> str:
-    message = outcome.label
+    message = outcome.label.removeprefix("failed: ")
     if outcome.cost_usd is not None:
         message += f" (${outcome.cost_usd:.2f})"
     if outcome.detail:
