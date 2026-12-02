@@ -1,10 +1,16 @@
 import asyncio
+import fcntl
+import os
 import re
 import shlex
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 WORKTREES_DIR = ".buildbananas-worktrees"
+LOCK_FILE = ".lock"
+LOCK_POLL_SECONDS = 0.05
 BRANCH_PREFIX = "bb/"
 COMMIT_LINE = re.compile(r"^COMMIT:\s*(.+?)\s*$", re.MULTILINE)
 
@@ -25,8 +31,8 @@ class Worktree:
 async def ensure_worktree(repo: str, identifier: str) -> Worktree:
     branch = f"{BRANCH_PREFIX}{identifier}"
     path = await asyncio.to_thread(_worktree_path, repo, identifier)
-    async with _git_lock:
-        if await asyncio.to_thread(_prepare_worktree_dir, path):
+    async with _worktrees_lock(path.parent):
+        if await asyncio.to_thread(_worktree_exists, path):
             return Worktree(path, branch)
         await _git(repo, "worktree", "prune")
         if await _git(repo, "branch", "--list", branch):
@@ -36,18 +42,50 @@ async def ensure_worktree(repo: str, identifier: str) -> Worktree:
     return Worktree(path, branch)
 
 
+@asynccontextmanager
+async def _worktrees_lock(folder: Path) -> AsyncIterator[None]:
+    # Jobs run in separate processes, so the asyncio lock alone lets two of them
+    # check for the same worktree and both run `git worktree add`. Polling with
+    # LOCK_NB keeps the wait cancellable; the kernel releases the lock if a
+    # process dies holding it.
+    async with _git_lock:
+        descriptor = await asyncio.to_thread(_open_lock_file, folder)
+        try:
+            while not _try_lock(descriptor):  # noqa: ASYNC110
+                await asyncio.sleep(LOCK_POLL_SECONDS)
+            yield
+        finally:
+            os.close(descriptor)
+
+
+def _open_lock_file(folder: Path) -> int:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        return os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError as error:
+        raise WorktreeError(
+            f"Could not open the worktree lock in {folder}: {error}"
+        ) from error
+
+
+def _try_lock(descriptor: int) -> bool:
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
 def _worktree_path(repo: str, identifier: str) -> Path:
     return Path(repo).resolve().parent / WORKTREES_DIR / identifier
 
 
-def _prepare_worktree_dir(path: Path) -> bool:
-    """Return True if the worktree already exists, else create its parent."""
-    if path.exists():
-        if not (path / ".git").exists():
-            raise WorktreeError(f"{path} exists but is not a git worktree")
-        return True
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return False
+def _worktree_exists(path: Path) -> bool:
+    if not path.exists():
+        return False
+    if not (path / ".git").exists():
+        raise WorktreeError(f"{path} exists but is not a git worktree")
+    return True
 
 
 async def handoff_text(worktree: Worktree, agent_text: str) -> str:
