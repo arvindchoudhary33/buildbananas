@@ -1,0 +1,172 @@
+from dataclasses import dataclass
+from enum import Enum
+
+from buildbananas.ui.keys.tokens import display
+
+GLOBAL = "global"
+COUNT_START = frozenset("123456789")
+ESCAPE = "<Esc>"
+
+
+class Mode(Enum):
+    NORMAL = "NORMAL"
+    INSERT = "INSERT"
+
+
+@dataclass(frozen=True)
+class KeyBinding:
+    command: str
+    scopes: tuple[str, ...]
+    sequences: tuple[tuple[str, ...], ...]
+    description: str
+
+
+@dataclass(frozen=True)
+class Run:
+    command: str
+    count: int | None
+
+
+@dataclass(frozen=True)
+class Pending:
+    options: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class Consumed:
+    pass
+
+
+@dataclass(frozen=True)
+class PassThrough:
+    pass
+
+
+Result = Run | Pending | Consumed | PassThrough
+
+
+class KeymapConflict(ValueError):
+    pass
+
+
+def find_conflicts(bindings: list[KeyBinding]) -> list[str]:
+    problems: list[str] = []
+    for binding in bindings:
+        for sequence in binding.sequences:
+            if sequence[0] in COUNT_START:
+                problems.append(
+                    f"{binding.command}: {display(sequence)} starts with a count digit"
+                )
+    for scope, table in _tables(bindings, problems).items():
+        for sequence, binding in table.items():
+            for length in range(1, len(sequence)):
+                prefix = sequence[:length]
+                if prefix in table:
+                    problems.append(
+                        f"{binding.command}: {display(sequence)} is unreachable, "
+                        f"{display(prefix)} runs {table[prefix].command} ({scope})"
+                    )
+    return list(dict.fromkeys(problems))
+
+
+class KeyEngine:
+    def __init__(self, bindings: list[KeyBinding]) -> None:
+        problems = find_conflicts(bindings)
+        if problems:
+            raise KeymapConflict("; ".join(problems))
+        self.bindings = tuple(bindings)
+        self._tables = _tables(bindings, [])
+        self.mode = Mode.NORMAL
+        self.last = ""
+        self._pending: tuple[str, ...] = ()
+        self._count = ""
+
+    @property
+    def pending(self) -> str:
+        return self._count + display(self._pending)
+
+    @property
+    def has_prefix(self) -> bool:
+        return bool(self._pending)
+
+    def reset(self) -> None:
+        self._pending = ()
+        self._count = ""
+
+    def enter_insert(self) -> None:
+        self.reset()
+        self.mode = Mode.INSERT
+
+    def feed(self, token: str, scope: str | None) -> Result:
+        if self.mode is Mode.INSERT:
+            if token == ESCAPE:
+                self.mode = Mode.NORMAL
+                return Consumed()
+            return PassThrough()
+
+        if token == ESCAPE and self.pending:
+            self.reset()
+            return Consumed()
+        if not self._pending and (
+            token in COUNT_START or (token == "0" and self._count)
+        ):
+            self._count += token
+            return Consumed()
+
+        sequence = (*self._pending, token)
+        table = self._tables.get(scope or GLOBAL, self._tables[GLOBAL])
+        binding = table.get(sequence)
+        if binding:
+            count = int(self._count) if self._count else None
+            self.last = self._count + display(sequence)
+            self.reset()
+            return Run(binding.command, count)
+
+        options = _next_keys(table, sequence)
+        if options:
+            self._pending = sequence
+            return Pending(options)
+
+        had_pending = bool(self.pending)
+        self.reset()
+        return Consumed() if had_pending else PassThrough()
+
+
+def _tables(
+    bindings: list[KeyBinding], problems: list[str]
+) -> dict[str, dict[tuple[str, ...], KeyBinding]]:
+    scopes = {GLOBAL} | {scope for b in bindings for scope in b.scopes}
+    tables: dict[str, dict[tuple[str, ...], KeyBinding]] = {}
+    for scope in scopes:
+        table: dict[tuple[str, ...], KeyBinding] = {}
+        # Global first so a pane binding for the same keys wins in that pane.
+        for layer in (GLOBAL, scope) if scope != GLOBAL else (GLOBAL,):
+            seen: dict[tuple[str, ...], KeyBinding] = {}
+            for binding in bindings:
+                if layer not in binding.scopes:
+                    continue
+                for sequence in binding.sequences:
+                    other = seen.get(sequence)
+                    if other and other.command != binding.command:
+                        problems.append(
+                            f"{binding.command}: {display(sequence)} is also "
+                            f"bound to {other.command} ({layer})"
+                        )
+                    seen[sequence] = binding
+            table.update(seen)
+        tables[scope] = table
+    return tables
+
+
+def _next_keys(
+    table: dict[tuple[str, ...], KeyBinding], prefix: tuple[str, ...]
+) -> tuple[tuple[str, str], ...]:
+    options: dict[str, str] = {}
+    for sequence, binding in table.items():
+        if len(sequence) > len(prefix) and sequence[: len(prefix)] == prefix:
+            key = sequence[len(prefix)]
+            if len(sequence) == len(prefix) + 1:
+                options[key] = binding.description
+            else:
+                options.setdefault(key, "+more")
+    return tuple(sorted(options.items()))

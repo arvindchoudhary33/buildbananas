@@ -24,19 +24,30 @@ class Worktree:
 
 async def ensure_worktree(repo: str, identifier: str) -> Worktree:
     branch = f"{BRANCH_PREFIX}{identifier}"
-    path = Path(repo).resolve().parent / WORKTREES_DIR / identifier
+    path = await asyncio.to_thread(_worktree_path, repo, identifier)
     async with _git_lock:
-        if path.exists():
-            if not (path / ".git").exists():
-                raise WorktreeError(f"{path} exists but is not a git worktree")
+        if await asyncio.to_thread(_prepare_worktree_dir, path):
             return Worktree(path, branch)
-        path.parent.mkdir(parents=True, exist_ok=True)
         await _git(repo, "worktree", "prune")
         if await _git(repo, "branch", "--list", branch):
             await _git(repo, "worktree", "add", str(path), branch)
         else:
             await _git(repo, "worktree", "add", "-b", branch, str(path), "HEAD")
     return Worktree(path, branch)
+
+
+def _worktree_path(repo: str, identifier: str) -> Path:
+    return Path(repo).resolve().parent / WORKTREES_DIR / identifier
+
+
+def _prepare_worktree_dir(path: Path) -> bool:
+    """Return True if the worktree already exists, else create its parent."""
+    if path.exists():
+        if not (path / ".git").exists():
+            raise WorktreeError(f"{path} exists but is not a git worktree")
+        return True
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return False
 
 
 async def handoff_text(worktree: Worktree, agent_text: str) -> str:
