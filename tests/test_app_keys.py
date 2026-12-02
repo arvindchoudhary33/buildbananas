@@ -731,3 +731,19 @@ async def test_load_failure_is_shown_in_the_detail(
         markdown = app.detail.query_one(Markdown)
         await wait_for(pilot, lambda: "offline" in markdown.source)
         assert notes == ["Could not reach Linear: offline"]
+
+
+async def test_ctrl_bracket_closes_the_help_and_the_question(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("question_mark")
+        assert isinstance(app.screen, HelpScreen)
+        await pilot.press("ctrl+left_square_bracket")
+        assert not isinstance(app.screen, HelpScreen)
+        notes = capture_notes(app)
+        await pilot.press("a")
+        assert dialog(app) is not None
+        await pilot.press("ctrl+left_square_bracket")
+        assert dialog(app) is None
+        assert notes == [CANCELLED]

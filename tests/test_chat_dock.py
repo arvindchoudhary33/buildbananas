@@ -473,3 +473,14 @@ async def test_h_and_l_move_the_cursor_in_the_chat(chat_app, chats: Chats) -> No
         await pilot.press("l")
         assert dock.input.cursor_location == (0, 2)
         assert app.focused_pane() == "chat"
+
+
+async def test_ctrl_bracket_is_escape(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await opened(app, pilot)
+        await pilot.press("ctrl+left_square_bracket")
+        assert app.keys.mode is Mode.NORMAL
+        assert app.chat_dock.input.read_only
+        await pilot.press("ctrl+left_square_bracket")
+        assert app.focused_pane() == "board"

@@ -85,6 +85,7 @@ PENDING_TIMEOUT = 2.5
 NARROW_WIDTH = 100
 VIEW_SAVE_INTERVAL = 2.0
 JOB_POLL_INTERVAL = 2.0
+CTRL_BRACKET = "ctrl+left_square_bracket"
 PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body", CHAT: "#chat-input"}
 
 Handler = Callable[[int | None, str | None], None]
@@ -334,6 +335,9 @@ class BuildBananasApp(App):
             self.apply_zoom()
 
     async def on_event(self, event: events.Event) -> None:
+        # Under the kitty keyboard protocol Ctrl-[ is its own key, not Escape as in vim.
+        if isinstance(event, events.Key) and event.key == CTRL_BRACKET:
+            event = events.Key("escape", "\x1b")
         # Sees every key before bindings and the focused widget; modal screens keep their own keys.
         if (
             isinstance(event, events.Key)
