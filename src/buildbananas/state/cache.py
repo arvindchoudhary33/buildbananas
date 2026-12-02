@@ -11,7 +11,7 @@ from pathlib import Path
 from buildbananas.core.models import Comment, Issue
 from buildbananas.state.files import read_json, write_json, xdg_folder
 
-VERSION = 1
+VERSION = 2
 SAFE_NAME = re.compile(r"[A-Za-z0-9-]+")
 
 
@@ -27,7 +27,13 @@ class Cache:
         data = read_json(self.folder / "issues.json", VERSION)
         try:
             issues = [
-                Issue(**{**item, "labels": tuple(item["labels"])})
+                Issue(
+                    **{
+                        **item,
+                        "labels": tuple(item["labels"]),
+                        "blockers": tuple(item["blockers"]),
+                    }
+                )
                 for item in data["issues"]
             ]
             return issues, float(data["saved_at"])
