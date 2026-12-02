@@ -19,6 +19,8 @@ class Issue:
     labels: tuple[str, ...]
     description: str
     url: str
+    # Only the blocking tasks that are not done or canceled yet.
+    blockers: tuple[str, ...] = ()
 
     @property
     def closed(self) -> bool:

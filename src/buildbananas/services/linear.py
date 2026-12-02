@@ -3,6 +3,7 @@ import asyncio
 import httpx
 
 from buildbananas.core.models import (
+    CLOSED_STATUS_TYPES,
     GATE_STATUS,
     HANDOFF_PREFIX,
     STAGE_PREFIX,
@@ -15,24 +16,36 @@ from buildbananas.core.models import (
 
 API_URL = "https://api.linear.app/graphql"
 
-ISSUES_QUERY = """
-query Issues($project: String!) {
+# "A blocked by B" is stored once, as "B blocks A", so A finds it in inverseRelations.
+ISSUE_FIELDS = """
+  identifier
+  title
+  description
+  url
+  state { name type }
+  assignee { name }
+  labels { nodes { name } }
+  inverseRelations(first: 50) {
+    nodes { type issue { identifier state { type } } }
+  }
+"""
+
+ISSUES_QUERY = f"""
+query Issues($project: String!) {{
   issues(
     first: 100
     orderBy: updatedAt
-    filter: { project: { name: { eq: $project } } }
-  ) {
-    nodes {
-      identifier
-      title
-      description
-      url
-      state { name type }
-      assignee { name }
-      labels { nodes { name } }
-    }
-  }
-}
+    filter: {{ project: {{ name: {{ eq: $project }} }} }}
+  ) {{
+    nodes {{ {ISSUE_FIELDS} }}
+  }}
+}}
+"""
+
+ISSUE_QUERY = f"""
+query Issue($issue: String!) {{
+  issue(id: $issue) {{ {ISSUE_FIELDS} }}
+}}
 """
 
 TEAM_REFS_QUERY = """
@@ -113,19 +126,32 @@ async def graphql(api_key: str, query: str, variables: dict) -> dict:
 
 async def fetch_issues(api_key: str, project: str) -> list[Issue]:
     data = await graphql(api_key, ISSUES_QUERY, {"project": project})
-    return [
-        Issue(
-            identifier=node["identifier"],
-            title=node["title"],
-            status=node["state"]["name"],
-            status_type=node["state"]["type"],
-            assignee=(node["assignee"] or {}).get("name", "unassigned"),
-            labels=tuple(label["name"] for label in node["labels"]["nodes"]),
-            description=node["description"] or "",
-            url=node["url"],
-        )
-        for node in data["issues"]["nodes"]
-    ]
+    return [_issue(node) for node in data["issues"]["nodes"]]
+
+
+async def fetch_issue(api_key: str, identifier: str) -> Issue:
+    data = await graphql(api_key, ISSUE_QUERY, {"issue": identifier})
+    return _issue(data["issue"])
+
+
+def _issue(node: dict) -> Issue:
+    return Issue(
+        identifier=node["identifier"],
+        title=node["title"],
+        status=node["state"]["name"],
+        status_type=node["state"]["type"],
+        assignee=(node["assignee"] or {}).get("name", "unassigned"),
+        labels=tuple(label["name"] for label in node["labels"]["nodes"]),
+        description=node["description"] or "",
+        url=node["url"],
+        blockers=tuple(
+            relation["issue"]["identifier"]
+            for relation in node["inverseRelations"]["nodes"]
+            if relation["type"] == "blocks"
+            and relation["issue"]
+            and relation["issue"]["state"]["type"] not in CLOSED_STATUS_TYPES
+        ),
+    )
 
 
 def check_gate(issue: Issue) -> None:
