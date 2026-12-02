@@ -86,7 +86,11 @@ def _can_approve(ctx: Context) -> str | None:
 def _confirm_run(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
     role = "builder" if issue.stage == "build" else "designer"
-    return f"Run the {role} on {issue.identifier}? Sets {WORKING_STATUS}."
+    question = f"Run the {role} on {issue.identifier}? Sets {WORKING_STATUS}."
+    # Warn, never refuse: Linear relations are often stale.
+    if issue.blockers:
+        return f"Blocked by {', '.join(issue.blockers)}. {question}"
+    return question
 
 
 def _confirm_approve(ctx: Context, _: str | None) -> str:

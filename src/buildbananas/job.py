@@ -30,6 +30,7 @@ from buildbananas.services.stages import run_stage
 from buildbananas.services.worktree import WorktreeError
 from buildbananas.state.cache import SAFE_NAME
 from buildbananas.state.job_files import (
+    CANCEL_FILE,
     EVENTS_FILE,
     LOG_FILE,
     JobState,
@@ -63,6 +64,7 @@ class Job:
         self.cancelled = False
         self.save()
         folder = job_folder(root, identifier)
+        (folder / CANCEL_FILE).unlink(missing_ok=True)
         self.events: TextIO = open(folder / EVENTS_FILE, "w", encoding="utf-8")  # noqa: SIM115
         self.log: TextIO = open(folder / LOG_FILE, "w", encoding="utf-8")  # noqa: SIM115
         self.write_log(f"queued {identifier} {stage}")
@@ -77,7 +79,7 @@ class Job:
         try:
             result = await self.run_stage()
         except asyncio.CancelledError:
-            self.fail("cancelled")
+            self.fail(self.cancel_reason())
             return False
         except (
             SettingsError,
@@ -111,6 +113,7 @@ class Job:
             raise JobError("BUILDBANANAS_REPO is not set")
         await self.take_slot(settings.max_agents)
         self.state.state = "running"
+        self.state.running_at = time.time()
         self.save()
         self.write_log("running")
 
@@ -177,6 +180,13 @@ class Job:
             self.cancelled = True
             self.write_log("cancel requested")
             task.cancel()
+
+    def cancel_reason(self) -> str:
+        path = job_folder(self.root, self.state.identifier) / CANCEL_FILE
+        try:
+            return path.read_text(encoding="utf-8").strip() or "cancelled"
+        except OSError:
+            return "cancelled"
 
     def finish(self, result: AgentResult) -> None:
         self.state.state = "done"
