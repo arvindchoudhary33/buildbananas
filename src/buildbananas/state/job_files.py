@@ -2,13 +2,14 @@
 
 `state.json` is a snapshot replaced atomically, `events.jsonl` the condensed
 stream events, `job.log` what went wrong and the final result. The TUI writes
-`cancel` with the reason just before it stops a job.
+`cancel` with the reason just before it stops a job, and `notified.json` once it
+has told the user how the job ended.
 """
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, fields
 from pathlib import Path
-from typing import Literal
 
+from buildbananas.core.jobs import JobState
 from buildbananas.state.cache import SAFE_NAME
 from buildbananas.state.files import read_json, write_json, xdg_folder
 
@@ -17,32 +18,7 @@ STATE_FILE = "state.json"
 EVENTS_FILE = "events.jsonl"
 LOG_FILE = "job.log"
 CANCEL_FILE = "cancel"
-
-JobStatus = Literal["queued", "running", "done", "failed"]
-
-
-@dataclass
-class JobState:
-    identifier: str
-    stage: str
-    state: JobStatus
-    pid: int
-    started_at: float
-    running_at: float | None = None
-    heartbeat_at: float | None = None
-    last_output_at: float | None = None
-    finished_at: float | None = None
-    phase: str | None = None
-    last_tool: str | None = None
-    tool_calls: int = 0
-    turns: int = 0
-    input_tokens: int = 0
-    cache_read_tokens: int = 0
-    cache_creation_tokens: int = 0
-    output_tokens: int | None = None
-    cost_usd: float | None = None
-    session_id: str | None = None
-    error: str | None = None
+NOTIFIED_FILE = "notified.json"
 
 
 def default_root() -> Path:
@@ -90,3 +66,16 @@ def load_states(root: Path) -> dict[str, JobState]:
             if state:
                 states[folder.name] = state
     return states
+
+
+def load_notified(root: Path, identifier: str) -> float | None:
+    """When the job that the user was last told about finished."""
+    value = read_json(job_folder(root, identifier) / NOTIFIED_FILE, VERSION).get(
+        "finished_at"
+    )
+    return value if isinstance(value, float | int) else None
+
+
+def save_notified(root: Path, identifier: str, finished_at: float) -> None:
+    path = job_folder(root, identifier) / NOTIFIED_FILE
+    write_json(jobs_folder(root), path, VERSION, {"finished_at": finished_at})

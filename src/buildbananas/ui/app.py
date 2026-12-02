@@ -25,8 +25,15 @@ from buildbananas.core.commands import (
     registry_problems,
     resolve,
 )
+from buildbananas.core.jobs import STOPPED, Job, superseded
 from buildbananas.core.models import Comment, Issue
-from buildbananas.core.settings import DEFAULT_MAX_AGENTS
+from buildbananas.core.settings import DEFAULT_STALL_MINUTES
+from buildbananas.services.jobs import (
+    JobControlError,
+    cancel_job,
+    read_jobs,
+    start_job,
+)
 from buildbananas.services.linear import (
     LinearError,
     approve,
@@ -35,10 +42,8 @@ from buildbananas.services.linear import (
     fetch_issues,
     reject,
 )
-from buildbananas.services.runner import AgentError
-from buildbananas.services.stages import run_stage
-from buildbananas.services.worktree import WorktreeError
 from buildbananas.state import cache as cache_files
+from buildbananas.state import job_files
 from buildbananas.state import view as view_files
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import WriteError, project_folder
@@ -68,6 +73,7 @@ WHICH_KEY_DELAY = 0.35
 PENDING_TIMEOUT = 2.5
 NARROW_WIDTH = 100
 VIEW_SAVE_INTERVAL = 2.0
+JOB_POLL_INTERVAL = 2.0
 PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body"}
 
 Handler = Callable[[int | None, str | None], None]
@@ -125,7 +131,7 @@ class BuildBananasApp(App):
         keymap_path: Path | None = None,
         cache_root: Path | None = None,
         state_root: Path | None = None,
-        max_agents: int = DEFAULT_MAX_AGENTS,
+        stall_minutes: int = DEFAULT_STALL_MINUTES,
     ) -> None:
         super().__init__()
         self.register_theme(GRUVBOX_DARK_HARD)
@@ -142,7 +148,13 @@ class BuildBananasApp(App):
         )
         self.saved_view: View | None = None
         self.write_warned = False
-        self.slots = asyncio.Semaphore(max_agents)
+        # Jobs share the state root with the view, outside any project folder.
+        self.jobs_root = state_root or job_files.default_root()
+        self.stall_minutes = stall_minutes
+        self.polling = False
+        self.poll_warned = False
+        self.stopping: set[str] = set()
+        self.notified: dict[str, float] = {}
         bindings, self.keymap_errors = load_keymap(
             default_bindings(COMMANDS), keymap_path or default_path()
         )
@@ -169,6 +181,7 @@ class BuildBananasApp(App):
             "zoom": lambda *_: self.toggle_zoom(),
             "escape": lambda *_: self.escape(),
             "run": lambda *_: self.action_run(),
+            "cancel": lambda *_: self.action_cancel(),
             "approve": lambda *_: self.action_approve(),
             "reject": lambda _, note: self.action_reject(note or ""),
             "refresh": lambda *_: self.action_refresh(),
@@ -218,6 +231,8 @@ class BuildBananasApp(App):
         self.load_cache()
         self.action_refresh()
         self.set_interval(VIEW_SAVE_INTERVAL, self.save_view)
+        self.poll_jobs()
+        self.set_interval(JOB_POLL_INTERVAL, self.poll_jobs)
 
     def exit(self, *args, **kwargs) -> None:
         self.save_view()
@@ -305,7 +320,7 @@ class BuildBananasApp(App):
         return not isinstance(result, PassThrough)
 
     def context(self) -> Context:
-        return Context(self.highlighted_issue(), self.repo, self.store.jobs)
+        return Context(self.highlighted_issue(), self.repo, self.store.busy)
 
     def dispatch(
         self,
@@ -526,37 +541,108 @@ class BuildBananasApp(App):
 
     def action_run(self) -> None:
         issue = self.highlighted_issue()
-        if not issue:
-            return
-        self.store.set_job(issue.identifier, "queued")
-        self.run_worker(
-            self.run_agent(issue),
-            group=f"agent-{issue.identifier}",
-            exit_on_error=False,
-        )
+        if issue:
+            self.run_worker(
+                self.run_agent(issue),
+                group=f"agent-{issue.identifier}",
+                exit_on_error=False,
+            )
 
     async def run_agent(self, issue: Issue) -> None:
         try:
-            async with self.slots:
-                self.store.set_job(issue.identifier, "running")
-                result = await run_stage(
-                    self.api_key, self.repo or "", issue, self.fetch_comments
+            warning = await start_job(self.jobs_root, issue)
+        except JobControlError as error:
+            self.notify(str(error), title="Agent", severity="error", timeout=15)
+            return
+        if warning:
+            self.notify(warning, title="Agent", severity="warning", timeout=15)
+        self.poll_jobs()
+
+    def action_cancel(self) -> None:
+        issue = self.highlighted_issue()
+        if issue:
+            self.run_worker(
+                self.stop_agent(issue.identifier, "cancelled"),
+                group=f"agent-{issue.identifier}",
+                exit_on_error=False,
+            )
+
+    async def stop_agent(self, identifier: str, reason: str) -> None:
+        self.stopping.add(identifier)
+        try:
+            await cancel_job(self.jobs_root, identifier, reason)
+        except JobControlError as error:
+            self.stopping.discard(identifier)
+            self.notify(str(error), title="Agent", severity="error", timeout=15)
+            return
+        self.notify(f"Stopping the agent on {identifier}: {reason}")
+
+    def poll_jobs(self) -> None:
+        if not self.polling:
+            self.polling = True
+            self.run_worker(self.load_jobs(), group="jobs", exit_on_error=False)
+
+    async def load_jobs(self) -> None:
+        # One poll at a time, or two could announce the same ending.
+        try:
+            jobs = await read_jobs(self.jobs_root, self.stall_minutes)
+            self.store.set_jobs(jobs)
+            self.stopping &= {i for i, job in jobs.items() if job.active}
+            await self.reconcile(jobs)
+            await self.announce(jobs)
+        except JobControlError as error:
+            if not self.poll_warned:
+                self.poll_warned = True
+                self.notify(str(error), title="Agent", severity="error", timeout=15)
+        finally:
+            self.polling = False
+
+    async def reconcile(self, jobs: dict[str, Job]) -> None:
+        # Cached issues can be hours old, so only Linear's answer may stop a job.
+        if self.store.sync.source != "live":
+            return
+        for identifier, job in jobs.items():
+            reason = superseded(job, self.store.issues.get(identifier))
+            if reason and identifier not in self.stopping:
+                await self.stop_agent(identifier, reason)
+
+    async def announce(self, jobs: dict[str, Job]) -> None:
+        """Tell once how each job ended, including jobs that ended while the TUI was closed."""
+        for identifier, job in jobs.items():
+            finished_at = job.state.finished_at
+            if finished_at is None or self.notified.get(identifier) == finished_at:
+                continue
+            told = await asyncio.to_thread(
+                job_files.load_notified, self.jobs_root, identifier
+            )
+            self.notified[identifier] = finished_at
+            if told == finished_at:
+                continue
+            self.write_file(
+                partial(
+                    job_files.save_notified, self.jobs_root, identifier, finished_at
                 )
-        except (LinearError, AgentError, WorktreeError) as error:
+            )
+            self.notify_ended(job)
+            issue = self.store.issues.get(identifier)
+            self.run_worker(self.load_issues(), group="issues", exclusive=True)
+            if issue:
+                self.reload_comments(issue, group=f"comments-{identifier}")
+
+    def notify_ended(self, job: Job) -> None:
+        state = job.state
+        cost = f" (${state.cost_usd:.2f})" if state.cost_usd is not None else ""
+        if job.status == "done":
+            self.notify(f"{state.identifier} {state.stage} ready for review{cost}")
+        elif (job.error or "").startswith(STOPPED):
+            self.notify(f"{state.identifier}: {job.error}{cost}", title="Agent")
+        else:
             self.notify(
-                f"{issue.identifier}: {error}",
+                f"{state.identifier}: {job.error}{cost}",
                 title="Agent",
                 severity="error",
                 timeout=15,
             )
-        else:
-            self.notify(
-                f"{issue.identifier} {issue.stage} ready for review (${result.cost_usd:.2f})"
-            )
-        finally:
-            self.store.set_job(issue.identifier, None)
-        self.run_worker(self.load_issues(), group="issues", exclusive=True)
-        self.reload_comments(issue, group=f"comments-{issue.identifier}")
 
     def highlighted_issue(self) -> Issue | None:
         return self.store.selected_issue

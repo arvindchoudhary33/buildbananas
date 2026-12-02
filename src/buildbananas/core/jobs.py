@@ -1,0 +1,124 @@
+"""What a detached job is doing, from its state file and whether its unit is alive.
+
+Pure: the files are read in `state/job_files.py` and systemd is asked in `services/jobs.py`.
+"""
+
+from dataclasses import dataclass
+from typing import Literal
+
+from buildbananas.core.models import Issue
+
+# The job writes a heartbeat every 10 s.
+HEARTBEAT_STALE_SECONDS = 60
+
+JobFileStatus = Literal["queued", "running", "done", "failed"]
+JobStatus = Literal["queued", "running", "stalled", "done", "failed"]
+WORKING: tuple[JobStatus, ...] = ("running", "stalled")
+# Errors of jobs stopped on purpose: by the user, or by the TUI after Linear moved on.
+STOPPED = ("cancelled", "superseded")
+
+
+@dataclass
+class JobState:
+    identifier: str
+    stage: str
+    state: JobFileStatus
+    pid: int
+    started_at: float
+    running_at: float | None = None
+    heartbeat_at: float | None = None
+    last_output_at: float | None = None
+    finished_at: float | None = None
+    phase: str | None = None
+    last_tool: str | None = None
+    tool_calls: int = 0
+    turns: int = 0
+    input_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+    session_id: str | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class Job:
+    state: JobState
+    status: JobStatus
+    error: str | None = None
+    quiet_seconds: float | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.status in ("queued", "running", "stalled")
+
+
+def classify(state: JobState, alive: bool, now: float, stall_minutes: int) -> Job:
+    if state.state == "done":
+        return Job(state, "done")
+    if state.state == "failed":
+        return Job(state, "failed", state.error)
+    if not alive:
+        return Job(state, "failed", "died")
+    if state.state == "queued":
+        return Job(state, "queued")
+    quiet = now - (state.last_output_at or state.running_at or state.started_at)
+    heartbeat_age = now - (state.heartbeat_at or state.started_at)
+    if quiet > stall_minutes * 60 or heartbeat_age > HEARTBEAT_STALE_SECONDS:
+        return Job(state, "stalled", quiet_seconds=quiet)
+    return Job(state, "running")
+
+
+def superseded(job: Job, issue: Issue | None) -> str | None:
+    """Why a job that is still going should stop, now that Linear has moved on."""
+    # A missing issue may only be outside the fetched page, so it is left alone.
+    if not job.active or issue is None:
+        return None
+    if issue.closed:
+        return f"superseded: {issue.identifier} is {issue.status}"
+    if issue.stage != job.state.stage:
+        return f"superseded: stage is now {issue.stage}"
+    return None
+
+
+def shown(job: Job, issue: Issue) -> bool:
+    """A job on the board: one still going, or a failure in the task's current stage.
+
+    A job that was stopped on purpose is not a failure worth flagging.
+    """
+    if job.active:
+        return True
+    return (
+        job.status == "failed"
+        and not (job.error or "").startswith(STOPPED)
+        and not issue.closed
+        and issue.stage == job.state.stage
+    )
+
+
+def describe(job: Job, now: float) -> str:
+    state = job.state
+    if job.status == "queued":
+        return "queued for a free agent slot"
+    if job.status == "failed":
+        return f"failed: {job.error}{_cost(state.cost_usd)}"
+    if job.status == "done":
+        return f"done{_cost(state.cost_usd)}"
+    parts = [job.status, state.phase or "starting"]
+    if state.last_tool:
+        parts.append(f"last tool {state.last_tool}")
+    parts.append(f"{state.tool_calls} tool calls")
+    parts.append(_duration(now - (state.running_at or state.started_at)))
+    if job.status == "stalled" and job.quiet_seconds is not None:
+        parts.append(f"no output for {_duration(job.quiet_seconds)}")
+    return " · ".join(parts)
+
+
+def _cost(cost_usd: float | None) -> str:
+    return f" (${cost_usd:.2f})" if cost_usd is not None else ""
+
+
+def _duration(seconds: float) -> str:
+    minutes, rest = divmod(max(0, int(seconds)), 60)
+    return f"{minutes}m{rest:02d}s" if minutes else f"{rest}s"

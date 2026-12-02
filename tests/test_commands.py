@@ -115,7 +115,7 @@ def test_approve_stops_at_the_last_stage() -> None:
 
 def test_writes_ask_first() -> None:
     asking = {command.id for command in COMMANDS if command.confirm}
-    assert asking == {"run", "approve", "reject"}
+    assert asking == {"run", "cancel", "approve", "reject"}
 
 
 @pytest.mark.parametrize(

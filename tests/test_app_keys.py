@@ -2,7 +2,7 @@ import time
 from dataclasses import replace
 
 import pytest
-from conftest import SAMPLE, issue, wait_for
+from conftest import SAMPLE, issue, job, wait_for
 from textual.widgets import Input, Markdown, Static
 
 from buildbananas.core.commands import COMMANDS
@@ -624,12 +624,12 @@ async def test_agent_state_reorders_and_keeps_the_cursor(make_app) -> None:
         board = await loaded(app, pilot)
         await pilot.press("j", "j", "j")
         assert selected(board) == "PRE-364"
-        app.store.set_job("PRE-364", "running")
+        app.store.set_jobs({"PRE-364": job("PRE-364", "running")})
         assert selected(board) == "PRE-364"
         assert [row.key for row in board.rows][1:4] == ["PRE-336", "PRE-371", "PRE-364"]
         assert "1 running" in str(app.query_one(TopBar).render())
-        assert "Agent: **running**" in app.detail.content()
-        app.store.set_job("PRE-364", None)
+        assert "Agent: **running · starting · 0 tool calls" in app.detail.content()
+        app.store.set_jobs({})
         assert "0 running" in str(app.query_one(TopBar).render())
 
 

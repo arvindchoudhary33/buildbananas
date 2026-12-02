@@ -3,10 +3,11 @@
 No Textual here: the UI subscribes, and later the job layer and the chat read the same state.
 """
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
+from buildbananas.core.jobs import Job, shown
 from buildbananas.core.models import Comment, Issue
 
 Source = Literal["none", "cached", "live"]
@@ -55,7 +56,7 @@ class Sync:
 class Store:
     def __init__(self) -> None:
         self.issues: dict[str, Issue] = {}
-        self.jobs: dict[str, str] = {}
+        self.jobs: dict[str, Job] = {}
         self.comments: dict[str, tuple[Comment, ...]] = {}
         self.selected: str | None = None
         self.sync = Sync()
@@ -98,14 +99,33 @@ class Store:
             self.sync = sync
             self._emit(SyncChanged())
 
-    def set_job(self, identifier: str, state: str | None) -> None:
-        if self.jobs.get(identifier) == state:
-            return
-        if state:
-            self.jobs[identifier] = state
-        else:
-            del self.jobs[identifier]
-        self._emit(JobChanged(identifier))
+    def set_jobs(self, jobs: Mapping[str, Job]) -> None:
+        changed = sorted(
+            i for i in jobs.keys() | self.jobs.keys() if jobs.get(i) != self.jobs.get(i)
+        )
+        self.jobs = dict(jobs)
+        for identifier in changed:
+            self._emit(JobChanged(identifier))
+
+    def agent(self, identifier: str) -> Job | None:
+        """The job to show for a task, if any."""
+        job = self.jobs.get(identifier)
+        issue = self.issues.get(identifier)
+        return job if job and issue and shown(job, issue) else None
+
+    @property
+    def agents(self) -> dict[str, str]:
+        """Status of every job shown on the board, by task."""
+        return {
+            identifier: job.status
+            for identifier in self.jobs
+            if (job := self.agent(identifier))
+        }
+
+    @property
+    def busy(self) -> dict[str, str]:
+        """Status of every job still going; a task with one cannot run again."""
+        return {i: job.status for i, job in self.jobs.items() if job.active}
 
     def set_comments(self, identifier: str, comments: Sequence[Comment]) -> None:
         stored = tuple(comments)

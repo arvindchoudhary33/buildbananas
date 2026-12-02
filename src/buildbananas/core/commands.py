@@ -69,6 +69,15 @@ def _can_run(ctx: Context) -> str | None:
     return None
 
 
+def _can_cancel(ctx: Context) -> str | None:
+    issue = ctx.issue
+    if not issue:
+        return "No task selected"
+    if issue.identifier not in ctx.jobs:
+        return f"{issue.identifier} has no agent running"
+    return None
+
+
 def _at_gate(ctx: Context) -> str | None:
     return gate_problem(ctx.issue) if ctx.issue else "No task selected"
 
@@ -91,6 +100,11 @@ def _confirm_run(ctx: Context, _: str | None) -> str:
     if issue.blockers:
         return f"Blocked by {', '.join(issue.blockers)}. {question}"
     return question
+
+
+def _confirm_cancel(ctx: Context, _: str | None) -> str:
+    issue = _selected(ctx)
+    return f"Stop the agent on {issue.identifier}? Its Linear status stays as it is."
 
 
 def _confirm_approve(ctx: Context, _: str | None) -> str:
@@ -145,6 +159,16 @@ COMMANDS = (
         ("run",),
         available=_can_run,
         confirm=_confirm_run,
+    ),
+    Command(
+        "cancel",
+        TASK,
+        (GLOBAL,),
+        ("X",),
+        "stop the agent",
+        ("cancel",),
+        available=_can_cancel,
+        confirm=_confirm_cancel,
     ),
     Command(
         "approve",

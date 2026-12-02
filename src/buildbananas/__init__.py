@@ -19,5 +19,5 @@ def main() -> None:
         settings.api_key,
         settings.project,
         settings.repo,
-        max_agents=settings.max_agents,
+        stall_minutes=settings.stall_minutes,
     ).run()

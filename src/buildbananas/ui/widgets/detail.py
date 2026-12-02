@@ -1,3 +1,4 @@
+import time
 from functools import partial
 from typing import ClassVar
 
@@ -6,6 +7,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.widgets import Markdown, Static
 
+from buildbananas.core.jobs import WORKING, describe
 from buildbananas.core.models import GATE_STATUS, Issue, split_discussion
 from buildbananas.state.store import Event, Store
 from buildbananas.ui.board_rows import stage_name, stage_of_key
@@ -18,10 +20,14 @@ SEPARATOR = "\n\n---\n\n"
 def render_issue(issue: Issue, agent: str | None) -> str:
     labels = ", ".join(issue.labels) or "no labels"
     agent_line = f"Agent: **{agent}**\n\n" if agent else ""
+    blocked_line = (
+        f"Blocked by **{', '.join(issue.blockers)}**\n\n" if issue.blockers else ""
+    )
     return (
         f"# {issue.identifier} {issue.title}\n\n"
         f"**{issue.status}** · {issue.assignee} · {labels}\n\n"
         f"{agent_line}"
+        f"{blocked_line}"
         f"{issue.description or '_No description._'}\n\n"
         f"{issue.url}"
     )
@@ -200,7 +206,8 @@ class Detail(Vertical):
         if issue is None:
             return self.summary()
         if self.tab == TASK:
-            return render_issue(issue, self.store.jobs.get(issue.identifier))
+            job = self.store.agent(issue.identifier)
+            return render_issue(issue, describe(job, time.time()) if job else None)
         if self.tab == LOG:
             return "_No job log yet._"
         if self.problem and issue.identifier not in self.store.comments:
@@ -217,7 +224,8 @@ class Detail(Vertical):
         if stage is not None:
             group = [i for i in self.store.issues.values() if i.stage == stage]
             waiting = sum(i.status == GATE_STATUS for i in group)
-            running = sum(self.store.jobs.get(i.identifier) == "running" for i in group)
+            busy = self.store.busy
+            running = sum(busy.get(i.identifier) in WORKING for i in group)
             return (
                 f"# {stage_name(stage)}\n\n"
                 f"{len(group)} tasks · {waiting} waiting for you · {running} running"

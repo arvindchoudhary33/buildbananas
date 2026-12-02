@@ -106,6 +106,10 @@ SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 def badge(issue: Issue, agent: str | None, frame: int = 0) -> Badge:
     if agent == "running":
         return Badge(SPINNER[frame % len(SPINNER)], "work", "working")
+    if agent == "stalled":
+        return Badge("!", "review", "stalled")
+    if agent == "failed":
+        return Badge("✗", "review", "agent failed")
     if agent:
         return Badge("…", "muted", agent)
     if issue.status == GATE_STATUS:

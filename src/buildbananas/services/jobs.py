@@ -9,15 +9,13 @@ import os
 import sys
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
+from buildbananas.core.jobs import Job, classify
 from buildbananas.core.models import Issue
 from buildbananas.state.job_files import (
     CANCEL_FILE,
     STATE_FILE,
-    JobState,
     job_folder,
     load_state,
     load_states,
@@ -37,26 +35,10 @@ PASSED_ENV = (
     "PATH",
 )
 DEAD_UNIT_STATES = ("inactive", "failed")
-# The job writes a heartbeat every 10 s.
-HEARTBEAT_STALE_SECONDS = 60
-
-JobStatus = Literal["queued", "running", "stalled", "done", "failed"]
 
 
 class JobControlError(Exception):
     pass
-
-
-@dataclass(frozen=True)
-class Job:
-    state: JobState
-    status: JobStatus
-    error: str | None = None
-    quiet_seconds: float | None = None
-
-    @property
-    def active(self) -> bool:
-        return self.status in ("queued", "running", "stalled")
 
 
 def unit_name(identifier: str) -> str:
@@ -126,34 +108,6 @@ async def read_jobs(root: Path, stall_minutes: int) -> dict[str, Job]:
         identifier: classify(state, alive.get(identifier, False), now, stall_minutes)
         for identifier, state in states.items()
     }
-
-
-def classify(state: JobState, alive: bool, now: float, stall_minutes: int) -> Job:
-    if state.state == "done":
-        return Job(state, "done")
-    if state.state == "failed":
-        return Job(state, "failed", state.error)
-    if not alive:
-        return Job(state, "failed", "died")
-    if state.state == "queued":
-        return Job(state, "queued")
-    quiet = now - (state.last_output_at or state.running_at or state.started_at)
-    heartbeat_age = now - (state.heartbeat_at or state.started_at)
-    if quiet > stall_minutes * 60 or heartbeat_age > HEARTBEAT_STALE_SECONDS:
-        return Job(state, "stalled", quiet_seconds=quiet)
-    return Job(state, "running")
-
-
-def superseded(job: Job, issue: Issue | None) -> str | None:
-    """Why a job that is still going should stop, now that Linear has moved on."""
-    # A missing issue may only be outside the fetched page, so it is left alone.
-    if not job.active or issue is None:
-        return None
-    if issue.closed:
-        return f"superseded: {issue.identifier} is {issue.status}"
-    if issue.stage != job.state.stage:
-        return f"superseded: stage is now {issue.stage}"
-    return None
 
 
 async def _units_alive(identifiers: list[str]) -> dict[str, bool]:

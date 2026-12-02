@@ -103,7 +103,7 @@ class Board(ScrollView, can_focus=True):
         key = select or (current.key if current else None)
         line = self.cursor - round(self.scroll_y)
         self.rows = build_rows(
-            self.store.issues.values(), self.store.jobs, self.folded, self.open_closed
+            self.store.issues.values(), self.store.agents, self.folded, self.open_closed
         )
         self.virtual_size = Size(0, len(self.rows))
         keys = [row.key for row in self.rows]
@@ -182,7 +182,7 @@ class Board(ScrollView, can_focus=True):
             )
 
     def spin(self) -> None:
-        if "running" in self.store.jobs.values():
+        if "running" in self.store.busy.values():
             self.frame += 1
             self.refresh()
 
@@ -224,13 +224,21 @@ class Board(ScrollView, can_focus=True):
             line.append(f"{row.count} closed", self.style_of("muted"))
         else:
             issue = row.issue
-            mark = badge(issue, self.store.jobs.get(issue.identifier), self.frame)
+            job = self.store.agent(issue.identifier)
+            mark = badge(issue, job.status if job else None, self.frame)
             tone = self.style_of(mark.tone)
             head = Text.assemble(
                 (f"{mark.glyph} ", tone),
                 (f"{issue.identifier}  ", self.style_of("muted")),
             )
-            chip = Text.assemble((f"  {mark.label} ", tone))
+            blocked = (
+                f"  blocked by {', '.join(issue.blockers)}"
+                if issue.blockers and not issue.closed
+                else ""
+            )
+            chip = Text.assemble(
+                (blocked, self.style_of("muted")), (f"  {mark.label} ", tone)
+            )
             room = max(0, width - head.cell_len - chip.cell_len)
             title = Text(issue.title, no_wrap=True)
             title.truncate(room, overflow="ellipsis", pad=True)

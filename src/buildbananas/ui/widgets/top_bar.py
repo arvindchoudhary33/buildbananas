@@ -4,6 +4,7 @@ from typing import ClassVar
 from rich.text import Text
 from textual.widgets import Static
 
+from buildbananas.core.jobs import WORKING
 from buildbananas.core.models import GATE_STATUS
 from buildbananas.state.store import Event, Store, Sync
 
@@ -65,7 +66,7 @@ class TopBar(Static):
 
         store = self.store
         waiting = sum(i.status == GATE_STATUS for i in store.issues.values())
-        running = sum(state == "running" for state in store.jobs.values())
+        running = sum(state in WORKING for state in store.busy.values())
         label = sync_label(store.sync, time.time())
         stale = store.sync.source != "live" or store.sync.error is not None
         self.update(

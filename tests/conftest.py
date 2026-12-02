@@ -4,11 +4,18 @@ from pathlib import Path
 
 import pytest
 
+from buildbananas.core.jobs import Job, JobState, JobStatus
 from buildbananas.core.models import Comment, Issue
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 
 WAIT_LIMIT = 10
+
+
+def job(identifier: str, status: JobStatus, stage: str = "design") -> Job:
+    file_status = "running" if status == "stalled" else status
+    state = JobState(identifier, stage, file_status, 1, 0.0, running_at=0.0)
+    return Job(state, status, "boom" if status == "failed" else None)
 
 
 def issue(

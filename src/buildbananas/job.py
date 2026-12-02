@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO
 
+from buildbananas.core.jobs import JobState
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.settings import SettingsError, read_settings
 from buildbananas.core.stream import Progress
@@ -33,7 +34,6 @@ from buildbananas.state.job_files import (
     CANCEL_FILE,
     EVENTS_FILE,
     LOG_FILE,
-    JobState,
     default_root,
     job_folder,
     save_state,

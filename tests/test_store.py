@@ -1,4 +1,4 @@
-from conftest import SAMPLE, issue
+from conftest import SAMPLE, issue, job
 
 from buildbananas.core.models import Comment
 from buildbananas.state.store import (
@@ -61,13 +61,30 @@ def test_refresh_state() -> None:
 
 def test_jobs() -> None:
     store = Store()
+    store.set_issues(SAMPLE, "live", 1.0)
     events = recording(store)
-    store.set_job("PRE-1", "queued")
-    store.set_job("PRE-1", "queued")
-    store.set_job("PRE-1", None)
-    store.set_job("PRE-1", None)
-    assert events == [JobChanged("PRE-1"), JobChanged("PRE-1")]
+    store.set_jobs({"PRE-364": job("PRE-364", "queued")})
+    store.set_jobs({"PRE-364": job("PRE-364", "queued")})
+    store.set_jobs({})
+    store.set_jobs({})
+    assert events == [JobChanged("PRE-364"), JobChanged("PRE-364")]
     assert store.jobs == {}
+
+
+def test_which_jobs_show_and_block() -> None:
+    store = Store()
+    store.set_issues(SAMPLE, "live", 1.0)
+    store.set_jobs(
+        {
+            "PRE-364": job("PRE-364", "stalled"),
+            "PRE-371": job("PRE-371", "failed"),
+            "PRE-336": job("PRE-336", "failed", stage="build"),
+            "PRE-391": job("PRE-391", "done"),
+            "PRE-999": job("PRE-999", "running"),
+        }
+    )
+    assert store.agents == {"PRE-364": "stalled", "PRE-371": "failed"}
+    assert store.busy == {"PRE-364": "stalled", "PRE-999": "running"}
 
 
 def test_comments_and_priming() -> None:
