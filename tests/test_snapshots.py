@@ -57,6 +57,13 @@ def test_narrow_window_shows_the_detail_alone(make_app, snap_compare) -> None:
     assert snap_compare(app, terminal_size=NARROW, run_before=settled(app, "l"))
 
 
+@pytest.mark.parametrize("size", [WIDE, NARROW], ids=["wide", "narrow"])
+def test_help_screen(make_app, snap_compare, size: tuple[int, int]) -> None:
+    app = make_app()
+    app.keymap_path = Path.home() / ".config/buildbananas/keymap.toml"
+    assert snap_compare(app, terminal_size=size, run_before=settled(app, "?"))
+
+
 def test_cached_tasks_while_refreshing(
     make_app, snap_compare, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

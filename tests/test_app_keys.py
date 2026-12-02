@@ -18,6 +18,7 @@ from buildbananas.ui.board_rows import ClosedRow, StageRow, TaskRow
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
+from buildbananas.ui.widgets.help_screen import HelpScreen
 from buildbananas.ui.widgets.mode_line import ModeLine
 from buildbananas.ui.widgets.top_bar import TopBar
 from buildbananas.ui.widgets.which_key import WhichKey
@@ -367,6 +368,60 @@ async def test_keymap_override_and_error(make_app) -> None:
         await pilot.press("j")
         assert board.cursor == 2
         assert any("nope" in warning for warning in warnings)
+
+
+def help_screen(app: BuildBananasApp) -> HelpScreen | None:
+    return app.screen if isinstance(app.screen, HelpScreen) else None
+
+
+@pytest.mark.parametrize("close", ["q", "escape", "question_mark"])
+async def test_help_opens_and_closes(make_app, close: str) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("ctrl+w", "l", "question_mark")
+        assert help_screen(app) is not None
+        assert mode_line(app).startswith("HELP")
+        await pilot.press("j", "G", "x")
+        assert selected(board) == "PRE-336"
+        await pilot.press(close)
+        assert help_screen(app) is None
+        assert mode_line(app).startswith("NORMAL")
+        assert app.focused_pane() == "detail"
+        await pilot.press("j")
+        assert selected(board) == "PRE-336"
+
+
+async def test_help_from_the_command_line(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("colon", "h", "enter")
+        assert help_screen(app) is not None
+        await pilot.press("q")
+        assert help_screen(app) is None
+        assert app.focused_pane() == "board"
+
+
+async def test_help_scrolls(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 20)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("question_mark")
+        screen = help_screen(app)
+        assert screen is not None
+        body = screen.body
+        assert body.max_scroll_y > 2
+        await pilot.press("j", "j")
+        assert body.scroll_y == 2
+        await pilot.press("k")
+        assert body.scroll_y == 1
+        await pilot.press("G")
+        assert body.scroll_y == body.max_scroll_y
+        await pilot.press("g")
+        assert body.scroll_y == 0
+        await pilot.press("ctrl+d")
+        assert body.scroll_y > 1
 
 
 async def test_every_command_has_a_handler(make_app) -> None:
