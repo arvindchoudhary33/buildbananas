@@ -33,10 +33,10 @@ def _always(_: Context) -> str | None:
 
 @dataclass(frozen=True)
 class Command:
-    """`arg` names a required argument, asked for when missing.
+    """`confirm` writes the question asked before a write.
 
-    `confirm` writes the question asked before a write; with no arg yet it is the
-    argument prompt, and entering the argument counts as the answer.
+    For a command with an `arg` that was not given, the question comes with a box
+    for it, and entering the argument counts as the answer.
     """
 
     id: str
@@ -101,7 +101,7 @@ def _confirm_approve(ctx: Context, _: str | None) -> str:
 def _confirm_reject(ctx: Context, note: str | None) -> str:
     issue = _selected(ctx)
     start = f"Send {issue.identifier} back to {issue.stage}"
-    return f"{start} with this note: " if note is None else f'{start} with "{note}"?'
+    return f"{start} with this note:" if note is None else f'{start} with "{note}"?'
 
 
 def _selected(ctx: Context) -> Issue:

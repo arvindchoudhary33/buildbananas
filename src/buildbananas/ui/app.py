@@ -65,8 +65,8 @@ from buildbananas.ui.keys.keymap import default_bindings, default_path, load_key
 from buildbananas.ui.keys.tokens import from_key
 from buildbananas.ui.theme import GRUVBOX_DARK_HARD
 from buildbananas.ui.widgets.board import Board
-from buildbananas.ui.widgets.command_line import COMMAND_PROMPT, CommandLine
-from buildbananas.ui.widgets.confirm_line import ConfirmLine
+from buildbananas.ui.widgets.command_line import CommandLine
+from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
 from buildbananas.ui.widgets.detail import Detail
 from buildbananas.ui.widgets.mode_line import ModeLine
 from buildbananas.ui.widgets.top_bar import TopBar
@@ -84,11 +84,10 @@ CANCELLED = "Cancelled: nothing changed"
 
 @dataclass(frozen=True)
 class Question:
-    """A write waiting for its answer, tied to the task and pane it was asked on."""
+    """A write waiting for its answer, tied to the task it was asked about."""
 
     command: Command
     identifier: str | None
-    pane: str
     count: int | None
     arg: str | None
 
@@ -187,7 +186,6 @@ class BuildBananasApp(App):
         self._key_timers: list[Timer] = []
         self._which_key_options: tuple[Option, ...] = ()
         self._return_pane = BOARD
-        self._question: Question | None = None
         self._pane: str | None = None
         self.zoomed = False
         self.narrow = False
@@ -202,7 +200,6 @@ class BuildBananasApp(App):
         yield WhichKey()
         with Vertical(id="status"):
             yield ModeLine()
-            yield ConfirmLine()
             yield CommandLine()
 
     @property
@@ -287,12 +284,10 @@ class BuildBananasApp(App):
         await super().on_event(event)
 
     def handle_key(self, event: events.Key) -> bool:
-        token = from_key(event.key, event.character)
-        if self.keys.mode is Mode.CONFIRM:
-            self.answer_confirm(token)
-            return True
         was_command = self.keys.mode is Mode.COMMAND
-        result = self.keys.feed(token, self.focused_pane())
+        result = self.keys.feed(
+            from_key(event.key, event.character), self.focused_pane()
+        )
         if was_command and self.keys.mode is Mode.NORMAL:
             self.close_command_line()
         self.stop_key_timers()
@@ -331,7 +326,7 @@ class BuildBananasApp(App):
         if problem:
             self.notify(problem, severity="warning", timeout=8)
             return
-        if not answered and (command.confirm or (command.arg and arg is None)):
+        if command.confirm and not answered:
             self.ask(command, context, count, arg)
             return
         self.handlers[command.id](count, arg)
@@ -339,40 +334,25 @@ class BuildBananasApp(App):
     def ask(
         self, command: Command, context: Context, count: int | None, arg: str | None
     ) -> None:
-        self.cancel_question()
-        issue = context.issue
-        question = Question(
-            command,
-            issue.identifier if issue else None,
-            self.focused_pane() or self._return_pane,
-            count,
-            arg,
-        )
-        if command.arg and arg is None:
-            prompt = (
-                command.confirm(context, None)
-                if command.confirm
-                else f"{command.arg}: "
-            )
-            self.open_command_line(prompt)
-            self._question = question
-            return
         assert command.confirm is not None
-        self._question = question
+        issue = context.issue
+        question = Question(command, issue.identifier if issue else None, count, arg)
+        wants_note = bool(command.arg) and arg is None
+        dialog = ConfirmDialog(
+            command.description.capitalize(),
+            command.confirm(context, None if wants_note else arg),
+            wants_note,
+        )
         self.keys.enter(Mode.CONFIRM)
-        self.query_one(ConfirmLine).ask(command.confirm(context, arg))
         self.refresh_mode_line()
+        self.push_screen(dialog, partial(self.answered, question))
 
-    def answer_confirm(self, token: str) -> None:
-        question = self._question
-        self._question = None
-        self.end_confirm()
-        if question and token == "y":
-            self.answer(question, question.arg)
-        else:
+    def answered(self, question: Question, reply: str | None) -> None:
+        self.keys.enter(Mode.NORMAL)
+        self.refresh_mode_line()
+        if reply is None:
             self.notify(CANCELLED)
-
-    def answer(self, question: Question, arg: str | None) -> None:
+            return
         issue = self.highlighted_issue()
         if (issue.identifier if issue else None) != question.identifier:
             self.notify(
@@ -381,20 +361,9 @@ class BuildBananasApp(App):
                 timeout=8,
             )
             return
-        self.dispatch(question.command, question.count, arg, answered=True)
-
-    def cancel_question(self) -> None:
-        if self._question is None:
-            return
-        self._question = None
-        self.end_confirm()
-        self.notify(CANCELLED)
-
-    def end_confirm(self) -> None:
-        self.query_one(ConfirmLine).hide()
-        if self.keys.mode is Mode.CONFIRM:
-            self.keys.enter(Mode.NORMAL)
-        self.refresh_mode_line()
+        self.dispatch(
+            question.command, question.count, reply or question.arg, answered=True
+        )
 
     def show_which_key(self) -> None:
         if not self.keys.has_prefix:
@@ -409,10 +378,10 @@ class BuildBananasApp(App):
             self.keys.pending, self._which_key_options, unavailable
         )
 
-    def open_command_line(self, prompt: str = COMMAND_PROMPT) -> None:
-        self._return_pane = self.focused_pane() or self._return_pane
+    def open_command_line(self) -> None:
+        self._return_pane = self.focused_pane() or BOARD
         self.keys.enter(Mode.COMMAND)
-        self.query_one(CommandLine).open(prompt)
+        self.query_one(CommandLine).open()
 
     def close_command_line(self, restore_focus: bool = True) -> None:
         command_line = self.query_one(CommandLine)
@@ -422,22 +391,13 @@ class BuildBananasApp(App):
         self.keys.enter(Mode.NORMAL)
         if restore_focus:
             self.focus_pane(self._return_pane)
-        self.cancel_question()
         self.refresh_mode_line()
 
     @on(Input.Submitted, "CommandLine Input")
     def run_command_line(self, event: Input.Submitted) -> None:
         event.stop()
-        question, self._question = self._question, None
         self.close_command_line()
-        value = event.value.strip()
-        if question:
-            if value:
-                self.answer(question, value)
-            else:
-                self.notify(CANCELLED)
-            return
-        if not value:
+        if not event.value.strip():
             return
         try:
             command, arg = resolve(COMMANDS, event.value)
@@ -470,15 +430,10 @@ class BuildBananasApp(App):
         )
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
-        # Read the focus now, not the event's widget: a late event from a
-        # restored pane must not close a prompt that opened after it.
         command_line = self.query_one(CommandLine)
-        if command_line.is_open and self.focused not in command_line.query(Input):
+        if command_line.is_open and event.widget not in command_line.query(Input):
             self.close_command_line(restore_focus=False)
         pane = self.focused_pane()
-        question = self._question
-        if self.keys.mode is Mode.CONFIRM and question and pane != question.pane:
-            self.cancel_question()
         if pane is not None and pane != self._pane:
             self._pane = pane
             self.zoomed = False
@@ -709,8 +664,6 @@ class BuildBananasApp(App):
 
     def on_store(self, event: Event) -> None:
         if isinstance(event, SelectionChanged):
-            if self.keys.mode is Mode.CONFIRM:
-                self.cancel_question()
             self.refresh_mode_line()
             issue = self.highlighted_issue()
             if issue:

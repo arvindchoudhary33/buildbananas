@@ -17,7 +17,7 @@ from buildbananas.ui.app import (
 from buildbananas.ui.board_rows import ClosedRow, StageRow, TaskRow
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
-from buildbananas.ui.widgets.confirm_line import ConfirmLine
+from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
 from buildbananas.ui.widgets.mode_line import ModeLine
 from buildbananas.ui.widgets.top_bar import TopBar
 from buildbananas.ui.widgets.which_key import WhichKey
@@ -54,6 +54,14 @@ def capture_notes(app: BuildBananasApp) -> list[str]:
     notes: list[str] = []
     app.notify = lambda message, **_: notes.append(message)
     return notes
+
+
+def dialog(app: BuildBananasApp) -> ConfirmDialog | None:
+    return app.screen if isinstance(app.screen, ConfirmDialog) else None
+
+
+def question(app: BuildBananasApp) -> str:
+    return str(app.screen.query_one("#confirm-question", Static).render())
 
 
 def record_approvals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -207,7 +215,7 @@ async def test_mode_line_tracks_state(make_app) -> None:
         assert "detail" in mode_line(app)
 
 
-async def test_reject_note_prompt_keeps_its_keys(
+async def test_reject_asks_for_a_note_in_a_dialog(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent = record_rejects(monkeypatch)
@@ -216,17 +224,15 @@ async def test_reject_note_prompt_keeps_its_keys(
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         await pilot.press("x")
-        command_line = app.query_one(CommandLine)
-        assert command_line.is_open
-        prompt = str(command_line.query_one(Static).render())
-        assert prompt == "Send PRE-336 back to design with this note: "
-        await pilot.press("j", "g", "x")
-        assert command_line.query_one(Input).value == "jgx"
+        assert question(app) == "Send PRE-336 back to design with this note:"
+        await pilot.press("j", "g", "x", "y")
+        assert app.screen.query_one(Input).value == "jgxy"
         await pilot.press("escape")
-        assert not command_line.is_open
+        assert dialog(app) is None
         assert selected(board) == "PRE-336"
         assert notes == [CANCELLED]
         await pilot.press("x", "enter")
+        assert dialog(app) is None
         assert notes == [CANCELLED, CANCELLED]
         await pilot.pause()
         assert sent == []
@@ -242,7 +248,7 @@ async def test_reject_note_is_its_own_confirm(
         await pilot.press("x", *"needs tests", "enter")
         await wait_for(pilot, lambda: bool(sent))
         assert sent == [("PRE-336", "needs tests")]
-        assert not app.query_one(ConfirmLine).display
+        assert dialog(app) is None
         assert app.focused_pane() == "board"
 
 
@@ -254,16 +260,14 @@ async def test_approve_asks_and_only_y_allows(
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        confirm = app.query_one(ConfirmLine)
-        for answer in ("n", "escape", "enter", "a", "j"):
+        for answer in ("n", "escape", "enter", "a", "j", "Y"):
             await pilot.press("a")
-            assert confirm.display
-            assert str(confirm.render()) == (
-                "Approve PRE-336: design → build, status In Progress?  y allow · n deny"
+            assert question(app) == (
+                "Approve PRE-336: design → build, status In Progress?"
             )
             assert mode_line(app).startswith("CONFIRM")
             await pilot.press(answer)
-            assert not confirm.display
+            assert dialog(app) is None
             assert mode_line(app).startswith("NORMAL │ board │ PRE-336")
             assert notes[-1] == CANCELLED
         await pilot.pause()
@@ -274,6 +278,16 @@ async def test_approve_asks_and_only_y_allows(
         assert approved == ["PRE-336"]
 
 
+async def test_dialog_sits_in_the_middle(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("a")
+        box = app.screen.query_one("#confirm-box").region
+        assert abs((box.x + box.right) - 120) <= 1
+        assert abs((box.y + box.bottom) - 30) <= 1
+
+
 async def test_command_line_commands_ask_too(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -282,8 +296,7 @@ async def test_command_line_commands_ask_too(
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("colon", *"approve", "enter")
-        await pilot.pause()
-        assert app.query_one(ConfirmLine).display
+        await wait_for(pilot, lambda: dialog(app) is not None)
         assert approved == []
         await pilot.press("y")
         await wait_for(pilot, lambda: bool(approved))
@@ -310,23 +323,16 @@ async def test_answer_rechecks_the_task(
         assert approved == []
 
 
-async def test_moving_away_cancels_the_question(make_app) -> None:
+async def test_clicks_do_not_reach_the_board_while_asking(make_app) -> None:
     app = make_app()
-    notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
-        confirm = app.query_one(ConfirmLine)
         await pilot.press("a")
-        await pilot.click("#board", offset=(5, 3))
-        assert selected(board) == "PRE-371"
-        assert not confirm.display
-        assert notes == [CANCELLED]
-        await pilot.press("a")
-        await pilot.click("#detail-body")
-        assert not confirm.display
-        assert app.focused_pane() == "detail"
-        assert mode_line(app).startswith("NORMAL")
-        assert notes == [CANCELLED, CANCELLED]
+        await pilot.click(offset=(5, 3))
+        assert dialog(app) is not None
+        assert selected(board) == "PRE-336"
+        await pilot.press("n")
+        assert dialog(app) is None
 
 
 async def test_run_asks_before_starting_an_agent(make_app, tmp_path) -> None:
@@ -341,9 +347,7 @@ async def test_run_asks_before_starting_an_agent(make_app, tmp_path) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("j", "j", "j", "s")
-        assert str(app.query_one(ConfirmLine).render()).startswith(
-            "Run the designer on PRE-364? Sets In Progress."
-        )
+        assert question(app) == "Run the designer on PRE-364? Sets In Progress."
         await pilot.press("n")
         await pilot.pause()
         assert started == []
@@ -404,9 +408,8 @@ async def test_command_line_runs_a_command_with_its_argument(
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("colon", *"rej needs tests", "enter")
-        assert str(app.query_one(ConfirmLine).render()).startswith(
-            'Send PRE-336 back to design with "needs tests"?'
-        )
+        await wait_for(pilot, lambda: dialog(app) is not None)
+        assert question(app) == 'Send PRE-336 back to design with "needs tests"?'
         await pilot.press("y")
         await wait_for(pilot, lambda: bool(sent))
         assert sent == [("PRE-336", "needs tests")]

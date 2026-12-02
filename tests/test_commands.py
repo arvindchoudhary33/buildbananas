@@ -138,7 +138,7 @@ def test_writes_ask_first() -> None:
             "reject",
             issue("In Review"),
             None,
-            "Send PRE-1 back to design with this note: ",
+            "Send PRE-1 back to design with this note:",
         ),
         (
             "reject",
