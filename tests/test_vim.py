@@ -62,3 +62,34 @@ def test_cw_keeps_the_space_after_the_word() -> None:
 )
 def test_lines_span(text: str, index: int, count: int, span: tuple[int, int]) -> None:
     assert vim.lines_span(text, index, count) == span
+
+
+@pytest.mark.parametrize(
+    ("text", "index", "expected"),
+    [("  ab", 3, 2), ("ab", 1, 0), ("x\n\t y", 3, 4), ("   ", 1, 3)],
+)
+def test_first_non_blank(text: str, index: int, expected: int) -> None:
+    assert vim.first_non_blank(text, index) == expected
+
+
+WORDS = "foo.bar  baz\nqux"
+
+
+@pytest.mark.parametrize(
+    ("index", "inner", "around"),
+    [
+        (0, (0, 3), (0, 3)),
+        (1, (0, 3), (0, 3)),
+        (3, (3, 4), (3, 4)),
+        (5, (4, 7), (4, 9)),
+        (7, (7, 9), (7, 12)),
+        (10, (9, 12), (7, 12)),
+        (12, (12, 12), (12, 12)),
+        (14, (13, 16), (13, 16)),
+    ],
+)
+def test_word_objects(
+    index: int, inner: tuple[int, int], around: tuple[int, int]
+) -> None:
+    assert vim.inner_word(WORDS, index) == inner
+    assert vim.a_word(WORDS, index) == around

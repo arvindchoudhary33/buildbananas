@@ -484,3 +484,38 @@ async def test_ctrl_bracket_is_escape(chat_app, chats: Chats) -> None:
         assert app.chat_dock.input.read_only
         await pilot.press("ctrl+left_square_bracket")
         assert app.focused_pane() == "board"
+
+
+async def test_capital_i_and_a_insert_at_the_line_ends(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        await press_text(pilot, "  mid")
+        await pilot.press("escape", "I")
+        assert app.keys.mode is Mode.INSERT
+        await press_text(pilot, "<")
+        await pilot.press("escape", "A")
+        await press_text(pilot, ">")
+        assert dock.input.text == "  <mid>"
+
+
+async def test_word_objects_act_on_the_word_under_the_cursor(
+    chat_app, chats: Chats
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        field = dock.input
+        await press_text(pilot, "fix the old name")
+        await pilot.press("escape", "b", "b", "l", "c", "i", "w")
+        assert app.keys.mode is Mode.INSERT
+        await press_text(pilot, "new")
+        await pilot.press("escape")
+        assert field.text == "fix the new name"
+        await pilot.press("d", "i", "w")
+        assert field.text == "fix the  name"
+        await pilot.press("u", "d", "a", "w")
+        assert field.text == "fix the name"
+        await pilot.press("0", "c", "a", "w")
+        assert field.text == "the name"
+        assert app.keys.mode is Mode.INSERT
