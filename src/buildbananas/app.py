@@ -10,12 +10,14 @@ from textual.widgets import DataTable, Footer, Header, Input, Label, Markdown
 from textual.widgets.data_table import CellDoesNotExist
 
 from buildbananas.linear import (
+    GATE_STATUS,
     WORKING_STATUS,
     Issue,
     LinearError,
     approve,
     fetch_comments,
     fetch_issues,
+    fetch_latest_handoff,
     finish_stage,
     reject,
     set_status,
@@ -243,9 +245,27 @@ class BuildBananasApp(App):
         if not issues:
             await self.query_one(Markdown).update(f"_No issues in **{self.project}**._")
 
-    async def on_data_table_row_highlighted(
-        self, event: DataTable.RowHighlighted
-    ) -> None:
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         issue = self.issues.get(event.row_key.value or "")
         if issue:
-            await self.query_one(Markdown).update(render_issue(issue))
+            self.run_worker(
+                self.show_issue(issue),
+                group="detail",
+                exclusive=True,
+                exit_on_error=False,
+            )
+
+    async def show_issue(self, issue: Issue) -> None:
+        detail = self.query_one(Markdown)
+        await detail.update(render_issue(issue))
+        if issue.status != GATE_STATUS:
+            return
+        try:
+            handoff = await fetch_latest_handoff(self.api_key, issue)
+        except LinearError as error:
+            await detail.update(
+                f"{render_issue(issue)}\n\n---\n\n_Could not load the design: {error}_"
+            )
+            return
+        if handoff:
+            await detail.update(f"{render_issue(issue)}\n\n---\n\n{handoff}")

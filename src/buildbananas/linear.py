@@ -7,6 +7,7 @@ STAGE_PREFIX = "stage: "
 STAGES = ("design", "build", "verify")
 GATE_STATUS = "In Review"
 WORKING_STATUS = "In Progress"
+HANDOFF_PREFIX = "**["
 
 ISSUES_QUERY = """
 query Issues($project: String!) {
@@ -191,10 +192,21 @@ async def reject(api_key: str, issue: Issue, comment: str) -> None:
         )
 
 
-async def fetch_comments(api_key: str, issue: Issue) -> list[str]:
+async def fetch_comment_nodes(api_key: str, issue: Issue) -> list[dict]:
     data = await graphql(api_key, COMMENTS_QUERY, {"issue": issue.identifier})
-    nodes = sorted(data["issue"]["comments"]["nodes"], key=lambda n: n["createdAt"])
+    return sorted(data["issue"]["comments"]["nodes"], key=lambda n: n["createdAt"])
+
+
+async def fetch_comments(api_key: str, issue: Issue) -> list[str]:
+    nodes = await fetch_comment_nodes(api_key, issue)
     return [f"{(n['user'] or {}).get('name', 'bot')}: {n['body']}" for n in nodes]
+
+
+async def fetch_latest_handoff(api_key: str, issue: Issue) -> str | None:
+    for node in reversed(await fetch_comment_nodes(api_key, issue)):
+        if node["body"].startswith(HANDOFF_PREFIX):
+            return node["body"]
+    return None
 
 
 async def set_status(api_key: str, issue: Issue, status: str) -> None:
@@ -215,7 +227,12 @@ async def finish_stage(api_key: str, issue: Issue, role: str, text: str) -> None
     posted = await graphql(
         api_key,
         COMMENT_MUTATION,
-        {"input": {"issueId": issue.identifier, "body": f"**[{role}]**\n\n{text}"}},
+        {
+            "input": {
+                "issueId": issue.identifier,
+                "body": f"{HANDOFF_PREFIX}{role}]**\n\n{text}",
+            }
+        },
     )
     if not posted["commentCreate"]["success"]:
         raise LinearError(f"Linear rejected the handoff comment for {issue.identifier}")
