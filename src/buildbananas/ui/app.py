@@ -208,6 +208,12 @@ class BuildBananasApp(App):
             "chat": lambda *_: self.open_chat(),
             "insert": lambda *_: self.enter_insert(),
             "append": lambda *_: self.enter_insert(self.chat_input.append),
+            "insert_line_start": lambda *_: self.enter_insert(
+                self.chat_input.insert_line_start
+            ),
+            "append_line_end": lambda *_: self.enter_insert(
+                self.chat_input.append_line_end
+            ),
             "open_line": lambda *_: self.enter_insert(self.chat_input.open_line),
             "send": lambda *_: self.send_chat(),
             "interrupt": lambda *_: self.interrupt_chat(),
@@ -230,6 +236,16 @@ class BuildBananasApp(App):
                 partial(self.chat_input.delete_to, vim.change_word_end, count)
             ),
             "delete_line": lambda count, _: self.chat_input.delete_lines(count),
+            "delete_inner_word": lambda *_: self.chat_input.delete_object(
+                vim.inner_word
+            ),
+            "delete_a_word": lambda *_: self.chat_input.delete_object(vim.a_word),
+            "change_inner_word": lambda *_: self.enter_insert(
+                partial(self.chat_input.delete_object, vim.inner_word, change=True)
+            ),
+            "change_a_word": lambda *_: self.enter_insert(
+                partial(self.chat_input.delete_object, vim.a_word, change=True)
+            ),
             "paste": lambda *_: self.chat_input.paste(),
             "undo": lambda *_: self.chat_input.undo(),
             "close_chat": lambda *_: self.close_chat(),

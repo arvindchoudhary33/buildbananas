@@ -98,3 +98,44 @@ def lines_span(text: str, index: int, count: int) -> tuple[int, int]:
         # The last line has no newline after it, so the one before it goes.
         start -= 1
     return start, end
+
+
+def first_non_blank(text: str, index: int) -> int:
+    """`I` and `^`: the first character of the line that is not a space or tab."""
+    start, end = line_start(text, index), line_end(text, index)
+    while start < end and text[start] in " \t":
+        start += 1
+    return start
+
+
+def inner_word(text: str, index: int) -> tuple[int, int]:
+    """`iw`: the run of word, punctuation or blank characters under the cursor, on its line."""
+    if index >= len(text) or text[index] == "\n":
+        return index, index
+    kind = char_class(text[index])
+    start = end = index
+    while start > 0 and text[start - 1] != "\n" and char_class(text[start - 1]) == kind:
+        start -= 1
+    while end < len(text) and text[end] != "\n" and char_class(text[end]) == kind:
+        end += 1
+    return start, end
+
+
+def a_word(text: str, index: int) -> tuple[int, int]:
+    """`aw`: the word and the blanks after it, or before it when none follow."""
+    start, end = inner_word(text, index)
+    if start == end:
+        return start, end
+    if text[start].isspace():
+        # On blanks, `aw` takes them and the word after.
+        if end < len(text) and text[end] != "\n":
+            end = inner_word(text, end)[1]
+        return start, end
+    trail = end
+    while trail < len(text) and text[trail] in " \t":
+        trail += 1
+    if trail > end:
+        return start, trail
+    while start > 0 and text[start - 1] in " \t":
+        start -= 1
+    return start, end

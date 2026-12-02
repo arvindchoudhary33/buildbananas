@@ -78,6 +78,21 @@ class ChatInput(TextArea):
         if index < vim.line_end(self.text, index):
             self.go(index + 1)
 
+    def insert_line_start(self) -> None:
+        self.go(vim.first_non_blank(self.text, self.index))
+
+    def append_line_end(self) -> None:
+        self.go(vim.line_end(self.text, self.index))
+
+    def delete_object(
+        self, span: Callable[[str, int], tuple[int, int]], change: bool = False
+    ) -> None:
+        start, end = span(self.text, self.index)
+        self.cut(start, end, linewise=False)
+        if not change:
+            # Normal mode never rests past the last character.
+            self.go(min(start, vim.last_char(self.text, start)))
+
     def open_line(self) -> None:
         end = vim.line_end(self.text, self.index)
         self.go(end)
