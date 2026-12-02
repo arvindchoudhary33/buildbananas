@@ -1,0 +1,251 @@
+import asyncio
+import os
+from typing import ClassVar
+
+from textual.app import App, ComposeResult
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
+from textual.screen import ModalScreen
+from textual.widgets import DataTable, Footer, Header, Input, Label, Markdown
+from textual.widgets.data_table import CellDoesNotExist
+
+from buildbananas.linear import (
+    WORKING_STATUS,
+    Issue,
+    LinearError,
+    approve,
+    fetch_comments,
+    fetch_issues,
+    finish_stage,
+    reject,
+    set_status,
+)
+from buildbananas.runner import (
+    MAX_CONCURRENT_AGENTS,
+    AgentError,
+    build_design_prompt,
+    run_design,
+)
+
+
+def render_issue(issue: Issue) -> str:
+    labels = ", ".join(issue.labels) or "no labels"
+    return (
+        f"# {issue.identifier} {issue.title}\n\n"
+        f"**{issue.status}** · {issue.assignee} · {labels}\n\n"
+        f"{issue.description or '_No description._'}\n\n"
+        f"{issue.url}"
+    )
+
+
+class RejectScreen(ModalScreen[str | None]):
+    DEFAULT_CSS = """
+    RejectScreen { align: center middle; }
+    #reject-box {
+        width: 70;
+        height: auto;
+        padding: 1 2;
+        border: round $warning;
+        background: $surface;
+    }
+    """
+    BINDINGS: ClassVar = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, issue: Issue) -> None:
+        super().__init__()
+        self.issue = issue
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="reject-box"):
+            yield Label(f"Reject {self.issue.identifier}: what should change?")
+            yield Input(placeholder="Enter to send, Esc to cancel")
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        comment = event.value.strip()
+        if comment:
+            self.dismiss(comment)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class BuildBananasApp(App):
+    TITLE = "buildbananas"
+    CSS = """
+    #board { width: 2fr; }
+    #detail { width: 3fr; padding: 0 1; }
+    """
+    BINDINGS: ClassVar = [
+        ("a", "approve", "Approve"),
+        ("x", "reject", "Reject"),
+        ("s", "run", "Run agent"),
+        ("r", "refresh", "Refresh"),
+        ("q", "quit", "Quit"),
+    ]
+
+    def __init__(self, api_key: str, project: str, repo: str | None) -> None:
+        super().__init__()
+        self.api_key = api_key
+        self.project = project
+        self.repo = repo
+        self.issues: dict[str, Issue] = {}
+        self.agents: dict[str, str] = {}
+        self.slots = asyncio.Semaphore(MAX_CONCURRENT_AGENTS)
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with Horizontal():
+            yield DataTable(id="board", cursor_type="row", zebra_stripes=True)
+            with VerticalScroll(id="detail"):
+                yield Markdown()
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.sub_title = self.project
+        table = self.query_one(DataTable)
+        table.add_column("ID", key="id")
+        table.add_column("Stage", key="stage")
+        table.add_column("Status", key="status")
+        table.add_column("Agent", key="agent")
+        table.add_column("Title", key="title")
+        table.focus()
+        self.action_refresh()
+
+    def action_refresh(self) -> None:
+        self.run_worker(self.load_issues(), exclusive=True)
+
+    def action_approve(self) -> None:
+        issue = self.highlighted_issue()
+        if issue:
+            self.run_worker(self.approve_issue(issue), exclusive=True)
+
+    def action_reject(self) -> None:
+        issue = self.highlighted_issue()
+        if not issue:
+            return
+
+        def send(comment: str | None) -> None:
+            if comment:
+                self.run_worker(self.reject_issue(issue, comment), exclusive=True)
+
+        self.push_screen(RejectScreen(issue), send)
+
+    def action_run(self) -> None:
+        issue = self.highlighted_issue()
+        if not issue:
+            return
+        problem = self.cannot_run(issue)
+        if problem:
+            self.notify(problem, severity="warning", timeout=8)
+            return
+        self.set_agent(issue.identifier, "queued")
+        self.run_worker(
+            self.run_agent(issue),
+            group=f"agent-{issue.identifier}",
+            exit_on_error=False,
+        )
+
+    def cannot_run(self, issue: Issue) -> str | None:
+        if issue.identifier in self.agents:
+            return f"{issue.identifier} already has an agent ({self.agents[issue.identifier]})"
+        if not self.repo or not os.path.isdir(self.repo):
+            return "Set BUILDBANANAS_REPO in .env to the project folder the agents should read"
+        if issue.stage != "design":
+            return "Only the design stage can run so far"
+        if issue.status not in ("Todo", WORKING_STATUS):
+            return f"{issue.identifier} is {issue.status}: approve or reject it first"
+        return None
+
+    def set_agent(self, identifier: str, state: str | None) -> None:
+        if state:
+            self.agents[identifier] = state
+        else:
+            self.agents.pop(identifier, None)
+        try:
+            self.query_one(DataTable).update_cell(identifier, "agent", state or "")
+        except (CellDoesNotExist, NoMatches):
+            pass
+
+    async def run_agent(self, issue: Issue) -> None:
+        try:
+            async with self.slots:
+                self.set_agent(issue.identifier, "running")
+                comments = await fetch_comments(self.api_key, issue)
+                if issue.status != WORKING_STATUS:
+                    await set_status(self.api_key, issue, WORKING_STATUS)
+                result = await run_design(
+                    self.repo or "", build_design_prompt(issue, comments)
+                )
+                await finish_stage(self.api_key, issue, "designer", result.text)
+        except (LinearError, AgentError) as error:
+            self.notify(
+                f"{issue.identifier}: {error}",
+                title="Agent",
+                severity="error",
+                timeout=15,
+            )
+        else:
+            self.notify(
+                f"{issue.identifier} design ready for review (${result.cost_usd:.2f})"
+            )
+        finally:
+            self.set_agent(issue.identifier, None)
+        self.action_refresh()
+
+    def highlighted_issue(self) -> Issue | None:
+        table = self.query_one(DataTable)
+        if not table.row_count:
+            return None
+        row_key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key
+        return self.issues.get(row_key.value or "")
+
+    async def approve_issue(self, issue: Issue) -> None:
+        try:
+            next_stage = await approve(self.api_key, issue)
+        except LinearError as error:
+            self.notify(str(error), title="Linear", severity="error", timeout=10)
+            return
+        self.notify(f"{issue.identifier} approved, now in {next_stage}")
+        await self.load_issues(select=issue.identifier)
+
+    async def reject_issue(self, issue: Issue, comment: str) -> None:
+        try:
+            await reject(self.api_key, issue, comment)
+        except LinearError as error:
+            self.notify(str(error), title="Linear", severity="error", timeout=10)
+            return
+        self.notify(f"{issue.identifier} sent back to {issue.stage}")
+        await self.load_issues(select=issue.identifier)
+
+    async def load_issues(self, select: str | None = None) -> None:
+        try:
+            issues = await fetch_issues(self.api_key, self.project)
+        except LinearError as error:
+            self.notify(str(error), title="Linear", severity="error", timeout=10)
+            return
+
+        table = self.query_one(DataTable)
+        current = self.highlighted_issue()
+        keep = select or (current.identifier if current else None)
+        self.issues = {issue.identifier: issue for issue in issues}
+        table.clear()
+        for issue in issues:
+            table.add_row(
+                issue.identifier,
+                issue.stage,
+                issue.status,
+                self.agents.get(issue.identifier, ""),
+                issue.title,
+                key=issue.identifier,
+            )
+        if keep in self.issues:
+            table.move_cursor(row=table.get_row_index(keep))
+        if not issues:
+            await self.query_one(Markdown).update(f"_No issues in **{self.project}**._")
+
+    async def on_data_table_row_highlighted(
+        self, event: DataTable.RowHighlighted
+    ) -> None:
+        issue = self.issues.get(event.row_key.value or "")
+        if issue:
+            await self.query_one(Markdown).update(render_issue(issue))
