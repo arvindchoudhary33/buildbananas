@@ -5,13 +5,13 @@ import httpx
 from buildbananas.core.models import (
     CLOSED_STATUS_TYPES,
     GATE_STATUS,
-    HANDOFF_PREFIX,
     STAGE_PREFIX,
     STAGES,
     WORKING_STATUS,
     Comment,
     Issue,
     gate_problem,
+    handoff_tag,
 )
 
 API_URL = "https://api.linear.app/graphql"
@@ -257,10 +257,20 @@ async def finish_stage(api_key: str, issue: Issue, role: str, text: str) -> None
         {
             "input": {
                 "issueId": issue.identifier,
-                "body": f"{HANDOFF_PREFIX}{role}]**\n\n{text}",
+                "body": f"{handoff_tag(role)}\n\n{text}",
             }
         },
     )
     if not posted["commentCreate"]["success"]:
         raise LinearError(f"Linear rejected the handoff comment for {issue.identifier}")
     await set_status(api_key, issue, GATE_STATUS)
+
+
+async def add_comment(api_key: str, issue: Issue, body: str) -> None:
+    posted = await graphql(
+        api_key,
+        COMMENT_MUTATION,
+        {"input": {"issueId": issue.identifier, "body": body}},
+    )
+    if not posted["commentCreate"]["success"]:
+        raise LinearError(f"Linear rejected the comment for {issue.identifier}")

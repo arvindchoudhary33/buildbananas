@@ -1,14 +1,15 @@
-"""The Claude session behind each task chat, so closing and reopening `c` continues it.
+"""The Claude session behind each chat, so closing and reopening `c` or `C` continues it.
 
-One file per task and stage under `chats/`. The stage session the chat was forked
-from is kept, so a newer stage run starts a new chat instead of continuing a stale one.
+One file per task and stage under `chats/`, and one per project for the console.
+The stage session a task chat was forked from is kept, so a newer stage run starts
+a new chat instead of continuing a stale one.
 """
 
 from dataclasses import dataclass
 from pathlib import Path
 
 from buildbananas.state.cache import SAFE_NAME
-from buildbananas.state.files import read_json, write_json
+from buildbananas.state.files import WriteError, read_json, slug, write_json
 
 VERSION = 1
 
@@ -36,8 +37,20 @@ def chat_path(root: Path, identifier: str, stage: str) -> Path:
     return chats_folder(root) / f"{name}.json"
 
 
+def console_path(root: Path, project: str) -> Path:
+    return chats_folder(root) / f"console-{slug(project)}.json"
+
+
 def load_chat(root: Path, identifier: str, stage: str) -> ChatRecord | None:
-    data = read_json(chat_path(root, identifier, stage), VERSION)
+    return load_record(chat_path(root, identifier, stage))
+
+
+def save_chat(root: Path, identifier: str, stage: str, record: ChatRecord) -> None:
+    save_record(root, chat_path(root, identifier, stage), record)
+
+
+def load_record(path: Path) -> ChatRecord | None:
+    data = read_json(path, VERSION)
     session_id = data.get("session_id")
     forked_from = data.get("forked_from")
     total = data.get("total_usd")
@@ -59,10 +72,10 @@ def _is_amount(value: object) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
-def save_chat(root: Path, identifier: str, stage: str, record: ChatRecord) -> None:
+def save_record(root: Path, path: Path, record: ChatRecord) -> None:
     write_json(
         chats_folder(root),
-        chat_path(root, identifier, stage),
+        path,
         VERSION,
         {
             "session_id": record.session_id,
@@ -71,3 +84,10 @@ def save_chat(root: Path, identifier: str, stage: str, record: ChatRecord) -> No
             "spent_usd": record.spent_usd,
         },
     )
+
+
+def forget_record(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        raise WriteError(f"Could not remove {path}: {error}") from error

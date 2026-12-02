@@ -19,9 +19,12 @@ def xdg_folder(variable: str, fallback: str) -> Path:
     return Path(base) / "buildbananas"
 
 
+def slug(project: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", project.lower()).strip("-") or "project"
+
+
 def project_folder(root: Path, project: str) -> Path:
-    slug = re.sub(r"[^a-z0-9]+", "-", project.lower()).strip("-") or "project"
-    return root / slug
+    return root / slug(project)
 
 
 def read_json(path: Path, version: int) -> dict:

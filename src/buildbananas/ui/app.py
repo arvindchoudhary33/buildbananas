@@ -4,7 +4,8 @@ import shlex
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -30,15 +31,20 @@ from buildbananas.core.commands import (
     registry_problems,
     resolve,
 )
-from buildbananas.core.jobs import STOPPED, Job, superseded
-from buildbananas.core.models import GATE_STATUS, Comment, Issue
+from buildbananas.core.jobs import STOPPED, Job, describe, superseded
+from buildbananas.core.models import CONSOLE_TAG, GATE_STATUS, Comment, Issue
 from buildbananas.core.settings import DEFAULT_STALL_MINUTES
 from buildbananas.services.chat import (
     ChatError,
     ChatSession,
     final_problem,
     final_prompt,
+    open_console,
     open_task_chat,
+)
+from buildbananas.services.console import (
+    ConsoleActionError,
+    console_tools,
 )
 from buildbananas.services.jobs import (
     JobControlError,
@@ -48,6 +54,7 @@ from buildbananas.services.jobs import (
 )
 from buildbananas.services.linear import (
     LinearError,
+    add_comment,
     approve,
     close_client,
     fetch_comments,
@@ -123,6 +130,64 @@ def check_handlers(commands: tuple[Command, ...], handlers: dict[str, Handler]) 
     ]
     if problems:
         raise RuntimeError("; ".join(problems))
+
+
+class ConsoleHost:
+    """What the console's tools see of the app: the board, and the key actions."""
+
+    def __init__(self, app: "BuildBananasApp") -> None:
+        self.app = app
+
+    def tasks(self) -> list[Issue]:
+        return list(self.app.store.issues.values())
+
+    def agent(self, identifier: str) -> str | None:
+        job = self.app.store.agent(identifier)
+        return describe(job, time.time()) if job else None
+
+    async def comments(self, issue: Issue) -> tuple[Comment, ...]:
+        cached = self.app.store.comments.get(issue.identifier)
+        if cached is not None:
+            return tuple(cached)
+        try:
+            return tuple(await self.app.fetch_comments(issue))
+        except LinearError as error:
+            raise ConsoleActionError(str(error)) from error
+
+    def job_log(self, identifier: str) -> str | None:
+        path = job_files.job_folder(self.app.jobs_root, identifier) / job_files.LOG_FILE
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
+    def context_for(self, issue: Issue) -> Context:
+        return self.app.context_for(issue)
+
+    async def ask(self, title: str, question: str) -> bool:
+        return await self.app.ask_console(title, question)
+
+    async def perform(self, command: str, issue: Issue, arg: str | None) -> str:
+        app = self.app
+        try:
+            if command == "run":
+                warning = await app.started(issue)
+                done = f"Started the {issue.stage} agent on {issue.identifier}"
+                done = f"{done}. {warning}" if warning else done
+            elif command == "cancel":
+                done = await app.stopped(issue.identifier, "stopped from the console")
+            elif command == "approve":
+                done = await app.approved(issue)
+            elif command == "reject":
+                done = await app.rejected(issue, f"{CONSOLE_TAG} {arg}")
+            elif command == "comment":
+                done = await app.commented(issue, f"{CONSOLE_TAG} {arg}")
+            else:
+                raise ConsoleActionError(f"The console cannot run {command}")
+        except (LinearError, JobControlError) as error:
+            raise ConsoleActionError(str(error)) from error
+        app.notify(done)
+        return done
 
 
 class BuildBananasApp(App):
@@ -218,6 +283,8 @@ class BuildBananasApp(App):
             "approve": lambda *_: self.action_approve(),
             "reject": lambda _, note: self.action_reject(note or ""),
             "chat": lambda *_: self.open_chat(),
+            "console": lambda _, arg: self.open_console(arg),
+            "comment": lambda _, text: self.action_comment(text or ""),
             "insert": lambda *_: self.enter_insert(),
             "append": lambda *_: self.enter_insert(self.chat_input.append),
             "insert_line_start": lambda *_: self.enter_insert(
@@ -269,6 +336,7 @@ class BuildBananasApp(App):
             "quit": lambda *_: self.exit(),
         }
         check_handlers(COMMANDS, self.handlers)
+        self.console_questions: deque[tuple[str, str, asyncio.Future[bool]]] = deque()
         self._key_timers: list[Timer] = []
         self._which_key_options: tuple[Option, ...] = ()
         self._return_pane = BOARD
@@ -410,16 +478,21 @@ class BuildBananasApp(App):
         if isinstance(result, Run):
             self.dispatch(self.commands[result.command], result.count)
         self.refresh_mode_line()
+        self.show_console_question()
         return not isinstance(result, PassThrough)
 
     def context(self) -> Context:
+        return self.context_for(self.highlighted_issue())
+
+    def context_for(self, issue: Issue | None) -> Context:
         dock = self.chat_dock
         return Context(
-            self.highlighted_issue(),
+            issue,
             self.repo,
             self.store.busy,
             dock.identifier,
             dock.stage if dock.final else None,
+            dock.console,
         )
 
     def dispatch(
@@ -458,6 +531,7 @@ class BuildBananasApp(App):
     def answered(self, question: Question, reply: str | None) -> None:
         self.keys.enter(Mode.NORMAL)
         self.refresh_mode_line()
+        self.call_later(self.show_console_question)
         if reply is None:
             self.notify(CANCELLED)
             return
@@ -484,6 +558,7 @@ class BuildBananasApp(App):
     def closed_help(self) -> None:
         self.keys.enter(Mode.NORMAL)
         self.refresh_mode_line()
+        self.call_later(self.show_console_question)
 
     def show_which_key(self) -> None:
         if not self.keys.has_prefix:
@@ -662,6 +737,11 @@ class BuildBananasApp(App):
         if issue and note:
             self.run_worker(self.reject_issue(issue, note), exclusive=True)
 
+    def action_comment(self, text: str) -> None:
+        issue = self.highlighted_issue()
+        if issue and text:
+            self.run_worker(self.comment_issue(issue, text), exclusive=True)
+
     def action_run(self) -> None:
         issue = self.highlighted_issue()
         if issue:
@@ -673,13 +753,18 @@ class BuildBananasApp(App):
 
     async def run_agent(self, issue: Issue) -> None:
         try:
-            warning = await start_job(self.jobs_root, issue)
+            warning = await self.started(issue)
         except JobControlError as error:
             self.notify(str(error), title="Agent", severity="error", timeout=15)
             return
         if warning:
             self.notify(warning, title="Agent", severity="warning", timeout=15)
+
+    async def started(self, issue: Issue) -> str | None:
+        """Start the stage agent; returns a warning to show, if any."""
+        warning = await start_job(self.jobs_root, issue)
         self.poll_jobs()
+        return warning
 
     def action_cancel(self) -> None:
         issue = self.highlighted_issue()
@@ -691,14 +776,19 @@ class BuildBananasApp(App):
             )
 
     async def stop_agent(self, identifier: str, reason: str) -> None:
+        try:
+            self.notify(await self.stopped(identifier, reason))
+        except JobControlError as error:
+            self.notify(str(error), title="Agent", severity="error", timeout=15)
+
+    async def stopped(self, identifier: str, reason: str) -> str:
         self.stopping.add(identifier)
         try:
             await cancel_job(self.jobs_root, identifier, reason)
-        except JobControlError as error:
+        except JobControlError:
             self.stopping.discard(identifier)
-            self.notify(str(error), title="Agent", severity="error", timeout=15)
-            return
-        self.notify(f"Stopping the agent on {identifier}: {reason}")
+            raise
+        return f"Stopping the agent on {identifier}: {reason}"
 
     def poll_jobs(self) -> None:
         if not self.polling:
@@ -777,7 +867,7 @@ class BuildBananasApp(App):
             return
         if dock.busy:
             self.notify(
-                f"The chat on {dock.identifier} is still answering: "
+                f"{dock.name.capitalize()} is still answering: "
                 "stop it with Esc in the chat, or wait",
                 severity="warning",
                 timeout=8,
@@ -790,6 +880,96 @@ class BuildBananasApp(App):
         self.run_worker(
             self.start_chat(issue, generation), group="chat", exit_on_error=False
         )
+
+    def open_console(self, arg: str | None) -> None:
+        if arg not in (None, "new"):
+            self.notify(
+                f"Not a console option: {arg} (try :console new)", severity="warning"
+            )
+            return
+        fresh = arg == "new"
+        dock = self.chat_dock
+        if dock.console and not fresh:
+            self.focus_pane(CHAT)
+            return
+        if dock.busy:
+            self.notify(
+                f"{dock.name.capitalize()} is still answering: "
+                "stop it with Esc in the chat, or wait",
+                severity="warning",
+                timeout=8,
+            )
+            return
+        self.close_chat()
+        generation = dock.show(None)
+        self.focus_pane(CHAT)
+        self.enter_insert()
+        self.run_worker(
+            self.start_console(generation, fresh), group="chat", exit_on_error=False
+        )
+
+    async def start_console(self, generation: int, fresh: bool) -> None:
+        dock = self.chat_dock
+        # `C` is refused without a repo, so it is set here.
+        assert self.repo is not None
+        tools = console_tools(ConsoleHost(self), self.commands, self.repo)
+        try:
+            session = await open_console(
+                self.jobs_root,
+                self.project,
+                self.repo,
+                tools,
+                partial(dock.deliver, generation),
+                fresh,
+                self.chat_budget_usd,
+            )
+        except ChatError as error:
+            dock.failed(generation, str(error))
+            return
+        if not dock.attach(generation, session):
+            await session.close()
+
+    async def ask_console(self, title: str, question: str) -> bool:
+        """A console write waits here for the user's yes, like a key's confirm."""
+        answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self.console_questions.append((title, question, answer))
+        if not self.show_console_question():
+            self.chat_dock.note(
+                "Waiting for your answer: press Esc to see the question"
+            )
+        return await answer
+
+    def show_console_question(self) -> bool:
+        """Show the next waiting question, unless typing, help or a dialog has the keys."""
+        if (
+            not self.console_questions
+            or self.keys.mode is not Mode.NORMAL
+            or isinstance(self.screen, ModalScreen)
+        ):
+            return False
+        title, question, answer = self.console_questions.popleft()
+        self.keys.enter(Mode.CONFIRM)
+        self.refresh_mode_line()
+        self.push_screen(
+            ConfirmDialog(title, question, False),
+            partial(self.console_answered, answer),
+        )
+        return True
+
+    def console_answered(self, answer: asyncio.Future[bool], reply: str | None) -> None:
+        self.keys.enter(Mode.NORMAL)
+        self.refresh_mode_line()
+        if not answer.done():
+            answer.set_result(reply is not None)
+        if reply is None:
+            self.notify(CANCELLED)
+        self.show_console_question()
+
+    def drop_console_questions(self) -> None:
+        while self.console_questions:
+            _, _, answer = self.console_questions.popleft()
+            if not answer.done():
+                answer.set_result(False)
 
     async def start_chat(self, issue: Issue, generation: int) -> None:
         dock = self.chat_dock
@@ -824,6 +1004,8 @@ class BuildBananasApp(App):
             self.focus_pane(DETAIL)
         if self.keys.mode is Mode.INSERT:
             self.leave_insert()
+        if dock.console:
+            self.drop_console_questions()
         session = dock.hide()
         if session:
             self.run_worker(self.end_session(session), exit_on_error=False)
@@ -1034,23 +1216,37 @@ class BuildBananasApp(App):
         return self.store.selected_issue
 
     async def approve_issue(self, issue: Issue) -> None:
-        try:
-            next_stage = await approve(self.api_key, issue)
-        except LinearError as error:
-            self.notify(str(error), title="Linear", severity="error", timeout=10)
-            return
-        self.notify(f"{issue.identifier} approved, now in {next_stage}")
-        await self.load_issues()
+        await self.linear_action(self.approved(issue))
 
     async def reject_issue(self, issue: Issue, comment: str) -> None:
+        await self.linear_action(self.rejected(issue, comment))
+
+    async def comment_issue(self, issue: Issue, body: str) -> None:
+        await self.linear_action(self.commented(issue, body))
+
+    async def linear_action(self, action: Awaitable[str]) -> None:
         try:
-            await reject(self.api_key, issue, comment)
+            done = await action
         except LinearError as error:
             self.notify(str(error), title="Linear", severity="error", timeout=10)
             return
-        self.notify(f"{issue.identifier} sent back to {issue.stage}")
+        self.notify(done)
+
+    async def approved(self, issue: Issue) -> str:
+        next_stage = await approve(self.api_key, issue)
+        await self.load_issues()
+        return f"{issue.identifier} approved, now in {next_stage}"
+
+    async def rejected(self, issue: Issue, comment: str) -> str:
+        await reject(self.api_key, issue, comment)
         self.reload_comments(issue, group=f"comments-{issue.identifier}")
         await self.load_issues()
+        return f"{issue.identifier} sent back to {issue.stage}"
+
+    async def commented(self, issue: Issue, body: str) -> str:
+        await add_comment(self.api_key, issue, body)
+        self.reload_comments(issue, group=f"comments-{issue.identifier}")
+        return f"Commented on {issue.identifier}"
 
     def load_cache(self) -> None:
         cached = self.cache.load_issues()

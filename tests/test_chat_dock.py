@@ -1,10 +1,16 @@
+import asyncio
 import contextlib
 import dataclasses
 import subprocess
 from pathlib import Path
 
 import pytest
-from claude_agent_sdk import SessionMessage
+from claude_agent_sdk import (
+    PermissionResultAllow,
+    PermissionResultDeny,
+    SessionMessage,
+    ToolPermissionContext,
+)
 from conftest import job, wait_for
 from sdk_fakes import FakeClient, result, text, tool
 from textual.widgets import Markdown, Static
@@ -12,8 +18,14 @@ from textual.widgets import Markdown, Static
 from buildbananas.core.models import Comment, Issue
 from buildbananas.services import chat as chat_module
 from buildbananas.services.chat import ChatError, final_prompt
+from buildbananas.services.console import DENIED
 from buildbananas.services.worktree import NoChangesError, Worktree
-from buildbananas.state.chat_files import ChatRecord, save_chat
+from buildbananas.state.chat_files import (
+    ChatRecord,
+    console_path,
+    save_chat,
+    save_record,
+)
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 from buildbananas.ui.keys.engine import Mode
@@ -49,6 +61,11 @@ def chats(monkeypatch: pytest.MonkeyPatch) -> Chats:
         )
 
     monkeypatch.setattr(app_module, "open_task_chat", open_task_chat)
+
+    async def open_console(*args):
+        return await chat_module.open_console(*args, client_factory=chats.factory)
+
+    monkeypatch.setattr(app_module, "open_console", open_console)
     return chats
 
 
@@ -829,3 +846,203 @@ async def test_a_final_that_arrives_while_typing_waits_for_ctrl_s(
         await pilot.press("escape", "ctrl+s")
         await confirm_shown(app, pilot)
         assert len(chats.client.sent) == 1
+
+
+async def console_opened(app: BuildBananasApp, pilot) -> ChatDock:
+    await loaded(app, pilot)
+    await pilot.press("C")
+    dock = app.chat_dock
+    await wait_for(pilot, lambda: dock.state == "open")
+    return dock
+
+
+def ask_tool(chats: Chats, name: str, **tool_input) -> asyncio.Task:
+    can_use_tool = chats.client.options.can_use_tool
+    return asyncio.create_task(
+        can_use_tool(f"mcp__console__{name}", tool_input, ToolPermissionContext())
+    )
+
+
+async def test_capital_c_opens_the_console(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await console_opened(app, pilot)
+        assert dock.console
+        assert dock.border_title == "Console"
+        assert app.keys.mode is Mode.INSERT
+        options = chats.client.options
+        assert options.cwd == app.repo
+        assert options.tools == ["Read", "Grep", "Glob"]
+        assert options.allowed_tools == []
+        assert options.permission_mode == "default"
+        assert set(options.mcp_servers) == {"console"}
+        assert "console of a staged workflow" in options.system_prompt["append"]
+        assert "Agent Workflow Harness" in options.system_prompt["append"]
+
+
+async def test_a_console_write_asks_like_the_key(
+    chat_app, chats: Chats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approved: list[str] = []
+
+    async def approve(api_key: str, issue: Issue) -> str:
+        approved.append(issue.identifier)
+        return "build"
+
+    monkeypatch.setattr(app_module, "approve", approve)
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await console_opened(app, pilot)
+        await pilot.press("escape")
+        verdict = ask_tool(chats, "approve", task="PRE-336")
+        await wait_for(pilot, lambda: isinstance(app.screen, ConfirmDialog))
+        question = app.screen.query_one("#confirm-question", Static).render()
+        assert str(question) == "Approve PRE-336: design → build, status In Progress?"
+        await pilot.press("y")
+        assert isinstance(await verdict, PermissionResultAllow)
+        assert app.keys.mode is Mode.NORMAL
+        tools = app_console_tools(app, chats)
+        result = await tools["approve"].handler({"task": "PRE-336"})
+        assert result["content"][0]["text"] == "PRE-336 approved, now in build"
+        assert approved == ["PRE-336"]
+
+
+def app_console_tools(app: BuildBananasApp, chats: Chats):
+    from buildbananas.services.console import console_tools
+    from buildbananas.ui.app import ConsoleHost
+
+    assert app.repo is not None
+    return console_tools(ConsoleHost(app), app.commands, app.repo).tools
+
+
+async def test_a_console_question_waits_while_typing(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await console_opened(app, pilot)
+        await pilot.press("h", "i")
+        verdict = ask_tool(chats, "approve", task="PRE-336")
+        await wait_for(
+            pilot,
+            lambda: (
+                "chat--notice:Waiting for your answer: press Esc to see the question"
+                in transcript(dock)
+            ),
+        )
+        assert not isinstance(app.screen, ConfirmDialog)
+        assert dock.input.text == "hi"
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: isinstance(app.screen, ConfirmDialog))
+        await pilot.press("n")
+        assert await verdict == PermissionResultDeny(message=DENIED)
+
+
+async def test_closing_the_console_says_no_to_waiting_questions(
+    chat_app, chats: Chats
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await console_opened(app, pilot)
+        verdict = ask_tool(chats, "approve", task="PRE-336")
+        await wait_for(pilot, lambda: bool(app.console_questions))
+        app.close_chat()
+        assert await verdict == PermissionResultDeny(message=DENIED)
+        await pilot.pause()
+
+
+async def test_console_comments_are_tagged(
+    chat_app, chats: Chats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posted: list[tuple[str, str]] = []
+
+    async def add_comment(api_key: str, issue: Issue, body: str) -> None:
+        posted.append((issue.identifier, body))
+
+    monkeypatch.setattr(app_module, "add_comment", add_comment)
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await console_opened(app, pilot)
+        tools = app_console_tools(app, chats)
+        result = await tools["comment"].handler(
+            {"task": "PRE-371", "text": "Add retries"}
+        )
+        assert result["content"][0]["text"] == "Commented on PRE-371"
+        assert posted == [("PRE-371", "**[console]** Add retries")]
+
+
+async def test_the_comment_command_posts_untagged(
+    chat_app, chats: Chats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posted: list[tuple[str, str]] = []
+
+    async def add_comment(api_key: str, issue: Issue, body: str) -> None:
+        posted.append((issue.identifier, body))
+
+    monkeypatch.setattr(app_module, "add_comment", add_comment)
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press(":")
+        await press_text(pilot, "comment Looks good")
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(app.screen, ConfirmDialog))
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(posted))
+        assert posted == [("PRE-336", "Looks good")]
+
+
+async def test_capital_c_continues_and_console_new_starts_over(
+    chat_app, chats: Chats
+) -> None:
+    app = chat_app()
+    path = console_path(app.jobs_root, app.project)
+    save_record(app.jobs_root, path, ChatRecord("console-1", None, 0.2, 0.2))
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await console_opened(app, pilot)
+        assert chats.client.options.resume == "console-1"
+        assert dock.border_subtitle == "ready · $0.20"
+        await pilot.press("escape", ":")
+        await press_text(pilot, "console new")
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: len(chats.clients) == 2 and dock.state == "open")
+        assert chats.client.options.resume is None
+        assert not path.exists()
+        assert dock.border_subtitle == "ready · $0.00"
+
+
+async def test_c_and_capital_c_replace_each_other(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await console_opened(app, pilot)
+        await pilot.press("escape", "ctrl+w", "h", "c")
+        await wait_for(pilot, lambda: dock.state == "open" and not dock.console)
+        assert dock.identifier == "PRE-336"
+        assert chats.clients[0].disconnected
+        await pilot.press("escape", "ctrl+w", "h", "C")
+        await wait_for(pilot, lambda: dock.state == "open" and dock.console)
+        assert chats.clients[1].disconnected
+
+
+async def test_ctrl_s_has_nothing_to_post_in_the_console(
+    chat_app, chats: Chats
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await console_opened(app, pilot)
+        notes = notes_of(app)
+        await pilot.press("escape", "ctrl+s")
+        assert notes[-1] == "The console has no handoff to post: use c on a task"
+        assert chats.client.sent == []
+
+
+async def test_console_tool_lines_drop_the_server_prefix(
+    chat_app, chats: Chats
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await console_opened(app, pilot)
+        await send(pilot, "what is waiting?")
+        chats.client.push(
+            tool("mcp__console__show_task", {"task": "PRE-336"}), result(0.1)
+        )
+        await wait_for(pilot, lambda: not dock.busy)
+        assert "chat--tool:show_task PRE-336" in transcript(dock)

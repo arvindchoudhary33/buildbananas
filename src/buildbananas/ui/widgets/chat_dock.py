@@ -71,6 +71,8 @@ class ChatDock(Vertical):
         super().__init__(id=id)
         self.identifier: str | None = None
         self.stage = ""
+        # The console: a chat across all tasks, with no task of its own.
+        self.console = False
         self.state: State = "closed"
         self.session: ChatSession | None = None
         # Bumped on every open and close, so events from a chat that was replaced are dropped.
@@ -105,11 +107,19 @@ class ChatDock(Vertical):
     def is_open(self) -> bool:
         return self.state != "closed"
 
-    def show(self, issue: Issue) -> int:
-        """Open the dock on `issue`; returns the generation its session must use."""
+    @property
+    def name(self) -> str:
+        return "the console" if self.console else f"the chat on {self.identifier}"
+
+    def show(self, issue: Issue | None) -> int:
+        """Open the dock on `issue`, or the console for None.
+
+        Returns the generation its session must use.
+        """
         self.generation += 1
-        self.identifier = issue.identifier
-        self.stage = issue.stage
+        self.identifier = issue.identifier if issue else None
+        self.stage = issue.stage if issue else ""
+        self.console = issue is None
         self.state = "opening"
         self.session = None
         self.cost_usd = 0.0
@@ -130,6 +140,7 @@ class ChatDock(Vertical):
         session = self.session
         self.generation += 1
         self.identifier = None
+        self.console = False
         self.state = "closed"
         self.session = None
         self.display = False
@@ -272,7 +283,9 @@ class ChatDock(Vertical):
             await stream.stop()
 
     def refresh_header(self) -> None:
-        self.border_title = f"Chat {self.identifier or ''} · {self.stage}"
+        self.border_title = (
+            "Console" if self.console else f"Chat {self.identifier} · {self.stage}"
+        )
         self.border_subtitle = f"{self.status()} · ${self.cost_usd:.2f}"
 
     def status(self) -> str:
