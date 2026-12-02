@@ -15,6 +15,7 @@ from buildbananas.linear import (
     Issue,
     LinearError,
     approve,
+    check_gate,
     fetch_comments,
     fetch_issues,
     fetch_latest_handoff,
@@ -124,6 +125,11 @@ class BuildBananasApp(App):
     def action_reject(self) -> None:
         issue = self.highlighted_issue()
         if not issue:
+            return
+        try:
+            check_gate(issue)
+        except LinearError as error:
+            self.notify(str(error), severity="warning", timeout=8)
             return
 
         def send(comment: str | None) -> None:

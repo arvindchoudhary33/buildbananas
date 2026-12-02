@@ -120,13 +120,17 @@ async def fetch_issues(api_key: str, project: str) -> list[Issue]:
     ]
 
 
-async def approve(api_key: str, issue: Issue) -> str:
+def check_gate(issue: Issue) -> None:
     if issue.status != GATE_STATUS:
         raise LinearError(
             f"{issue.identifier} is not waiting at a gate ({issue.status})"
         )
     if issue.stage not in STAGES:
         raise LinearError(f"{issue.identifier} has no stage label")
+
+
+async def approve(api_key: str, issue: Issue) -> str:
+    check_gate(issue)
     position = STAGES.index(issue.stage) + 1
     if position == len(STAGES):
         raise LinearError("Verify is the last stage. Marking Done is up to you.")
@@ -159,12 +163,7 @@ async def approve(api_key: str, issue: Issue) -> str:
 
 
 async def reject(api_key: str, issue: Issue, comment: str) -> None:
-    if issue.status != GATE_STATUS:
-        raise LinearError(
-            f"{issue.identifier} is not waiting at a gate ({issue.status})"
-        )
-    if issue.stage not in STAGES:
-        raise LinearError(f"{issue.identifier} has no stage label")
+    check_gate(issue)
 
     data = await graphql(api_key, TEAM_REFS_QUERY, {"issue": issue.identifier})
     states = {
