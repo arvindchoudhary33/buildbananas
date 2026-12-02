@@ -7,6 +7,9 @@ GATE_STATUS = "In Review"
 WORKING_STATUS = "In Progress"
 CLOSED_STATUS_TYPES = ("completed", "canceled")
 HANDOFF_PREFIX = "**["
+# The agents whose comments are a stage's handoff; other tagged comments are feedback.
+HANDOFF_ROLES = ("designer", "builder")
+CONSOLE_TAG = "**[console]**"
 
 
 @dataclass(frozen=True)
@@ -42,7 +45,7 @@ class Comment:
 
     @property
     def is_handoff(self) -> bool:
-        return self.body.startswith(HANDOFF_PREFIX)
+        return any(self.body.startswith(handoff_tag(role)) for role in HANDOFF_ROLES)
 
 
 def split_discussion(comments: Sequence[Comment]) -> tuple[str | None, list[Comment]]:
@@ -57,8 +60,12 @@ def split_discussion(comments: Sequence[Comment]) -> tuple[str | None, list[Comm
     return handoff, feedback
 
 
+def handoff_tag(role: str) -> str:
+    return f"{HANDOFF_PREFIX}{role}]**"
+
+
 def latest_handoff(comments: Sequence[Comment], role: str) -> str | None:
-    prefix = f"{HANDOFF_PREFIX}{role}]**"
+    prefix = handoff_tag(role)
     for comment in reversed(comments):
         if comment.body.startswith(prefix):
             return comment.body

@@ -6,7 +6,7 @@ No Textual import: the chat dock renders the events sent to `on_event`.
 import asyncio
 import contextlib
 import re
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -21,11 +21,19 @@ from claude_agent_sdk import (
     ToolUseBlock,
     get_session_messages,
 )
-from claude_agent_sdk.types import StreamEvent, SystemPromptPreset
+from claude_agent_sdk.types import McpSdkServerConfig, StreamEvent, SystemPromptPreset
 
 from buildbananas.core.jobs import JobState
 from buildbananas.core.models import Comment, Issue, latest_handoff
 from buildbananas.core.stream import BUDGET_SUBTYPE, tool_summary
+from buildbananas.services.console import (
+    FILE_TOOLS,
+    SERVER,
+    TOOL_PREFIX,
+    CanUseTool,
+    ConsoleTools,
+    console_context,
+)
 from buildbananas.services.runner import (
     BUILD_ALLOWED,
     BUILD_BUDGET_USD,
@@ -36,7 +44,14 @@ from buildbananas.services.runner import (
     MAX_BUDGET_USD,
 )
 from buildbananas.services.worktree import COMMIT_LINE, ensure_worktree
-from buildbananas.state.chat_files import ChatRecord, load_chat, save_chat
+from buildbananas.state.chat_files import (
+    ChatRecord,
+    chat_path,
+    console_path,
+    forget_record,
+    load_record,
+    save_record,
+)
 from buildbananas.state.files import WriteError
 
 ABORTED = ("aborted_streaming", "aborted_tools")
@@ -139,6 +154,9 @@ class ChatSetup:
     baseline_usd: float = 0.0
     # What this chat spent the earlier times it was open.
     spent_usd: float = 0.0
+    mcp_servers: Mapping[str, McpSdkServerConfig] | None = None
+    # Asks before the calls no allow rule covers; without it those are denied.
+    can_use_tool: CanUseTool | None = None
 
 
 def chat_options(setup: ChatSetup) -> ClaudeAgentOptions:
@@ -151,7 +169,10 @@ def chat_options(setup: ChatSetup) -> ClaudeAgentOptions:
         allowed_tools=list(setup.allowed),
         system_prompt=system_prompt,
         strict_mcp_config=True,
-        permission_mode="dontAsk",
+        mcp_servers=dict(setup.mcp_servers or {}),
+        # `dontAsk` denies without ever calling `can_use_tool`.
+        permission_mode="default" if setup.can_use_tool else "dontAsk",
+        can_use_tool=setup.can_use_tool,
         resume=setup.resume,
         fork_session=setup.fork,
         max_budget_usd=setup.budget_usd,
@@ -281,7 +302,9 @@ class ChatSession:
                 self.busy = True
                 for block in message.content:
                     if isinstance(block, ToolUseBlock):
-                        self.on_event(ToolCall(block.name, tool_summary(block.input)))
+                        self.on_event(
+                            ToolCall(_tool_name(block.name), tool_summary(block.input))
+                        )
         elif isinstance(message, ResultMessage):
             self._turn_ended(message)
 
@@ -302,6 +325,10 @@ class ChatSession:
         )
         if self.remember and self.session_id and self.total_usd is not None:
             self.remember(self.session_id, self.total_usd, self.cost_usd)
+
+
+def _tool_name(name: str) -> str:
+    return name.removeprefix(TOOL_PREFIX)
 
 
 def _text_delta(event: dict[str, Any]) -> str | None:
@@ -409,7 +436,7 @@ def _history_items(message: SessionMessage) -> list[HistoryItem]:
         if block.get("type") == "text" and block.get("text"):
             items.append(TextChunk(block["text"]))
         elif block.get("type") == "tool_use":
-            name = str(block.get("name", ""))
+            name = _tool_name(str(block.get("name", "")))
             items.append(ToolCall(name, tool_summary(block.get("input"))))
     return items
 
@@ -476,7 +503,8 @@ async def open_task_chat(
     else:
         raise ChatError(f"{issue.identifier} is at stage {stage}: no chat for it yet")
 
-    start = chat_start(load_chat(root, issue.identifier, stage), job, stage)
+    path = chat_path(root, issue.identifier, stage)
+    start = chat_start(load_record(path), job, stage)
     setup = ChatSetup(
         cwd=cwd,
         tools=tuple(tools.split(",")),
@@ -488,18 +516,61 @@ async def open_task_chat(
         baseline_usd=start.baseline_usd,
         spent_usd=start.spent_usd,
     )
+    return await _open(root, path, start, setup, on_event, client_factory)
 
+
+async def open_console(
+    root: Path,
+    project: str,
+    repo: str,
+    tools: ConsoleTools,
+    on_event: OnChatEvent,
+    fresh: bool = False,
+    budget_usd: float | None = None,
+    client_factory: ClientFactory = ClaudeSDKClient,
+) -> ChatSession:
+    """Open the project's console: its last session, or a new one when `fresh`."""
+    path = console_path(root, project)
+    if fresh:
+        try:
+            forget_record(path)
+        except WriteError as error:
+            raise ChatError(str(error)) from error
+    start = chat_start(load_record(path), None, "console")
+    setup = ChatSetup(
+        cwd=repo,
+        tools=FILE_TOOLS,
+        allowed=(),
+        budget_usd=budget_usd or float(MAX_BUDGET_USD),
+        resume=start.resume,
+        context=None if start.resume else console_context(project),
+        baseline_usd=start.baseline_usd,
+        spent_usd=start.spent_usd,
+        mcp_servers={SERVER: tools.server},
+        can_use_tool=tools.can_use_tool,
+    )
+    return await _open(root, path, start, setup, on_event, client_factory)
+
+
+async def _open(
+    root: Path,
+    path: Path,
+    start: ChatStart,
+    setup: ChatSetup,
+    on_event: OnChatEvent,
+    client_factory: ClientFactory,
+) -> ChatSession:
     def remember(session_id: str, total_usd: float, spent_usd: float) -> None:
         record = ChatRecord(session_id, start.forked_from, total_usd, spent_usd)
         try:
-            save_chat(root, issue.identifier, stage, record)
+            save_record(root, path, record)
         except WriteError as error:
             on_event(Notice(f"This chat will not continue after closing: {error}"))
 
     if start.resume and not start.fork:
         try:
             items = await asyncio.to_thread(
-                read_history, start.resume, cwd, start.forked_from
+                read_history, start.resume, setup.cwd, start.forked_from
             )
         except (OSError, ValueError) as error:
             on_event(Notice(f"Could not show the earlier messages: {error}"))

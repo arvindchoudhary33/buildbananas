@@ -16,7 +16,7 @@ PHASES = {
     "Write": "editing",
     "Bash": "running",
 }
-SUMMARY_KEYS = ("command", "file_path", "pattern", "path", "url", "description")
+SUMMARY_KEYS = ("command", "file_path", "pattern", "path", "url", "description", "task")
 SUMMARY_LIMIT = 120
 DETAIL_LIMIT = 300
 BUDGET_SUBTYPE = "error_max_budget_usd"

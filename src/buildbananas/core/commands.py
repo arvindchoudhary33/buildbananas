@@ -37,6 +37,8 @@ class Context:
     chat: str | None = None
     # The stage of the chat's checked final reply, when one is ready to post.
     final_stage: str | None = None
+    # The console is open in the dock.
+    console: bool = False
 
 
 def _always(_: Context) -> str | None:
@@ -108,11 +110,29 @@ def _can_chat(ctx: Context) -> str | None:
 
 
 def _chat_open(ctx: Context) -> str | None:
-    return None if ctx.chat else "No chat is open: press c on a task"
+    if ctx.chat or ctx.console:
+        return None
+    return "No chat is open: press c on a task, or C for the console"
+
+
+def _task_chat_open(ctx: Context) -> str | None:
+    if ctx.chat:
+        return None
+    if ctx.console:
+        return "The console has no handoff to post: use c on a task"
+    return "No chat is open: press c on a task"
+
+
+def _can_console(ctx: Context) -> str | None:
+    return _repo_problem(ctx)
+
+
+def _has_task(ctx: Context) -> str | None:
+    return None if ctx.issue else "No task selected"
 
 
 def _final_ready(ctx: Context) -> str | None:
-    if problem := _chat_open(ctx):
+    if problem := _task_chat_open(ctx):
         return problem
     if not ctx.final_stage:
         return "No final version yet: press Ctrl-s in the chat"
@@ -178,6 +198,12 @@ def _confirm_reject(ctx: Context, note: str | None) -> str:
     issue = _selected(ctx)
     start = f"Send {issue.identifier} back to {issue.stage}"
     return f"{start} with this note:" if note is None else f'{start} with "{note}"?'
+
+
+def _confirm_comment(ctx: Context, text: str | None) -> str:
+    issue = _selected(ctx)
+    start = f"Comment on {issue.identifier}"
+    return f"{start}:" if text is None else f'{start}: "{text}"?'
 
 
 def _selected(ctx: Context) -> Issue:
@@ -272,6 +298,27 @@ COMMANDS = (
         ("chat",),
         available=_can_chat,
     ),
+    Command(
+        "console",
+        TASK,
+        (BOARD, DETAIL),
+        ("C",),
+        "console: chat across all tasks",
+        ("console",),
+        arg="new",
+        available=_can_console,
+    ),
+    Command(
+        "comment",
+        TASK,
+        (GLOBAL,),
+        (),
+        "comment on the task",
+        ("comment",),
+        arg="text",
+        available=_has_task,
+        confirm=_confirm_comment,
+    ),
     Command("insert", INPUT, (CHAT,), ("i",), "insert before the cursor"),
     Command("append", INPUT, (CHAT,), ("a",), "insert after the cursor"),
     Command("insert_line_start", INPUT, (CHAT,), ("I",), "insert at line start"),
@@ -287,7 +334,7 @@ COMMANDS = (
         ("<C-s>",),
         "ask for the final version",
         ("finalize",),
-        available=_chat_open,
+        available=_task_chat_open,
     ),
     Command(
         "post",
