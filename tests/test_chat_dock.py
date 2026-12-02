@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from claude_agent_sdk import SessionMessage
 from conftest import job, wait_for
 from sdk_fakes import FakeClient, result, text, tool
 from textual.widgets import Markdown, Static
@@ -10,6 +11,7 @@ from textual.widgets import Markdown, Static
 from buildbananas.core.models import Comment, Issue
 from buildbananas.services import chat as chat_module
 from buildbananas.services.chat import ChatError
+from buildbananas.state.chat_files import ChatRecord, save_chat
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 from buildbananas.ui.keys.engine import Mode
@@ -519,3 +521,32 @@ async def test_word_objects_act_on_the_word_under_the_cursor(
         await pilot.press("0", "c", "a", "w")
         assert field.text == "the name"
         assert app.keys.mode is Mode.INSERT
+
+
+async def test_a_reopened_chat_shows_its_history_and_total_cost(
+    chat_app, chats: Chats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def get_session_messages(session_id: str, directory: str) -> list[SessionMessage]:
+        user = {"role": "user", "content": "why two files?"}
+        reply = {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "One **engine**."}],
+        }
+        return [
+            SessionMessage("user", "u1", session_id, user),
+            SessionMessage("assistant", "a1", session_id, reply),
+        ]
+
+    monkeypatch.setattr(chat_module, "get_session_messages", get_session_messages)
+    app = chat_app()
+    save_chat(app.jobs_root, "PRE-336", "design", ChatRecord("chat-1", None, 0.3, 0.3))
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        await wait_for(pilot, lambda: len(dock.log.children) == 2)
+        assert transcript(dock) == ["chat--user:why two files?", "md:One **engine**."]
+        assert dock.border_subtitle == "ready · $0.30"
+        assert dock.last_reply == "One **engine**."
+        await send(pilot, "and now?")
+        chats.client.push(text("Now this."), result(0.5))
+        await wait_for(pilot, lambda: dock.border_subtitle == "ready · $0.50")
+        assert transcript(dock)[2:] == ["chat--user:and now?", "md:Now this."]

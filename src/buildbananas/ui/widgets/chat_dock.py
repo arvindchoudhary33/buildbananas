@@ -10,14 +10,17 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
+from textual.widget import Widget
 from textual.widgets import Markdown, Static
 from textual.widgets.markdown import MarkdownStream
 
 from buildbananas.core.models import Issue
 from buildbananas.services.chat import (
+    STOPPED,
     ChatClosed,
     ChatEvent,
     ChatSession,
+    History,
     Notice,
     TextChunk,
     ToolCall,
@@ -123,6 +126,7 @@ class ChatDock(Vertical):
             return False
         self.session = session
         self.state = "open"
+        self.cost_usd = session.cost_usd
         self.refresh_header()
         return True
 
@@ -163,9 +167,11 @@ class ChatDock(Vertical):
         if item is None:
             await self.end_stream()
             await log.remove_children()
+        elif isinstance(item, History):
+            await log.mount_all(self.history_lines(item))
         elif isinstance(item, str):
             await self.end_stream()
-            await log.mount(Static(Text(item), classes="chat--user"))
+            await log.mount(user_line(item))
         elif isinstance(item, TextChunk):
             if self._stream is None:
                 markdown = Markdown()
@@ -177,24 +183,19 @@ class ChatDock(Vertical):
             await self.end_stream()
             if self._reply:
                 self._reply.append("\n\n")
-            line = f"{item.name} {item.summary}" if item.summary else item.name
-            await log.mount(
-                Static(
-                    Text(line, no_wrap=True, overflow="ellipsis"), classes="chat--tool"
-                )
-            )
+            await log.mount(tool_line(item))
         elif isinstance(item, TurnEnded):
             await self.end_stream()
             self.turn_ended(item)
             if item.stopped:
-                await log.mount(Static("Stopped.", classes="chat--notice"))
+                await log.mount(notice_line(STOPPED))
             elif item.error:
                 await log.mount(
                     Static(Text(f"Error: {item.error}"), classes="chat--error")
                 )
         elif isinstance(item, Notice):
             await self.end_stream()
-            await log.mount(Static(Text(item.text), classes="chat--notice"))
+            await log.mount(notice_line(item.text))
         elif isinstance(item, ChatClosed):
             await self.end_stream()
             self.state = "ended"
@@ -208,6 +209,24 @@ class ChatDock(Vertical):
                 )
             )
         self.refresh_header()
+
+    def history_lines(self, history: History) -> list[Widget]:
+        lines: list[Widget] = []
+        reply: list[str] = []
+        for item in history.items:
+            if isinstance(item, str):
+                lines.append(user_line(item))
+                reply = []
+            elif isinstance(item, TextChunk):
+                lines.append(Markdown(item.text))
+                reply.append(item.text)
+            elif isinstance(item, ToolCall):
+                lines.append(tool_line(item))
+            else:
+                lines.append(notice_line(item.text))
+        if reply:
+            self.last_reply = "\n\n".join(reply).strip()
+        return lines
 
     def turn_ended(self, event: TurnEnded) -> None:
         self.stopping = False
@@ -232,3 +251,16 @@ class ChatDock(Vertical):
         if self.stopping:
             return "stopping"
         return "answering" if self.busy else "ready"
+
+
+def user_line(text: str) -> Static:
+    return Static(Text(text), classes="chat--user")
+
+
+def tool_line(call: ToolCall) -> Static:
+    line = f"{call.name} {call.summary}" if call.summary else call.name
+    return Static(Text(line, no_wrap=True, overflow="ellipsis"), classes="chat--tool")
+
+
+def notice_line(text: str) -> Static:
+    return Static(Text(text), classes="chat--notice")

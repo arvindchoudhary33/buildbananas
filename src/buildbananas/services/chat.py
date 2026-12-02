@@ -16,7 +16,9 @@ from claude_agent_sdk import (
     ClaudeSDKClient,
     Message,
     ResultMessage,
+    SessionMessage,
     ToolUseBlock,
+    get_session_messages,
 )
 from claude_agent_sdk.types import StreamEvent, SystemPromptPreset
 
@@ -36,6 +38,11 @@ from buildbananas.state.chat_files import ChatRecord, load_chat, save_chat
 from buildbananas.state.files import WriteError
 
 ABORTED = ("aborted_streaming", "aborted_tools")
+# Claude Code's marker for a stopped turn; also "... for tool use]".
+INTERRUPTED = "[Request interrupted by user"
+# The model name on replies Claude Code writes itself, such as after a stopped turn.
+SYNTHETIC = "<synthetic>"
+STOPPED = "Stopped."
 CLOSE_GRACE_SECONDS = 10
 
 CHAT_BRIEF = """You are the {role} in a staged workflow. The user wants to talk through the {stage} output of the task below with you: answer their questions and make the changes they ask for. Keep replies short, in markdown. Rewrite the full output only when asked."""
@@ -62,7 +69,7 @@ class ToolCall:
 class TurnEnded:
     stopped: bool
     error: str | None
-    # This chat's spend since it was opened.
+    # This chat's spend, over every time it was opened.
     cost_usd: float
 
 
@@ -78,7 +85,18 @@ class ChatClosed:
     error: str
 
 
-ChatEvent = TextChunk | ToolCall | TurnEnded | Notice | ChatClosed
+# A string is one of the user's messages.
+HistoryItem = str | TextChunk | ToolCall | Notice
+
+
+@dataclass(frozen=True)
+class History:
+    """What a continued chat said before, sent once before anything live."""
+
+    items: tuple[HistoryItem, ...]
+
+
+ChatEvent = TextChunk | ToolCall | TurnEnded | Notice | ChatClosed | History
 OnChatEvent = Callable[[ChatEvent], None]
 
 
@@ -105,6 +123,8 @@ class ChatSetup:
     context: str | None = None
     # What a resumed session's cost total already holds before this chat spends anything.
     baseline_usd: float = 0.0
+    # What this chat spent the earlier times it was open.
+    spent_usd: float = 0.0
 
 
 def chat_options(setup: ChatSetup) -> ClaudeAgentOptions:
@@ -140,7 +160,7 @@ class ChatSession:
         self,
         setup: ChatSetup,
         on_event: OnChatEvent,
-        remember: Callable[[str, float], None] | None = None,
+        remember: Callable[[str, float, float], None] | None = None,
         client_factory: ClientFactory = ClaudeSDKClient,
     ) -> None:
         self.setup = setup
@@ -163,8 +183,8 @@ class ChatSession:
     @property
     def cost_usd(self) -> float:
         if self.total_usd is None:
-            return 0.0
-        return max(0.0, self.total_usd - self._baseline)
+            return self.setup.spent_usd
+        return self.setup.spent_usd + max(0.0, self.total_usd - self._baseline)
 
     async def start(self) -> None:
         client = self.client_factory(chat_options(self.setup))
@@ -267,7 +287,7 @@ class ChatSession:
             TurnEnded(stopped, None if stopped else _turn_error(message), self.cost_usd)
         )
         if self.remember and self.session_id and self.total_usd is not None:
-            self.remember(self.session_id, self.total_usd)
+            self.remember(self.session_id, self.total_usd, self.cost_usd)
 
 
 def _text_delta(event: dict[str, Any]) -> str | None:
@@ -296,6 +316,7 @@ class ChatStart:
     fork: bool
     forked_from: str | None
     baseline_usd: float
+    spent_usd: float = 0.0
 
 
 def chat_start(
@@ -310,10 +331,73 @@ def chat_start(
         job.session_id if job and job.stage == stage and job.state == "done" else None
     )
     if record and (stage_session is None or record.forked_from == stage_session):
-        return ChatStart(record.session_id, False, record.forked_from, record.total_usd)
+        return ChatStart(
+            record.session_id,
+            False,
+            record.forked_from,
+            record.total_usd,
+            record.spent_usd,
+        )
     if job and stage_session:
         return ChatStart(stage_session, True, stage_session, job.cost_usd or 0.0)
     return ChatStart(None, False, None, 0.0)
+
+
+def read_history(
+    session_id: str, cwd: str, forked_from: str | None
+) -> tuple[HistoryItem, ...]:
+    """The chat's earlier messages, from Claude's own transcript of the session.
+
+    A fork keeps the stage session's message ids, so those are left out and only
+    what was said in the chat shows. Blocking: it reads the transcript file.
+    """
+    earlier = (
+        {message.uuid for message in get_session_messages(forked_from, cwd)}
+        if forked_from
+        else set()
+    )
+    items: list[HistoryItem] = []
+    for message in get_session_messages(session_id, cwd):
+        if message.uuid in earlier:
+            continue
+        for item in _history_items(message):
+            last = items[-1] if items else None
+            if isinstance(item, TextChunk) and isinstance(last, TextChunk):
+                items[-1] = TextChunk(f"{last.text}\n\n{item.text}")
+            else:
+                items.append(item)
+    return tuple(items)
+
+
+def _history_items(message: SessionMessage) -> list[HistoryItem]:
+    body = message.message if isinstance(message.message, dict) else {}
+    content = body.get("content")
+    if message.type == "user":
+        if isinstance(content, str):
+            return [content] if content.strip() else []
+        if not isinstance(content, list):
+            return []
+        texts = [
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+        if any(text.startswith(INTERRUPTED) for text in texts):
+            return [Notice(STOPPED)]
+        # Tool results come back as user messages with no text.
+        return ["\n\n".join(texts)] if texts else []
+    if body.get("model") == SYNTHETIC or not isinstance(content, list):
+        return []
+    items: list[HistoryItem] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text" and block.get("text"):
+            items.append(TextChunk(block["text"]))
+        elif block.get("type") == "tool_use":
+            name = str(block.get("name", ""))
+            items.append(ToolCall(name, tool_summary(block.get("input"))))
+    return items
 
 
 def chat_context(issue: Issue, comments: Sequence[Comment]) -> str:
@@ -369,15 +453,26 @@ async def open_task_chat(
         fork=start.fork,
         context=None if start.resume else chat_context(issue, comments),
         baseline_usd=start.baseline_usd,
+        spent_usd=start.spent_usd,
     )
 
-    def remember(session_id: str, total_usd: float) -> None:
-        record = ChatRecord(session_id, start.forked_from, total_usd)
+    def remember(session_id: str, total_usd: float, spent_usd: float) -> None:
+        record = ChatRecord(session_id, start.forked_from, total_usd, spent_usd)
         try:
             save_chat(root, issue.identifier, stage, record)
         except WriteError as error:
             on_event(Notice(f"This chat will not continue after closing: {error}"))
 
+    if start.resume and not start.fork:
+        try:
+            items = await asyncio.to_thread(
+                read_history, start.resume, cwd, start.forked_from
+            )
+        except (OSError, ValueError) as error:
+            on_event(Notice(f"Could not show the earlier messages: {error}"))
+        else:
+            if items:
+                on_event(History(items))
     session = ChatSession(setup, on_event, remember, client_factory)
     await session.start()
     return session

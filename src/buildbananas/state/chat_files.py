@@ -21,6 +21,8 @@ class ChatRecord:
     # The session's running cost estimate at its last turn: a resumed session's
     # totals start from here, so this chat's own spend is measured against it.
     total_usd: float
+    # What this chat itself has spent, over every time it was opened.
+    spent_usd: float
 
 
 def chats_folder(root: Path) -> Path:
@@ -39,15 +41,22 @@ def load_chat(root: Path, identifier: str, stage: str) -> ChatRecord | None:
     session_id = data.get("session_id")
     forked_from = data.get("forked_from")
     total = data.get("total_usd")
+    # Records written before `spent_usd` existed: a chat that started fresh
+    # spent its whole total; a forked one's own share is unknown.
+    spent = data.get("spent_usd", total if forked_from is None else 0.0)
     if (
         not isinstance(session_id, str)
         or not session_id
         or not (forked_from is None or isinstance(forked_from, str))
-        or isinstance(total, bool)
-        or not isinstance(total, int | float)
+        or not _is_amount(total)
+        or not _is_amount(spent)
     ):
         return None
-    return ChatRecord(session_id, forked_from, float(total))
+    return ChatRecord(session_id, forked_from, float(total), float(spent))
+
+
+def _is_amount(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
 def save_chat(root: Path, identifier: str, stage: str, record: ChatRecord) -> None:
@@ -59,5 +68,6 @@ def save_chat(root: Path, identifier: str, stage: str, record: ChatRecord) -> No
             "session_id": record.session_id,
             "forked_from": record.forked_from,
             "total_usd": record.total_usd,
+            "spent_usd": record.spent_usd,
         },
     )

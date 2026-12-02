@@ -7,6 +7,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ResultMessage,
+    SessionMessage,
     TextBlock,
 )
 from conftest import WAIT_LIMIT, issue
@@ -23,6 +24,7 @@ from buildbananas.services.chat import (
     ChatSession,
     ChatSetup,
     ChatStart,
+    History,
     Notice,
     TextChunk,
     ToolCall,
@@ -31,6 +33,7 @@ from buildbananas.services.chat import (
     chat_options,
     chat_start,
     open_task_chat,
+    read_history,
 )
 from buildbananas.services.worktree import Worktree
 from buildbananas.state.chat_files import (
@@ -46,7 +49,7 @@ SETUP = ChatSetup(cwd="/repo", tools=("Read",), allowed=(), budget_usd=2.0)
 class Chat:
     def __init__(self) -> None:
         self.events: list[ChatEvent] = []
-        self.saved: list[tuple[str, float]] = []
+        self.saved: list[tuple[str, float, float]] = []
         self.clients: list[FakeClient] = []
         self.changed = asyncio.Event()
 
@@ -67,7 +70,9 @@ class Chat:
         session = ChatSession(
             setup,
             self.record,
-            lambda session_id, total: self.saved.append((session_id, total)),
+            lambda session_id, total, spent: self.saved.append(
+                (session_id, total, spent)
+            ),
             self.factory,
         )
         await session.start()
@@ -148,7 +153,7 @@ async def test_a_turn_streams_text_and_tools_then_ends(chat: Chat) -> None:
     assert turns == [TurnEnded(stopped=False, error=None, cost_usd=0.25)]
     assert not session.busy
     assert session.session_id == "chat-1"
-    assert chat.saved == [("chat-1", 0.25)]
+    assert chat.saved == [("chat-1", 0.25, 0.25)]
     await session.close()
 
 
@@ -185,7 +190,19 @@ async def test_cost_counts_only_what_this_chat_spent(chat: Chat) -> None:
     chat.client.push(result(2.0))
     turns = await chat.wait_turns(2)
     assert [t.cost_usd for t in turns] == [0.25, 0.5]
-    assert chat.saved[-1] == ("chat-1", 2.0)
+    assert chat.saved[-1] == ("chat-1", 2.0, 0.5)
+    await session.close()
+
+
+async def test_cost_adds_what_the_chat_spent_before(chat: Chat) -> None:
+    setup = ChatSetup("/r", ("Read",), (), 2.0, baseline_usd=1.5, spent_usd=0.4)
+    session = await chat.open(setup)
+    assert session.cost_usd == 0.4
+    await session.send("one")
+    chat.client.push(result(1.75))
+    turns = await chat.wait_turns(1)
+    assert turns[0].cost_usd == pytest.approx(0.65)
+    assert chat.saved == [("chat-1", 1.75, pytest.approx(0.65))]
     await session.close()
 
 
@@ -323,31 +340,31 @@ def job(state: str = "done", session_id: str | None = "stage-1") -> JobState:
         (None, job("failed"), ChatStart(None, False, None, 0.0)),
         (None, job(session_id=None), ChatStart(None, False, None, 0.0)),
         (
-            ChatRecord("chat-1", "stage-1", 1.2),
+            ChatRecord("chat-1", "stage-1", 1.2, 0.4),
             job(),
-            ChatStart("chat-1", False, "stage-1", 1.2),
+            ChatStart("chat-1", False, "stage-1", 1.2, 0.4),
         ),
         # A newer finished run replaced the output the chat was about.
         (
-            ChatRecord("chat-1", "stage-0", 1.2),
+            ChatRecord("chat-1", "stage-0", 1.2, 0.4),
             job(),
             ChatStart("stage-1", True, "stage-1", 0.8),
         ),
         (
-            ChatRecord("chat-1", None, 0.3),
+            ChatRecord("chat-1", None, 0.3, 0.3),
             job(),
             ChatStart("stage-1", True, "stage-1", 0.8),
         ),
         # A rerun that failed or is still going leaves the chat as it was.
         (
-            ChatRecord("chat-1", "stage-0", 1.2),
+            ChatRecord("chat-1", "stage-0", 1.2, 0.4),
             job("failed", "stage-2"),
-            ChatStart("chat-1", False, "stage-0", 1.2),
+            ChatStart("chat-1", False, "stage-0", 1.2, 0.4),
         ),
         (
-            ChatRecord("chat-1", None, 0.3),
+            ChatRecord("chat-1", None, 0.3, 0.3),
             None,
-            ChatStart("chat-1", False, None, 0.3),
+            ChatStart("chat-1", False, None, 0.3, 0.3),
         ),
     ],
 )
@@ -418,7 +435,9 @@ async def test_open_task_chat_starts_fresh_then_continues(
     chat.client.push(result(0.2, session_id="chat-1"))
     await chat.wait_turns(1)
     await session.close()
-    assert load_chat(tmp_path, "PRE-1", "design") == ChatRecord("chat-1", None, 0.2)
+    assert load_chat(tmp_path, "PRE-1", "design") == ChatRecord(
+        "chat-1", None, 0.2, 0.2
+    )
 
     session = await open_task_chat(
         tmp_path, "/repo", task, COMMENTS[:4], None, chat.record,
@@ -448,8 +467,113 @@ async def test_open_task_chat_forks_the_stage_session(
     assert turns[0].cost_usd == pytest.approx(0.2)
     await session.close()
     assert load_chat(tmp_path, "PRE-1", "design") == ChatRecord(
-        "fork-1", "stage-1", 1.0
+        "fork-1", "stage-1", 1.0, pytest.approx(0.2)
     )
+
+
+def said(uuid: str, content: object) -> SessionMessage:
+    return SessionMessage("user", uuid, "s", {"role": "user", "content": content})
+
+
+def answered(uuid: str, *blocks: dict, model: str = "claude") -> SessionMessage:
+    body = {"role": "assistant", "model": model, "content": list(blocks)}
+    return SessionMessage("assistant", uuid, "s", body)
+
+
+STAGE_RUN = [
+    said("s1", "Design the chat"),
+    answered("s2", {"type": "text", "text": "Done."}),
+]
+
+CHAT_RUN = [
+    *STAGE_RUN,
+    said("c1", "why two files?"),
+    answered("c2", {"type": "thinking", "thinking": "hmm"}),
+    answered("c3", {"type": "tool_use", "id": "t", "name": "Read",
+                    "input": {"file_path": "src/chat.py"}}),
+    said("c4", [{"type": "tool_result", "tool_use_id": "t", "content": "..."}]),
+    answered("c5", {"type": "text", "text": "One is the engine."}),
+    answered("c6", {"type": "text", "text": "The other draws it."}),
+    said("c7", "  \n"),
+    said("c8", "write it all again"),
+    said("c9", [{"type": "text", "text": "[Request interrupted by user]"}]),
+    answered("c10", {"type": "text", "text": "No response requested."},
+             model="<synthetic>"),
+    said("c11", [{"type": "text", "text": "a list message"}]),
+]  # fmt: skip
+
+
+@pytest.fixture
+def transcripts(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[SessionMessage]]:
+    stored = {"stage-1": STAGE_RUN, "chat-1": CHAT_RUN}
+
+    def get_session_messages(session_id: str, directory: str) -> list[SessionMessage]:
+        assert directory == "/repo"
+        return stored.get(session_id, [])
+
+    monkeypatch.setattr(chat_module, "get_session_messages", get_session_messages)
+    return stored
+
+
+def test_history_shows_what_was_said_in_the_chat(transcripts) -> None:
+    assert read_history("chat-1", "/repo", "stage-1") == (
+        "why two files?",
+        ToolCall("Read", "src/chat.py"),
+        TextChunk("One is the engine.\n\nThe other draws it."),
+        "write it all again",
+        Notice("Stopped."),
+        "a list message",
+    )
+
+
+def test_history_of_a_fresh_chat_starts_at_its_first_message(transcripts) -> None:
+    history = read_history("chat-1", "/repo", None)
+    assert history[:2] == ("Design the chat", TextChunk("Done."))
+
+
+async def test_a_continued_chat_shows_its_history_and_total_cost(
+    chat: Chat, tmp_path: Path, transcripts
+) -> None:
+    save_chat(tmp_path, "PRE-1", "design", ChatRecord("chat-1", "stage-1", 1.2, 0.4))
+    session = await open_task_chat(
+        tmp_path, "/repo", issue(1, "Chat", "design"), [], job(), chat.record,
+        client_factory=chat.factory,
+    )  # fmt: skip
+    assert chat.client.options.resume == "chat-1"
+    assert chat.events == [History(read_history("chat-1", "/repo", "stage-1"))]
+    assert session.cost_usd == 0.4
+    await session.close()
+
+
+async def test_a_new_fork_has_no_history(
+    chat: Chat, tmp_path: Path, transcripts
+) -> None:
+    session = await open_task_chat(
+        tmp_path, "/repo", issue(1, "Chat", "design"), [], job(), chat.record,
+        client_factory=chat.factory,
+    )  # fmt: skip
+    assert chat.client.options.fork_session
+    assert chat.events == []
+    await session.close()
+
+
+async def test_unreadable_history_is_a_notice(
+    chat: Chat, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def get_session_messages(session_id: str, directory: str) -> list[SessionMessage]:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    monkeypatch.setattr(chat_module, "get_session_messages", get_session_messages)
+    save_chat(tmp_path, "PRE-1", "design", ChatRecord("chat-1", None, 0.3, 0.3))
+    session = await open_task_chat(
+        tmp_path, "/repo", issue(1, "Chat", "design"), [], None, chat.record,
+        client_factory=chat.factory,
+    )  # fmt: skip
+    assert len(chat.events) == 1
+    assert isinstance(chat.events[0], Notice)
+    assert chat.events[0].text.startswith("Could not show the earlier messages")
+    assert session.open
+    await session.close()
 
 
 async def test_build_chat_runs_in_the_worktree(
@@ -498,11 +622,27 @@ async def test_a_record_that_cannot_be_saved_is_a_notice(
 
 def test_chat_records_round_trip(tmp_path: Path) -> None:
     assert load_chat(tmp_path, "PRE-1", "design") is None
-    save_chat(tmp_path, "PRE-1", "design", ChatRecord("c", "s", 1.5))
-    save_chat(tmp_path, "PRE-1", "build", ChatRecord("b", None, 0))
-    assert load_chat(tmp_path, "PRE-1", "design") == ChatRecord("c", "s", 1.5)
-    assert load_chat(tmp_path, "PRE-1", "build") == ChatRecord("b", None, 0.0)
+    save_chat(tmp_path, "PRE-1", "design", ChatRecord("c", "s", 1.5, 0.5))
+    save_chat(tmp_path, "PRE-1", "build", ChatRecord("b", None, 0, 0))
+    assert load_chat(tmp_path, "PRE-1", "design") == ChatRecord("c", "s", 1.5, 0.5)
+    assert load_chat(tmp_path, "PRE-1", "build") == ChatRecord("b", None, 0.0, 0.0)
     assert (tmp_path / "chats").stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize(("forked_from", "spent"), [("null", 1.5), ('"stage-1"', 0.0)])
+def test_records_without_spend_guess_it(
+    tmp_path: Path, forked_from: str, spent: float
+) -> None:
+    path = chat_path(tmp_path, "PRE-1", "design")
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        '{"version": 1, "session_id": "c", '
+        f'"forked_from": {forked_from}, "total_usd": 1.5}}',
+        encoding="utf-8",
+    )
+    record = load_chat(tmp_path, "PRE-1", "design")
+    assert record is not None
+    assert record.spent_usd == spent
 
 
 @pytest.mark.parametrize(
@@ -514,6 +654,8 @@ def test_chat_records_round_trip(tmp_path: Path) -> None:
         '{"version": 1, "session_id": "c", "forked_from": 3, "total_usd": 1}',
         '{"version": 1, "session_id": "c", "forked_from": null, "total_usd": true}',
         '{"version": 1, "session_id": "c", "forked_from": null}',
+        '{"version": 1, "session_id": "c", "forked_from": null, "total_usd": 1, '
+        '"spent_usd": "x"}',
     ],
 )
 def test_unreadable_chat_records_read_as_nothing(tmp_path: Path, content: str) -> None:
