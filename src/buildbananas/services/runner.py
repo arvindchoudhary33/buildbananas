@@ -2,7 +2,7 @@ import asyncio
 import json
 from dataclasses import dataclass
 
-from buildbananas.linear import Issue
+from buildbananas.core.models import Issue
 
 MAX_CONCURRENT_AGENTS = 3
 MAX_BUDGET_USD = "2"

@@ -10,9 +10,9 @@ from textual.screen import ModalScreen
 from textual.widgets import DataTable, Footer, Header, Input, Label, Markdown
 from textual.widgets.data_table import CellDoesNotExist
 
-from buildbananas.linear import (
+from buildbananas.core.models import Issue
+from buildbananas.services.linear import (
     WORKING_STATUS,
-    Issue,
     LinearError,
     approve,
     check_gate,
@@ -25,7 +25,7 @@ from buildbananas.linear import (
     reject,
     set_status,
 )
-from buildbananas.runner import (
+from buildbananas.services.runner import (
     MAX_CONCURRENT_AGENTS,
     AgentError,
     AgentResult,
@@ -34,7 +34,7 @@ from buildbananas.runner import (
     run_build,
     run_design,
 )
-from buildbananas.worktree import WorktreeError, ensure_worktree, handoff_text
+from buildbananas.services.worktree import WorktreeError, ensure_worktree, handoff_text
 
 
 def render_issue(issue: Issue) -> str:

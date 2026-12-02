@@ -3,7 +3,7 @@ import sys
 
 from dotenv import load_dotenv
 
-from buildbananas.app import BuildBananasApp
+from buildbananas.ui.app import BuildBananasApp
 
 DEFAULT_PROJECT = "Agent Workflow Harness"
 

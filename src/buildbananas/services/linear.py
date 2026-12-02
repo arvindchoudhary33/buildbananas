@@ -1,10 +1,10 @@
 import asyncio
-from dataclasses import dataclass
 
 import httpx
 
+from buildbananas.core.models import STAGE_PREFIX, Issue
+
 API_URL = "https://api.linear.app/graphql"
-STAGE_PREFIX = "stage: "
 STAGES = ("design", "build", "verify")
 GATE_STATUS = "In Review"
 WORKING_STATUS = "In Progress"
@@ -64,24 +64,6 @@ mutation Comment($input: CommentCreateInput!) {
 
 class LinearError(Exception):
     pass
-
-
-@dataclass(frozen=True)
-class Issue:
-    identifier: str
-    title: str
-    status: str
-    assignee: str
-    labels: tuple[str, ...]
-    description: str
-    url: str
-
-    @property
-    def stage(self) -> str:
-        for label in self.labels:
-            if label.startswith(STAGE_PREFIX):
-                return label.removeprefix(STAGE_PREFIX)
-        return "-"
 
 
 _client: httpx.AsyncClient | None = None
