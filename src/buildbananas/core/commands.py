@@ -7,7 +7,13 @@ import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from buildbananas.core.models import STAGES, WORKING_STATUS, Issue, gate_problem
+from buildbananas.core.models import (
+    GATE_STATUS,
+    STAGES,
+    WORKING_STATUS,
+    Issue,
+    gate_problem,
+)
 
 GLOBAL = "global"
 BOARD = "board"
@@ -29,6 +35,8 @@ class Context:
     jobs: Mapping[str, str] = field(default_factory=dict)
     # The task whose chat is open in the dock.
     chat: str | None = None
+    # The stage of the chat's checked final reply, when one is ready to post.
+    final_stage: str | None = None
 
 
 def _always(_: Context) -> str | None:
@@ -101,6 +109,22 @@ def _can_chat(ctx: Context) -> str | None:
 
 def _chat_open(ctx: Context) -> str | None:
     return None if ctx.chat else "No chat is open: press c on a task"
+
+
+def _final_ready(ctx: Context) -> str | None:
+    if problem := _chat_open(ctx):
+        return problem
+    if not ctx.final_stage:
+        return "No final version yet: press Ctrl-s in the chat"
+    return None
+
+
+def _confirm_post(ctx: Context, _: str | None) -> str:
+    role = "builder" if ctx.final_stage == "build" else "designer"
+    return (
+        f"Post the chat's final {ctx.final_stage} as the {role} handoff on "
+        f"{ctx.chat} and set {GATE_STATUS}?"
+    )
 
 
 def _can_cancel(ctx: Context) -> str | None:
@@ -256,6 +280,25 @@ COMMANDS = (
     Command("send", INPUT, (CHAT,), ("<CR>",), "send the message"),
     Command("interrupt", INPUT, (CHAT,), ("<Esc>",), "stop the running reply, or back"),
     Command("yank_reply", INPUT, (CHAT,), ("yy",), "yank the last reply"),
+    Command(
+        "finalize",
+        INPUT,
+        (CHAT,),
+        ("<C-s>",),
+        "ask for the final version",
+        ("finalize",),
+        available=_chat_open,
+    ),
+    Command(
+        "post",
+        INPUT,
+        (CHAT,),
+        (),
+        "post the final as the handoff",
+        ("post",),
+        available=_final_ready,
+        confirm=_confirm_post,
+    ),
     Command("cursor_left", INPUT, (CHAT,), ("h",), "left"),
     Command("cursor_right", INPUT, (CHAT,), ("l",), "right"),
     Command("word_next", INPUT, (CHAT,), ("w",), "next word"),

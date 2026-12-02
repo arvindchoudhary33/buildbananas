@@ -5,6 +5,7 @@ No Textual import: the chat dock renders the events sent to `on_event`.
 
 import asyncio
 import contextlib
+import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,11 +30,12 @@ from buildbananas.services.runner import (
     BUILD_ALLOWED,
     BUILD_BUDGET_USD,
     BUILD_TOOLS,
+    DESIGN_SECTIONS,
     DESIGN_TOOLS,
     LINE_LIMIT,
     MAX_BUDGET_USD,
 )
-from buildbananas.services.worktree import ensure_worktree
+from buildbananas.services.worktree import COMMIT_LINE, ensure_worktree
 from buildbananas.state.chat_files import ChatRecord, load_chat, save_chat
 from buildbananas.state.files import WriteError
 
@@ -48,6 +50,18 @@ CLOSE_GRACE_SECONDS = 10
 CHAT_BRIEF = """You are the {role} in a staged workflow. The user wants to talk through the {stage} output of the task below with you: answer their questions and make the changes they ask for. Keep replies short, in markdown. Rewrite the full output only when asked."""
 
 BUILD_RULES = """You are in the task's git worktree. Stay inside it. Do not commit, push or switch branches. The user commits."""
+
+CHANGES_SECTION = "Changes from chat"
+
+FINAL_DESIGN = f"""Write the final design now: the full updated design, with these sections:
+{"\n".join(f"## {section}" for section in DESIGN_SECTIONS)}
+End with a short ## {CHANGES_SECTION} section: what this chat changed in the design, and why.
+Reply with the design only."""
+
+FINAL_BUILD = f"""Write the final build summary now: a short summary of what was changed in the worktree and how it was checked.
+Then a short ## {CHANGES_SECTION} section: what this chat changed, and why.
+Do not change any files for this reply. End with one last line in this form, with a real commit subject:
+COMMIT: feat(build): run the build stage in a git worktree"""
 
 
 class ChatError(Exception):
@@ -398,6 +412,25 @@ def _history_items(message: SessionMessage) -> list[HistoryItem]:
             name = str(block.get("name", ""))
             items.append(ToolCall(name, tool_summary(block.get("input"))))
     return items
+
+
+def final_prompt(stage: str) -> str:
+    return FINAL_BUILD if stage == "build" else FINAL_DESIGN
+
+
+def final_problem(stage: str, text: str) -> str | None:
+    """What the final reply lacks before it can be the stage's handoff."""
+    sections = (
+        (CHANGES_SECTION,) if stage == "build" else (*DESIGN_SECTIONS, CHANGES_SECTION)
+    )
+    missing = [
+        f"## {section}"
+        for section in sections
+        if not re.search(rf"^##\s+{re.escape(section)}\s*$", text, re.M | re.I)
+    ]
+    if stage == "build" and not COMMIT_LINE.search(text):
+        missing.append("the COMMIT: line")
+    return ", ".join(missing) or None
 
 
 def chat_context(issue: Issue, comments: Sequence[Comment]) -> str:

@@ -31,9 +31,15 @@ from buildbananas.core.commands import (
     resolve,
 )
 from buildbananas.core.jobs import STOPPED, Job, superseded
-from buildbananas.core.models import Comment, Issue
+from buildbananas.core.models import GATE_STATUS, Comment, Issue
 from buildbananas.core.settings import DEFAULT_STALL_MINUTES
-from buildbananas.services.chat import ChatError, ChatSession, open_task_chat
+from buildbananas.services.chat import (
+    ChatError,
+    ChatSession,
+    final_problem,
+    final_prompt,
+    open_task_chat,
+)
 from buildbananas.services.jobs import (
     JobControlError,
     cancel_job,
@@ -46,9 +52,15 @@ from buildbananas.services.linear import (
     close_client,
     fetch_comments,
     fetch_issues,
+    finish_stage,
     reject,
 )
-from buildbananas.services.worktree import WorktreeError
+from buildbananas.services.worktree import (
+    NoChangesError,
+    WorktreeError,
+    ensure_worktree,
+    handoff_text,
+)
 from buildbananas.state import cache as cache_files
 from buildbananas.state import job_files
 from buildbananas.state import view as view_files
@@ -218,6 +230,8 @@ class BuildBananasApp(App):
             "send": lambda *_: self.send_chat(),
             "interrupt": lambda *_: self.interrupt_chat(),
             "yank_reply": lambda *_: self.yank_reply(),
+            "finalize": lambda *_: self.finalize_chat(),
+            "post": lambda *_: self.post_final(),
             "cursor_left": lambda count, _: self.chat_input.left(count),
             "cursor_right": lambda count, _: self.chat_input.right(count),
             "word_next": lambda count, _: self.chat_input.move(
@@ -399,11 +413,13 @@ class BuildBananasApp(App):
         return not isinstance(result, PassThrough)
 
     def context(self) -> Context:
+        dock = self.chat_dock
         return Context(
             self.highlighted_issue(),
             self.repo,
             self.store.busy,
-            self.chat_dock.identifier,
+            dock.identifier,
+            dock.stage if dock.final else None,
         )
 
     def dispatch(
@@ -872,6 +888,108 @@ class BuildBananasApp(App):
             await session.interrupt()
         except ChatError as error:
             self.notify(str(error), title="Chat", severity="error", timeout=10)
+
+    def finalize_chat(self) -> None:
+        dock = self.chat_dock
+        if dock.final:
+            # Checked already and nothing sent since: no need to pay for it again.
+            self.dispatch(self.commands["post"])
+            return
+        problem = dock.problem()
+        if problem or dock.session is None:
+            self.notify(problem or "", severity="warning", timeout=8)
+            return
+        if dock.busy:
+            self.notify(
+                "The chat is still answering: wait, or stop it with Esc",
+                severity="warning",
+                timeout=8,
+            )
+            return
+        dock.asked_for_final()
+        self.run_worker(
+            self.ask_for_final(dock.session, final_prompt(dock.stage)),
+            group="chat-send",
+            exit_on_error=False,
+        )
+
+    async def ask_for_final(self, session: ChatSession, prompt: str) -> None:
+        try:
+            await session.send(prompt)
+        except ChatError as error:
+            if self.chat_dock.session is session:
+                self.chat_dock.finalizing = False
+            self.notify(str(error), title="Chat", severity="error", timeout=10)
+            return
+        self.chat_dock.refresh_header()
+
+    @on(ChatDock.Finalized)
+    def check_final(self, message: ChatDock.Finalized) -> None:
+        dock = self.chat_dock
+        if message.generation != dock.generation:
+            return
+        missing = final_problem(dock.stage, message.reply)
+        if missing:
+            dock.note(
+                f"Not posted: the reply is missing {missing}. "
+                "Ask for it, then press Ctrl-s again."
+            )
+            return
+        dock.final = message.reply
+        # Typing, help or the command line keep the keys: ask once they are done.
+        if self.keys.mode is not Mode.NORMAL or isinstance(self.screen, ModalScreen):
+            dock.note("Ready to post: press Ctrl-s in the chat")
+            return
+        self.dispatch(self.commands["post"])
+
+    def post_final(self) -> None:
+        dock = self.chat_dock
+        if dock.identifier and dock.final:
+            self.run_worker(
+                self.post_handoff(dock.identifier, dock.stage, dock.final),
+                group="post",
+                exclusive=True,
+                exit_on_error=False,
+            )
+
+    async def post_handoff(self, identifier: str, stage: str, final: str) -> None:
+        issue = self.store.issues.get(identifier)
+        problem = None
+        if issue is None:
+            problem = f"{identifier} is no longer on the board"
+        elif issue.stage != stage:
+            problem = f"{identifier} moved to {issue.stage} since the chat opened"
+        elif identifier in self.store.busy:
+            problem = f"{identifier} has an agent running"
+        if problem or issue is None:
+            self.notify(f"{problem}. Nothing was posted.", severity="error", timeout=10)
+            return
+        role = "builder" if stage == "build" else "designer"
+        try:
+            text = final
+            if role == "builder":
+                assert self.repo is not None
+                worktree = await ensure_worktree(self.repo, identifier)
+                text = await handoff_text(worktree, final)
+            await finish_stage(self.api_key, issue, role, text)
+        except NoChangesError:
+            self.notify(
+                f"{identifier}: the worktree has no uncommitted changes, "
+                "so there is no build to hand off. Nothing was posted.",
+                severity="error",
+                timeout=10,
+            )
+            return
+        except (WorktreeError, LinearError) as error:
+            self.notify(str(error), title="Linear", severity="error", timeout=10)
+            return
+        dock = self.chat_dock
+        if dock.identifier == identifier and dock.final == final:
+            dock.final = None
+            dock.note(f"Posted as the {role} handoff. {identifier} is {GATE_STATUS}.")
+        self.notify(f"{identifier}: posted the {role} handoff from the chat")
+        self.reload_comments(issue, group=f"comments-{identifier}")
+        await self.load_issues()
 
     def yank_reply(self) -> None:
         reply = self.chat_dock.last_reply

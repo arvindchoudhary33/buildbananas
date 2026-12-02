@@ -26,12 +26,11 @@ BUILD_ALLOWED = (
     "Bash(uvx ruff *)",
 )
 
-DESIGN_BRIEF = """You are the designer in a staged workflow. A builder will implement your design later, so do not write code.
+DESIGN_SECTIONS = ("Approach", "Files to change", "Risks", "Open questions")
+
+DESIGN_BRIEF = f"""You are the designer in a staged workflow. A builder will implement your design later, so do not write code.
 Read the repository (read-only) and write a design for the task below in markdown with these sections:
-## Approach
-## Files to change
-## Risks
-## Open questions
+{"\n".join(f"## {section}" for section in DESIGN_SECTIONS)}
 Be specific: name real files and functions you found. Keep it short. Reply with the design only."""
 
 
