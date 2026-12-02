@@ -1,11 +1,14 @@
 import asyncio
-import json
-from collections.abc import Sequence
+import os
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from buildbananas.core.models import Comment, Issue
+from buildbananas.core.stream import Outcome, Progress
 
-MAX_CONCURRENT_AGENTS = 3
+# A big tool result arrives as one stream-json line; asyncio's default is 64 KiB.
+LINE_LIMIT = 16 * 1024 * 1024
 MAX_BUDGET_USD = "2"
 BUILD_BUDGET_USD = "5"
 DESIGN_TOOLS = "Read,Grep,Glob"
@@ -42,6 +45,9 @@ class AgentError(Exception):
     pass
 
 
+OnEvent = Callable[[Progress, dict[str, Any]], None]
+
+
 @dataclass(frozen=True)
 class AgentResult:
     text: str
@@ -76,40 +82,69 @@ def build_build_prompt(issue: Issue, comments: Sequence[Comment], design: str) -
     )
 
 
-async def run_design(repo: str, prompt: str) -> AgentResult:
-    return await _run(repo, prompt, DESIGN_TOOLS, MAX_BUDGET_USD, ())
+async def run_design(
+    repo: str, prompt: str, on_event: OnEvent | None = None
+) -> AgentResult:
+    return await _run(repo, prompt, DESIGN_TOOLS, MAX_BUDGET_USD, (), on_event)
 
 
-async def run_build(worktree: str, prompt: str) -> AgentResult:
-    return await _run(worktree, prompt, BUILD_TOOLS, BUILD_BUDGET_USD, BUILD_ALLOWED)
+async def run_build(
+    worktree: str, prompt: str, on_event: OnEvent | None = None
+) -> AgentResult:
+    return await _run(
+        worktree, prompt, BUILD_TOOLS, BUILD_BUDGET_USD, BUILD_ALLOWED, on_event
+    )
 
 
 async def _run(
-    cwd: str, prompt: str, tools: str, budget: str, allowed: tuple[str, ...]
+    cwd: str,
+    prompt: str,
+    tools: str,
+    budget: str,
+    allowed: tuple[str, ...],
+    on_event: OnEvent | None,
 ) -> AgentResult:
     try:
         process = await _start(cwd, prompt, tools, budget, allowed)
     except OSError as error:
         raise AgentError(f"Could not start claude in {cwd}: {error}") from error
+    assert process.stdout and process.stderr
+    progress = Progress()
+    stderr = asyncio.create_task(process.stderr.read())
     try:
-        stdout, stderr = await process.communicate()
-    except asyncio.CancelledError:
+        # Read to EOF: messages can follow the result line.
+        while True:
+            try:
+                line = await process.stdout.readline()
+            except ValueError:
+                event = {"type": "oversized", "limit": LINE_LIMIT}
+            else:
+                if not line:
+                    break
+                event = progress.feed(line.decode(errors="replace"))
+            if on_event:
+                on_event(progress, event)
+        exit_code = await process.wait()
+        errors = (await stderr).decode(errors="replace")
+    except BaseException:
         process.kill()
         await process.wait()
+        stderr.cancel()
         raise
 
-    try:
-        output = json.loads(stdout)
-    except ValueError:
-        detail = stderr.decode(errors="replace").strip()[-300:]
-        raise AgentError(f"claude exited {process.returncode}: {detail}") from None
+    outcome = progress.outcome(exit_code, errors)
+    if not outcome.ok or outcome.text is None:
+        raise AgentError(_failure(outcome))
+    return AgentResult(text=outcome.text, cost_usd=outcome.cost_usd or 0.0)
 
-    if process.returncode != 0 or output.get("is_error"):
-        raise AgentError(output.get("result") or f"claude exited {process.returncode}")
-    text = (output.get("result") or "").strip()
-    if not text:
-        raise AgentError("The agent returned an empty result")
-    return AgentResult(text=text, cost_usd=output.get("total_cost_usd", 0.0))
+
+def _failure(outcome: Outcome) -> str:
+    message = outcome.label
+    if outcome.cost_usd is not None:
+        message += f" (${outcome.cost_usd:.2f})"
+    if outcome.detail:
+        message += f": {outcome.detail}"
+    return message
 
 
 async def _start(
@@ -131,9 +166,13 @@ async def _start(
         "--max-budget-usd",
         budget,
         "--output-format",
-        "json",
+        "stream-json",
+        "--verbose",
         cwd=cwd,
+        # Otherwise `-p` can wait at exit for background work the agent started.
+        env={**os.environ, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        limit=LINE_LIMIT,
     )

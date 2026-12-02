@@ -26,6 +26,7 @@ from buildbananas.core.commands import (
     resolve,
 )
 from buildbananas.core.models import Comment, Issue
+from buildbananas.core.settings import DEFAULT_MAX_AGENTS
 from buildbananas.services.linear import (
     LinearError,
     approve,
@@ -34,7 +35,7 @@ from buildbananas.services.linear import (
     fetch_issues,
     reject,
 )
-from buildbananas.services.runner import MAX_CONCURRENT_AGENTS, AgentError
+from buildbananas.services.runner import AgentError
 from buildbananas.services.stages import run_stage
 from buildbananas.services.worktree import WorktreeError
 from buildbananas.state import cache as cache_files
@@ -124,6 +125,7 @@ class BuildBananasApp(App):
         keymap_path: Path | None = None,
         cache_root: Path | None = None,
         state_root: Path | None = None,
+        max_agents: int = DEFAULT_MAX_AGENTS,
     ) -> None:
         super().__init__()
         self.register_theme(GRUVBOX_DARK_HARD)
@@ -140,7 +142,7 @@ class BuildBananasApp(App):
         )
         self.saved_view: View | None = None
         self.write_warned = False
-        self.slots = asyncio.Semaphore(MAX_CONCURRENT_AGENTS)
+        self.slots = asyncio.Semaphore(max_agents)
         bindings, self.keymap_errors = load_keymap(
             default_bindings(COMMANDS), keymap_path or default_path()
         )
