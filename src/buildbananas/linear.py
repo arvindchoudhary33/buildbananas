@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 
 import httpx
@@ -83,14 +84,33 @@ class Issue:
         return "-"
 
 
+_client: httpx.AsyncClient | None = None
+_client_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _shared_client() -> httpx.AsyncClient:
+    # One client keeps the TLS connection to Linear open between requests.
+    # A client is tied to the loop it connected on, so a new loop gets a new client.
+    global _client, _client_loop
+    loop = asyncio.get_running_loop()
+    if _client is None or _client.is_closed or _client_loop is not loop:
+        _client = httpx.AsyncClient(timeout=30)
+        _client_loop = loop
+    return _client
+
+
+async def close_client() -> None:
+    if _client is not None and not _client.is_closed:
+        await _client.aclose()
+
+
 async def graphql(api_key: str, query: str, variables: dict) -> dict:
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                API_URL,
-                json={"query": query, "variables": variables},
-                headers={"Authorization": api_key},
-            )
+        response = await _shared_client().post(
+            API_URL,
+            json={"query": query, "variables": variables},
+            headers={"Authorization": api_key},
+        )
     except httpx.HTTPError as error:
         raise LinearError(f"Could not reach Linear: {error}") from error
 

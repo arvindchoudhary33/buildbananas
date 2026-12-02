@@ -16,6 +16,7 @@ from buildbananas.linear import (
     LinearError,
     approve,
     check_gate,
+    close_client,
     fetch_comments,
     fetch_discussion,
     fetch_issues,
@@ -107,6 +108,9 @@ class BuildBananasApp(App):
             with VerticalScroll(id="detail"):
                 yield Markdown()
         yield Footer()
+
+    async def on_unmount(self) -> None:
+        await close_client()
 
     def on_mount(self) -> None:
         self.sub_title = self.project
