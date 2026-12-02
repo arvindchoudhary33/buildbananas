@@ -1,6 +1,7 @@
 import asyncio
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import ClassVar
@@ -11,7 +12,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import Input, Label
+from textual.widgets import Input
 
 from buildbananas.core.commands import (
     BOARD,
@@ -64,7 +65,8 @@ from buildbananas.ui.keys.keymap import default_bindings, default_path, load_key
 from buildbananas.ui.keys.tokens import from_key
 from buildbananas.ui.theme import GRUVBOX_DARK_HARD
 from buildbananas.ui.widgets.board import Board
-from buildbananas.ui.widgets.command_line import CommandLine
+from buildbananas.ui.widgets.command_line import COMMAND_PROMPT, CommandLine
+from buildbananas.ui.widgets.confirm_line import ConfirmLine
 from buildbananas.ui.widgets.detail import Detail
 from buildbananas.ui.widgets.mode_line import ModeLine
 from buildbananas.ui.widgets.top_bar import TopBar
@@ -77,6 +79,18 @@ VIEW_SAVE_INTERVAL = 2.0
 PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body"}
 
 Handler = Callable[[int | None, str | None], None]
+CANCELLED = "Cancelled: nothing changed"
+
+
+@dataclass(frozen=True)
+class Question:
+    """A write waiting for its answer, tied to the task and pane it was asked on."""
+
+    command: Command
+    identifier: str | None
+    pane: str
+    count: int | None
+    arg: str | None
 
 
 def check_handlers(commands: tuple[Command, ...], handlers: dict[str, Handler]) -> None:
@@ -88,37 +102,6 @@ def check_handlers(commands: tuple[Command, ...], handlers: dict[str, Handler]) 
     ]
     if problems:
         raise RuntimeError("; ".join(problems))
-
-
-class RejectScreen(ModalScreen[str | None]):
-    DEFAULT_CSS = """
-    RejectScreen { align: center middle; }
-    #reject-box {
-        width: 70;
-        height: auto;
-        padding: 1 2;
-        border: round $warning;
-        background: $surface;
-    }
-    """
-    BINDINGS: ClassVar = [("escape", "cancel", "Cancel")]
-
-    def __init__(self, issue: Issue) -> None:
-        super().__init__()
-        self.issue = issue
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="reject-box"):
-            yield Label(f"Reject {self.issue.identifier}: what should change?")
-            yield Input(placeholder="Enter to send, Esc to cancel")
-
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        comment = event.value.strip()
-        if comment:
-            self.dismiss(comment)
-
-    def action_cancel(self) -> None:
-        self.dismiss(None)
 
 
 class BuildBananasApp(App):
@@ -195,7 +178,7 @@ class BuildBananasApp(App):
             "escape": lambda *_: self.escape(),
             "run": lambda *_: self.action_run(),
             "approve": lambda *_: self.action_approve(),
-            "reject": lambda _, note: self.action_reject(note),
+            "reject": lambda _, note: self.action_reject(note or ""),
             "refresh": lambda *_: self.action_refresh(),
             "command_line": lambda *_: self.open_command_line(),
             "quit": lambda *_: self.exit(),
@@ -204,6 +187,7 @@ class BuildBananasApp(App):
         self._key_timers: list[Timer] = []
         self._which_key_options: tuple[Option, ...] = ()
         self._return_pane = BOARD
+        self._question: Question | None = None
         self._pane: str | None = None
         self.zoomed = False
         self.narrow = False
@@ -218,6 +202,7 @@ class BuildBananasApp(App):
         yield WhichKey()
         with Vertical(id="status"):
             yield ModeLine()
+            yield ConfirmLine()
             yield CommandLine()
 
     @property
@@ -302,10 +287,12 @@ class BuildBananasApp(App):
         await super().on_event(event)
 
     def handle_key(self, event: events.Key) -> bool:
+        token = from_key(event.key, event.character)
+        if self.keys.mode is Mode.CONFIRM:
+            self.answer_confirm(token)
+            return True
         was_command = self.keys.mode is Mode.COMMAND
-        result = self.keys.feed(
-            from_key(event.key, event.character), self.focused_pane()
-        )
+        result = self.keys.feed(token, self.focused_pane())
         if was_command and self.keys.mode is Mode.NORMAL:
             self.close_command_line()
         self.stop_key_timers()
@@ -333,13 +320,81 @@ class BuildBananasApp(App):
         return Context(self.highlighted_issue(), self.repo, self.store.jobs)
 
     def dispatch(
-        self, command: Command, count: int | None = None, arg: str | None = None
+        self,
+        command: Command,
+        count: int | None = None,
+        arg: str | None = None,
+        answered: bool = False,
     ) -> None:
-        problem = command.available(self.context())
+        context = self.context()
+        problem = command.available(context)
         if problem:
             self.notify(problem, severity="warning", timeout=8)
             return
+        if not answered and (command.confirm or (command.arg and arg is None)):
+            self.ask(command, context, count, arg)
+            return
         self.handlers[command.id](count, arg)
+
+    def ask(
+        self, command: Command, context: Context, count: int | None, arg: str | None
+    ) -> None:
+        self.cancel_question()
+        issue = context.issue
+        question = Question(
+            command,
+            issue.identifier if issue else None,
+            self.focused_pane() or self._return_pane,
+            count,
+            arg,
+        )
+        if command.arg and arg is None:
+            prompt = (
+                command.confirm(context, None)
+                if command.confirm
+                else f"{command.arg}: "
+            )
+            self.open_command_line(prompt)
+            self._question = question
+            return
+        assert command.confirm is not None
+        self._question = question
+        self.keys.enter(Mode.CONFIRM)
+        self.query_one(ConfirmLine).ask(command.confirm(context, arg))
+        self.refresh_mode_line()
+
+    def answer_confirm(self, token: str) -> None:
+        question = self._question
+        self._question = None
+        self.end_confirm()
+        if question and token == "y":
+            self.answer(question, question.arg)
+        else:
+            self.notify(CANCELLED)
+
+    def answer(self, question: Question, arg: str | None) -> None:
+        issue = self.highlighted_issue()
+        if (issue.identifier if issue else None) != question.identifier:
+            self.notify(
+                f"The selected task changed. {CANCELLED}",
+                severity="warning",
+                timeout=8,
+            )
+            return
+        self.dispatch(question.command, question.count, arg, answered=True)
+
+    def cancel_question(self) -> None:
+        if self._question is None:
+            return
+        self._question = None
+        self.end_confirm()
+        self.notify(CANCELLED)
+
+    def end_confirm(self) -> None:
+        self.query_one(ConfirmLine).hide()
+        if self.keys.mode is Mode.CONFIRM:
+            self.keys.enter(Mode.NORMAL)
+        self.refresh_mode_line()
 
     def show_which_key(self) -> None:
         if not self.keys.has_prefix:
@@ -354,10 +409,10 @@ class BuildBananasApp(App):
             self.keys.pending, self._which_key_options, unavailable
         )
 
-    def open_command_line(self) -> None:
-        self._return_pane = self.focused_pane() or BOARD
+    def open_command_line(self, prompt: str = COMMAND_PROMPT) -> None:
+        self._return_pane = self.focused_pane() or self._return_pane
         self.keys.enter(Mode.COMMAND)
-        self.query_one(CommandLine).open()
+        self.query_one(CommandLine).open(prompt)
 
     def close_command_line(self, restore_focus: bool = True) -> None:
         command_line = self.query_one(CommandLine)
@@ -367,13 +422,22 @@ class BuildBananasApp(App):
         self.keys.enter(Mode.NORMAL)
         if restore_focus:
             self.focus_pane(self._return_pane)
+        self.cancel_question()
         self.refresh_mode_line()
 
     @on(Input.Submitted, "CommandLine Input")
     def run_command_line(self, event: Input.Submitted) -> None:
         event.stop()
+        question, self._question = self._question, None
         self.close_command_line()
-        if not event.value.strip():
+        value = event.value.strip()
+        if question:
+            if value:
+                self.answer(question, value)
+            else:
+                self.notify(CANCELLED)
+            return
+        if not value:
             return
         try:
             command, arg = resolve(COMMANDS, event.value)
@@ -406,10 +470,15 @@ class BuildBananasApp(App):
         )
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
+        # Read the focus now, not the event's widget: a late event from a
+        # restored pane must not close a prompt that opened after it.
         command_line = self.query_one(CommandLine)
-        if command_line.is_open and event.widget not in command_line.query(Input):
+        if command_line.is_open and self.focused not in command_line.query(Input):
             self.close_command_line(restore_focus=False)
         pane = self.focused_pane()
+        question = self._question
+        if self.keys.mode is Mode.CONFIRM and question and pane != question.pane:
+            self.cancel_question()
         if pane is not None and pane != self._pane:
             self._pane = pane
             self.zoomed = False
@@ -502,19 +571,10 @@ class BuildBananasApp(App):
         if issue:
             self.run_worker(self.approve_issue(issue), exclusive=True)
 
-    def action_reject(self, note: str | None = None) -> None:
+    def action_reject(self, note: str) -> None:
         issue = self.highlighted_issue()
-        if not issue:
-            return
-        if note:
+        if issue and note:
             self.run_worker(self.reject_issue(issue, note), exclusive=True)
-            return
-
-        def send(comment: str | None) -> None:
-            if comment:
-                self.run_worker(self.reject_issue(issue, comment), exclusive=True)
-
-        self.push_screen(RejectScreen(issue), send)
 
     def action_run(self) -> None:
         issue = self.highlighted_issue()
@@ -649,6 +709,8 @@ class BuildBananasApp(App):
 
     def on_store(self, event: Event) -> None:
         if isinstance(event, SelectionChanged):
+            if self.keys.mode is Mode.CONFIRM:
+                self.cancel_question()
             self.refresh_mode_line()
             issue = self.highlighted_issue()
             if issue:

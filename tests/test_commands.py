@@ -101,3 +101,54 @@ def test_gate_availability(command: str) -> None:
     assert available(Context(issue(status="In Review"))) is None
     assert "not waiting at a gate" in (available(Context(issue())) or "")
     assert "no stage label" in (available(Context(issue("In Review", "-"))) or "")
+
+
+def test_approve_stops_at_the_last_stage() -> None:
+    available = COMMAND_BY_ID["approve"].available
+    assert available(Context(issue("In Review", "verify"))) == (
+        "Verify is the last stage. Marking Done is up to you."
+    )
+    assert (
+        COMMAND_BY_ID["reject"].available(Context(issue("In Review", "verify"))) is None
+    )
+
+
+def test_writes_ask_first() -> None:
+    asking = {command.id for command in COMMANDS if command.confirm}
+    assert asking == {"run", "approve", "reject"}
+
+
+@pytest.mark.parametrize(
+    ("command", "task", "arg", "question"),
+    [
+        ("run", issue(), None, "Run the designer on PRE-1? Sets In Progress."),
+        (
+            "run",
+            issue(stage="build"),
+            None,
+            "Run the builder on PRE-1? Sets In Progress.",
+        ),
+        (
+            "approve",
+            issue("In Review", "build"),
+            None,
+            "Approve PRE-1: build → verify, status In Progress?",
+        ),
+        (
+            "reject",
+            issue("In Review"),
+            None,
+            "Send PRE-1 back to design with this note: ",
+        ),
+        (
+            "reject",
+            issue("In Review"),
+            "needs tests",
+            'Send PRE-1 back to design with "needs tests"?',
+        ),
+    ],
+)
+def test_questions(command: str, task: Issue, arg: str | None, question: str) -> None:
+    confirm = COMMAND_BY_ID[command].confirm
+    assert confirm is not None
+    assert confirm(Context(task), arg) == question

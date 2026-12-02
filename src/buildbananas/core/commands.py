@@ -7,7 +7,7 @@ import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from buildbananas.core.models import WORKING_STATUS, Issue, gate_problem
+from buildbananas.core.models import STAGES, WORKING_STATUS, Issue, gate_problem
 
 GLOBAL = "global"
 BOARD = "board"
@@ -33,6 +33,12 @@ def _always(_: Context) -> str | None:
 
 @dataclass(frozen=True)
 class Command:
+    """`arg` names a required argument, asked for when missing.
+
+    `confirm` writes the question asked before a write; with no arg yet it is the
+    argument prompt, and entering the argument counts as the answer.
+    """
+
     id: str
     group: str
     scopes: tuple[str, ...]
@@ -41,6 +47,7 @@ class Command:
     names: tuple[str, ...] = ()
     arg: str | None = None
     available: Callable[[Context], str | None] = _always
+    confirm: Callable[[Context, str | None], str] | None = None
 
 
 class CommandLineError(ValueError):
@@ -66,6 +73,43 @@ def _at_gate(ctx: Context) -> str | None:
     return gate_problem(ctx.issue) if ctx.issue else "No task selected"
 
 
+def _can_approve(ctx: Context) -> str | None:
+    problem = _at_gate(ctx)
+    if problem or not ctx.issue:
+        return problem
+    last = STAGES[-1]
+    if ctx.issue.stage == last:
+        return f"{last.capitalize()} is the last stage. Marking Done is up to you."
+    return None
+
+
+def _confirm_run(ctx: Context, _: str | None) -> str:
+    issue = _selected(ctx)
+    role = "builder" if issue.stage == "build" else "designer"
+    return f"Run the {role} on {issue.identifier}? Sets {WORKING_STATUS}."
+
+
+def _confirm_approve(ctx: Context, _: str | None) -> str:
+    issue = _selected(ctx)
+    next_stage = STAGES[STAGES.index(issue.stage) + 1]
+    return (
+        f"Approve {issue.identifier}: {issue.stage} → {next_stage}, "
+        f"status {WORKING_STATUS}?"
+    )
+
+
+def _confirm_reject(ctx: Context, note: str | None) -> str:
+    issue = _selected(ctx)
+    start = f"Send {issue.identifier} back to {issue.stage}"
+    return f"{start} with this note: " if note is None else f'{start} with "{note}"?'
+
+
+def _selected(ctx: Context) -> Issue:
+    # Questions are only written after `available` passed, which needs a task.
+    assert ctx.issue is not None
+    return ctx.issue
+
+
 COMMANDS = (
     Command("down", MOVE, PANES, ("j", "<Down>"), "down"),
     Command("up", MOVE, PANES, ("k", "<Up>"), "up"),
@@ -89,10 +133,24 @@ COMMANDS = (
     ),
     Command("escape", WINDOWS, (GLOBAL,), ("<Esc>",), "unzoom, or back to board"),
     Command(
-        "run", TASK, (GLOBAL,), ("s",), "run stage agent", ("run",), available=_can_run
+        "run",
+        TASK,
+        (GLOBAL,),
+        ("s",),
+        "run stage agent",
+        ("run",),
+        available=_can_run,
+        confirm=_confirm_run,
     ),
     Command(
-        "approve", TASK, (GLOBAL,), ("a",), "approve", ("approve",), available=_at_gate
+        "approve",
+        TASK,
+        (GLOBAL,),
+        ("a",),
+        "approve",
+        ("approve",),
+        available=_can_approve,
+        confirm=_confirm_approve,
     ),
     Command(
         "reject",
@@ -103,6 +161,7 @@ COMMANDS = (
         ("reject",),
         arg="note",
         available=_at_gate,
+        confirm=_confirm_reject,
     ),
     Command("refresh", APP, (GLOBAL,), ("R",), "refresh", ("refresh",)),
     Command("command_line", APP, (GLOBAL,), (":",), "command line"),

@@ -1,16 +1,23 @@
 import time
+from dataclasses import replace
 
 import pytest
-from conftest import issue, wait_for
-from textual.widgets import Input, Markdown
+from conftest import SAMPLE, issue, wait_for
+from textual.widgets import Input, Markdown, Static
 
 from buildbananas.core.commands import COMMANDS
 from buildbananas.core.models import Issue
 from buildbananas.ui import app as app_module
-from buildbananas.ui.app import PENDING_TIMEOUT, WHICH_KEY_DELAY, BuildBananasApp
+from buildbananas.ui.app import (
+    CANCELLED,
+    PENDING_TIMEOUT,
+    WHICH_KEY_DELAY,
+    BuildBananasApp,
+)
 from buildbananas.ui.board_rows import ClosedRow, StageRow, TaskRow
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
+from buildbananas.ui.widgets.confirm_line import ConfirmLine
 from buildbananas.ui.widgets.mode_line import ModeLine
 from buildbananas.ui.widgets.top_bar import TopBar
 from buildbananas.ui.widgets.which_key import WhichKey
@@ -47,6 +54,27 @@ def capture_notes(app: BuildBananasApp) -> list[str]:
     notes: list[str] = []
     app.notify = lambda message, **_: notes.append(message)
     return notes
+
+
+def record_approvals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    approved: list[str] = []
+
+    async def approve(api_key: str, issue: Issue) -> str:
+        approved.append(issue.identifier)
+        return "build"
+
+    monkeypatch.setattr(app_module, "approve", approve)
+    return approved
+
+
+def record_rejects(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    sent: list[tuple[str, str]] = []
+
+    async def reject(api_key: str, issue: Issue, comment: str) -> None:
+        sent.append((issue.identifier, comment))
+
+    monkeypatch.setattr(app_module, "reject", reject)
+    return sent
 
 
 async def test_vim_motions_move_the_board(make_app) -> None:
@@ -179,17 +207,150 @@ async def test_mode_line_tracks_state(make_app) -> None:
         assert "detail" in mode_line(app)
 
 
-async def test_modal_screen_keeps_its_keys(make_app) -> None:
+async def test_reject_note_prompt_keeps_its_keys(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = record_rejects(monkeypatch)
     app = make_app()
+    notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         await pilot.press("x")
-        modal_input = app.screen.query_one(Input)
+        command_line = app.query_one(CommandLine)
+        assert command_line.is_open
+        prompt = str(command_line.query_one(Static).render())
+        assert prompt == "Send PRE-336 back to design with this note: "
         await pilot.press("j", "g", "x")
-        assert modal_input.value == "jgx"
+        assert command_line.query_one(Input).value == "jgx"
         await pilot.press("escape")
-        assert app.screen is app.screen_stack[0]
+        assert not command_line.is_open
         assert selected(board) == "PRE-336"
+        assert notes == [CANCELLED]
+        await pilot.press("x", "enter")
+        assert notes == [CANCELLED, CANCELLED]
+        await pilot.pause()
+        assert sent == []
+
+
+async def test_reject_note_is_its_own_confirm(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = record_rejects(monkeypatch)
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("x", *"needs tests", "enter")
+        await wait_for(pilot, lambda: bool(sent))
+        assert sent == [("PRE-336", "needs tests")]
+        assert not app.query_one(ConfirmLine).display
+        assert app.focused_pane() == "board"
+
+
+async def test_approve_asks_and_only_y_allows(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approved = record_approvals(monkeypatch)
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        confirm = app.query_one(ConfirmLine)
+        for answer in ("n", "escape", "enter", "a", "j"):
+            await pilot.press("a")
+            assert confirm.display
+            assert str(confirm.render()) == (
+                "Approve PRE-336: design → build, status In Progress?  y allow · n deny"
+            )
+            assert mode_line(app).startswith("CONFIRM")
+            await pilot.press(answer)
+            assert not confirm.display
+            assert mode_line(app).startswith("NORMAL │ board │ PRE-336")
+            assert notes[-1] == CANCELLED
+        await pilot.pause()
+        assert approved == []
+        assert app.focused_pane() == "board"
+        await pilot.press("a", "y")
+        await wait_for(pilot, lambda: bool(approved))
+        assert approved == ["PRE-336"]
+
+
+async def test_command_line_commands_ask_too(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approved = record_approvals(monkeypatch)
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("colon", *"approve", "enter")
+        await pilot.pause()
+        assert app.query_one(ConfirmLine).display
+        assert approved == []
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(approved))
+        assert approved == ["PRE-336"]
+
+
+async def test_answer_rechecks_the_task(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approved = record_approvals(monkeypatch)
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("a")
+        moved = [
+            replace(i, status="In Progress") if i.identifier == "PRE-336" else i
+            for i in SAMPLE
+        ]
+        app.store.set_issues(moved, "live", time.time())
+        await pilot.press("y")
+        await pilot.pause()
+        assert notes[-1] == "PRE-336 is not waiting at a gate (In Progress)"
+        assert approved == []
+
+
+async def test_moving_away_cancels_the_question(make_app) -> None:
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        confirm = app.query_one(ConfirmLine)
+        await pilot.press("a")
+        await pilot.click("#board", offset=(5, 3))
+        assert selected(board) == "PRE-371"
+        assert not confirm.display
+        assert notes == [CANCELLED]
+        await pilot.press("a")
+        await pilot.click("#detail-body")
+        assert not confirm.display
+        assert app.focused_pane() == "detail"
+        assert mode_line(app).startswith("NORMAL")
+        assert notes == [CANCELLED, CANCELLED]
+
+
+async def test_run_asks_before_starting_an_agent(make_app, tmp_path) -> None:
+    app = make_app()
+    started: list[str] = []
+
+    async def run_agent(issue: Issue) -> None:
+        started.append(issue.identifier)
+
+    app.run_agent = run_agent
+    app.repo = str(tmp_path)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("j", "j", "j", "s")
+        assert str(app.query_one(ConfirmLine).render()).startswith(
+            "Run the designer on PRE-364? Sets In Progress."
+        )
+        await pilot.press("n")
+        await pilot.pause()
+        assert started == []
+        assert app.store.jobs == {}
+        await pilot.press("s", "y")
+        await wait_for(pilot, lambda: bool(started))
+        assert started == ["PRE-364"]
 
 
 async def test_keymap_override_and_error(make_app) -> None:
@@ -238,16 +399,15 @@ async def test_command_line_takes_keys_and_escape_restores_focus(make_app) -> No
 async def test_command_line_runs_a_command_with_its_argument(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sent: list[tuple[str, str]] = []
-
-    async def reject(api_key: str, issue: Issue, comment: str) -> None:
-        sent.append((issue.identifier, comment))
-
-    monkeypatch.setattr(app_module, "reject", reject)
+    sent = record_rejects(monkeypatch)
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("colon", *"rej needs tests", "enter")
+        assert str(app.query_one(ConfirmLine).render()).startswith(
+            'Send PRE-336 back to design with "needs tests"?'
+        )
+        await pilot.press("y")
         await wait_for(pilot, lambda: bool(sent))
         assert sent == [("PRE-336", "needs tests")]
         assert not app.query_one(CommandLine).is_open
