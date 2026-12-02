@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import subprocess
 from pathlib import Path
 
@@ -10,12 +11,14 @@ from textual.widgets import Markdown, Static
 
 from buildbananas.core.models import Comment, Issue
 from buildbananas.services import chat as chat_module
-from buildbananas.services.chat import ChatError
+from buildbananas.services.chat import ChatError, final_prompt
+from buildbananas.services.worktree import NoChangesError, Worktree
 from buildbananas.state.chat_files import ChatRecord, save_chat
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 from buildbananas.ui.keys.engine import Mode
 from buildbananas.ui.widgets.chat_dock import ChatDock
+from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
 
 KEY_NAMES = {" ": "space", "$": "dollar_sign", "\n": "enter"}
 
@@ -550,3 +553,279 @@ async def test_a_reopened_chat_shows_its_history_and_total_cost(
         chats.client.push(text("Now this."), result(0.5))
         await wait_for(pilot, lambda: dock.border_subtitle == "ready · $0.50")
         assert transcript(dock)[2:] == ["chat--user:and now?", "md:Now this."]
+
+
+FINAL = """## Approach
+Use a queue.
+## Files to change
+- chat.py
+## Risks
+None.
+## Open questions
+None.
+## Changes from chat
+- polling → queue"""
+
+
+class Posts:
+    def __init__(self) -> None:
+        self.posted: list[tuple[str, str, str]] = []
+
+
+@pytest.fixture
+def posts(monkeypatch: pytest.MonkeyPatch) -> Posts:
+    posts = Posts()
+
+    async def finish_stage(api_key: str, issue: Issue, role: str, text: str) -> None:
+        posts.posted.append((issue.identifier, role, text))
+
+    monkeypatch.setattr(app_module, "finish_stage", finish_stage)
+    return posts
+
+
+async def finalize(app: BuildBananasApp, pilot, chats: Chats, reply: str) -> None:
+    await pilot.press("escape", "ctrl+s")
+    await wait_for(pilot, lambda: len(chats.client.sent) == 1)
+    chats.client.push(text(reply), result(0.3))
+    await wait_for(pilot, lambda: not app.chat_dock.busy)
+
+
+async def confirm_shown(app: BuildBananasApp, pilot) -> None:
+    await wait_for(pilot, lambda: isinstance(app.screen, ConfirmDialog))
+
+
+async def test_ctrl_s_posts_the_final_design(
+    chat_app, chats: Chats, posts: Posts
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        await finalize(app, pilot, chats, FINAL)
+        assert chats.client.sent == [final_prompt("design")]
+        await confirm_shown(app, pilot)
+        question = app.screen.query_one("#confirm-question", Static).render()
+        assert str(question) == (
+            "Post the chat's final design as the designer handoff on PRE-336 "
+            "and set In Review?"
+        )
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(posts.posted))
+        assert posts.posted == [("PRE-336", "designer", FINAL)]
+        await wait_for(
+            pilot, lambda: transcript(dock)[-1].startswith("chat--notice:Posted")
+        )
+        assert transcript(dock) == [
+            "chat--notice:Asking for the final design…",
+            f"md:{FINAL}",
+            "chat--notice:Posted as the designer handoff. PRE-336 is In Review.",
+        ]
+        assert dock.final is None
+
+
+async def test_a_reply_missing_sections_is_not_posted(
+    chat_app, chats: Chats, posts: Posts
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        await finalize(app, pilot, chats, FINAL.replace("## Risks", "Risks"))
+        await wait_for(
+            pilot, lambda: transcript(dock)[-1].startswith("chat--notice:Not")
+        )
+        assert transcript(dock)[-1] == (
+            "chat--notice:Not posted: the reply is missing ## Risks. "
+            "Ask for it, then press Ctrl-s again."
+        )
+        assert not isinstance(app.screen, ConfirmDialog)
+        assert dock.final is None
+        assert posts.posted == []
+
+
+async def test_ctrl_s_after_a_cancel_reuses_the_checked_reply(
+    chat_app, chats: Chats, posts: Posts
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await opened(app, pilot)
+        await finalize(app, pilot, chats, FINAL)
+        await confirm_shown(app, pilot)
+        await pilot.press("n")
+        await wait_for(pilot, lambda: not isinstance(app.screen, ConfirmDialog))
+        assert posts.posted == []
+        await pilot.press("ctrl+s")
+        await confirm_shown(app, pilot)
+        assert len(chats.client.sent) == 1
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(posts.posted))
+
+
+async def test_a_message_after_the_final_asks_again(
+    chat_app, chats: Chats, posts: Posts
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        await finalize(app, pilot, chats, FINAL)
+        await confirm_shown(app, pilot)
+        await pilot.press("n")
+        await pilot.press("i")
+        await send(pilot, "one more thing")
+        await wait_for(pilot, lambda: len(chats.client.sent) == 2)
+        assert dock.final is None
+        chats.client.push(text("Done."), result(0.4))
+        await wait_for(pilot, lambda: not dock.busy)
+        await pilot.press("ctrl+s")
+        await wait_for(pilot, lambda: len(chats.client.sent) == 3)
+        assert chats.client.sent[-1] == final_prompt("design")
+
+
+async def test_ctrl_s_waits_for_a_running_reply(
+    chat_app, chats: Chats, posts: Posts
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await opened(app, pilot)
+        notes = notes_of(app)
+        await send(pilot, "why?")
+        await wait_for(pilot, lambda: chats.client.sent == ["why?"])
+        await pilot.press("ctrl+s")
+        assert notes[-1] == "The chat is still answering: wait, or stop it with Esc"
+        assert chats.client.sent == ["why?"]
+
+
+async def test_post_needs_a_checked_final(chat_app, chats: Chats, posts: Posts) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await opened(app, pilot)
+        notes = notes_of(app)
+        app.dispatch(app.commands["post"])
+        assert notes[-1] == "No final version yet: press Ctrl-s in the chat"
+
+
+async def test_a_stopped_final_turn_is_not_checked(
+    chat_app, chats: Chats, posts: Posts
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        await pilot.press("escape", "ctrl+s")
+        await wait_for(pilot, lambda: len(chats.client.sent) == 1)
+        chats.client.push(text(FINAL), result(0.3, terminal_reason="aborted_streaming"))
+        await wait_for(pilot, lambda: transcript(dock)[-1] == "chat--notice:Stopped.")
+        await pilot.pause()
+        assert not isinstance(app.screen, ConfirmDialog)
+        assert dock.final is None
+
+
+BUILD_FINAL = "Renamed it.\n\n## Changes from chat\n- renamed\n\nCOMMIT: fix(x): rename"
+
+
+async def build_chat(app: BuildBananasApp, pilot) -> None:
+    await loaded(app, pilot)
+    app.board.move_to(
+        next(
+            i
+            for i, r in enumerate(app.board.rows)
+            if getattr(r, "key", "") == "PRE-304"
+        )
+    )
+    await pilot.press("c")
+    await wait_for(pilot, lambda: app.chat_dock.state == "open")
+
+
+@pytest.fixture
+def worktrees(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    seen: list[str] = []
+
+    async def ensure_worktree(repo: str, identifier: str) -> Worktree:
+        return Worktree(tmp_path / "wt" / identifier, f"bb/{identifier}")
+
+    async def handoff_text(worktree: Worktree, agent_text: str) -> str:
+        seen.append(agent_text)
+        return f"{agent_text}\n\n(git status of {worktree.branch})"
+
+    monkeypatch.setattr(chat_module, "ensure_worktree", ensure_worktree)
+    monkeypatch.setattr(app_module, "ensure_worktree", ensure_worktree)
+    monkeypatch.setattr(app_module, "handoff_text", handoff_text)
+    return seen
+
+
+async def test_a_build_final_posts_with_the_worktree_state(
+    chat_app, chats: Chats, posts: Posts, worktrees: list[str]
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await build_chat(app, pilot)
+        await finalize(app, pilot, chats, BUILD_FINAL)
+        assert chats.client.sent == [final_prompt("build")]
+        await confirm_shown(app, pilot)
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(posts.posted))
+        assert worktrees == [BUILD_FINAL]
+        assert posts.posted == [
+            ("PRE-304", "builder", f"{BUILD_FINAL}\n\n(git status of bb/PRE-304)")
+        ]
+
+
+async def test_a_clean_worktree_posts_nothing(
+    chat_app, chats: Chats, posts: Posts, monkeypatch: pytest.MonkeyPatch, worktrees
+) -> None:
+    async def handoff_text(worktree: Worktree, agent_text: str) -> str:
+        raise NoChangesError(agent_text)
+
+    monkeypatch.setattr(app_module, "handoff_text", handoff_text)
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await build_chat(app, pilot)
+        notes = notes_of(app)
+        await finalize(app, pilot, chats, BUILD_FINAL)
+        await confirm_shown(app, pilot)
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(notes) and "worktree" in notes[-1])
+        assert notes[-1] == (
+            "PRE-304: the worktree has no uncommitted changes, so there is no "
+            "build to hand off. Nothing was posted."
+        )
+        assert posts.posted == []
+
+
+async def test_a_task_that_moved_stage_posts_nothing(
+    chat_app, chats: Chats, posts: Posts
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await opened(app, pilot)
+        notes = notes_of(app)
+        await finalize(app, pilot, chats, FINAL)
+        await confirm_shown(app, pilot)
+        moved = dataclasses.replace(
+            app.store.issues["PRE-336"], labels=("stage: build", "Feature")
+        )
+        app.store.issues["PRE-336"] = moved
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(notes) and "Nothing" in notes[-1])
+        assert notes[-1] == (
+            "PRE-336 moved to build since the chat opened. Nothing was posted."
+        )
+        assert posts.posted == []
+
+
+async def test_a_final_that_arrives_while_typing_waits_for_ctrl_s(
+    chat_app, chats: Chats, posts: Posts
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        await pilot.press("escape", "ctrl+s")
+        await wait_for(pilot, lambda: len(chats.client.sent) == 1)
+        await pilot.press("i", "h", "i")
+        chats.client.push(text(FINAL), result(0.3))
+        await wait_for(pilot, lambda: dock.final == FINAL)
+        await wait_for(
+            pilot, lambda: transcript(dock)[-1].startswith("chat--notice:Ready")
+        )
+        assert not isinstance(app.screen, ConfirmDialog)
+        assert dock.input.text == "hi"
+        await pilot.press("escape", "ctrl+s")
+        await confirm_shown(app, pilot)
+        assert len(chats.client.sent) == 1

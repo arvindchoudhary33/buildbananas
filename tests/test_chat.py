@@ -32,6 +32,8 @@ from buildbananas.services.chat import (
     chat_context,
     chat_options,
     chat_start,
+    final_problem,
+    final_prompt,
     open_task_chat,
     read_history,
 )
@@ -685,3 +687,53 @@ def test_bad_chat_budget_is_refused(raw: str) -> None:
     env = {"LINEAR_API_KEY": "k", "BUILDBANANAS_CHAT_BUDGET_USD": raw}
     with pytest.raises(SettingsError, match="BUILDBANANAS_CHAT_BUDGET_USD"):
         read_settings(env)
+
+
+FINAL_DESIGN_TEXT = """## Approach
+Use a queue.
+## Files to change
+- chat.py
+## Risks
+None.
+## Open questions
+None.
+## Changes from chat
+- polling → queue"""
+
+
+@pytest.mark.parametrize(
+    ("stage", "text", "missing"),
+    [
+        ("design", FINAL_DESIGN_TEXT, None),
+        ("design", FINAL_DESIGN_TEXT.lower(), None),
+        (
+            "design",
+            FINAL_DESIGN_TEXT.replace("## Risks", "Risks"),
+            "## Risks",
+        ),
+        (
+            "design",
+            "## Approach\nx\n## Approach to changes from chat",
+            "## Files to change, ## Risks, ## Open questions, ## Changes from chat",
+        ),
+        (
+            "build",
+            "Renamed it.\n\n## Changes from chat\n- renamed\n\nCOMMIT: fix: x",
+            None,
+        ),
+        ("build", "Renamed it.\n\nCOMMIT: fix: x", "## Changes from chat"),
+        ("build", "## Changes from chat\n- renamed", "the COMMIT: line"),
+    ],
+)
+def test_final_problem(stage: str, text: str, missing: str | None) -> None:
+    assert final_problem(stage, text) == missing
+
+
+def test_final_prompts_ask_for_the_stage_format() -> None:
+    design = final_prompt("design")
+    assert "## Approach\n## Files to change\n## Risks\n## Open questions" in design
+    assert "## Changes from chat" in design
+    build = final_prompt("build")
+    assert "## Changes from chat" in build
+    assert "Do not change any files" in build
+    assert "COMMIT:" in build

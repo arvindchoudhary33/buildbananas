@@ -59,6 +59,14 @@ class ChatDock(Vertical):
             # A string is the user's message; None clears the transcript.
             self.item = item
 
+    class Finalized(Message):
+        """The turn asked for by Ctrl-s ended with a reply, still to be checked."""
+
+        def __init__(self, generation: int, reply: str) -> None:
+            super().__init__()
+            self.generation = generation
+            self.reply = reply
+
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
         self.identifier: str | None = None
@@ -70,6 +78,10 @@ class ChatDock(Vertical):
         self.cost_usd = 0.0
         self.stopping = False
         self.last_reply = ""
+        # The running turn was asked for by Ctrl-s.
+        self.finalizing = False
+        # The checked final reply, ready to post until anything else is sent.
+        self.final: str | None = None
         self._reply: list[str] = []
         self._stream: MarkdownStream | None = None
 
@@ -103,6 +115,8 @@ class ChatDock(Vertical):
         self.cost_usd = 0.0
         self.stopping = False
         self.last_reply = ""
+        self.finalizing = False
+        self.final = None
         self._reply = []
         self.input.clear()
         self.display = True
@@ -143,7 +157,19 @@ class ChatDock(Vertical):
         self.post_message(self.Update(generation, event))
 
     def said(self, text: str) -> None:
+        # Anything sent changes what the chat would finalize.
+        self.finalizing = False
+        self.final = None
         self.post_message(self.Update(self.generation, text))
+
+    def asked_for_final(self) -> None:
+        self.finalizing = True
+        self.final = None
+        what = "summary" if self.stage == "build" else self.stage
+        self.note(f"Asking for the final {what}…")
+
+    def note(self, text: str) -> None:
+        self.post_message(self.Update(self.generation, Notice(text)))
 
     def stop_requested(self) -> None:
         self.stopping = True
@@ -235,6 +261,10 @@ class ChatDock(Vertical):
         if reply:
             self.last_reply = reply
         self._reply = []
+        if self.finalizing:
+            self.finalizing = False
+            if reply and not event.stopped and not event.error:
+                self.post_message(self.Finalized(self.generation, reply))
 
     async def end_stream(self) -> None:
         stream, self._stream = self._stream, None
