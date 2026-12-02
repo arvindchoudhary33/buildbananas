@@ -6,7 +6,6 @@ SEPARATOR = " │ "
 class ModeLine(Static):
     DEFAULT_CSS = """
     ModeLine {
-        dock: bottom;
         height: 1;
         padding: 0 1;
         background: $panel;

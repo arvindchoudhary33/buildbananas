@@ -1,6 +1,9 @@
 from dataclasses import dataclass
 
 STAGE_PREFIX = "stage: "
+STAGES = ("design", "build", "verify")
+GATE_STATUS = "In Review"
+WORKING_STATUS = "In Progress"
 
 
 @dataclass(frozen=True)
@@ -19,3 +22,11 @@ class Issue:
             if label.startswith(STAGE_PREFIX):
                 return label.removeprefix(STAGE_PREFIX)
         return "-"
+
+
+def gate_problem(issue: Issue) -> str | None:
+    if issue.status != GATE_STATUS:
+        return f"{issue.identifier} is not waiting at a gate ({issue.status})"
+    if issue.stage not in STAGES:
+        return f"{issue.identifier} has no stage label"
+    return None

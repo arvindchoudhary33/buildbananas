@@ -2,12 +2,16 @@ import asyncio
 
 import httpx
 
-from buildbananas.core.models import STAGE_PREFIX, Issue
+from buildbananas.core.models import (
+    GATE_STATUS,
+    STAGE_PREFIX,
+    STAGES,
+    WORKING_STATUS,
+    Issue,
+    gate_problem,
+)
 
 API_URL = "https://api.linear.app/graphql"
-STAGES = ("design", "build", "verify")
-GATE_STATUS = "In Review"
-WORKING_STATUS = "In Progress"
 HANDOFF_PREFIX = "**["
 
 ISSUES_QUERY = """
@@ -123,12 +127,9 @@ async def fetch_issues(api_key: str, project: str) -> list[Issue]:
 
 
 def check_gate(issue: Issue) -> None:
-    if issue.status != GATE_STATUS:
-        raise LinearError(
-            f"{issue.identifier} is not waiting at a gate ({issue.status})"
-        )
-    if issue.stage not in STAGES:
-        raise LinearError(f"{issue.identifier} has no stage label")
+    problem = gate_problem(issue)
+    if problem:
+        raise LinearError(problem)
 
 
 async def approve(api_key: str, issue: Issue) -> str:

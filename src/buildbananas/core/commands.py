@@ -1,0 +1,140 @@
+"""Every user action, defined once: keys, `:` names, help and later the chat's tools.
+
+Front ends bind their own handlers by command id.
+"""
+
+import os
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+
+from buildbananas.core.models import WORKING_STATUS, Issue, gate_problem
+
+GLOBAL = "global"
+BOARD = "board"
+DETAIL = "detail"
+PANES = (BOARD, DETAIL)
+
+MOVE = "move"
+WINDOWS = "panes"
+TASK = "task"
+APP = "app"
+
+
+@dataclass(frozen=True)
+class Context:
+    issue: Issue | None = None
+    repo: str | None = None
+    agents: Mapping[str, str] = field(default_factory=dict)
+
+
+def _always(_: Context) -> str | None:
+    return None
+
+
+@dataclass(frozen=True)
+class Command:
+    id: str
+    group: str
+    scopes: tuple[str, ...]
+    keys: tuple[str, ...]
+    description: str
+    names: tuple[str, ...] = ()
+    arg: str | None = None
+    available: Callable[[Context], str | None] = _always
+
+
+class CommandLineError(ValueError):
+    pass
+
+
+def _can_run(ctx: Context) -> str | None:
+    issue = ctx.issue
+    if not issue:
+        return "No task selected"
+    if issue.identifier in ctx.agents:
+        return (
+            f"{issue.identifier} already has an agent ({ctx.agents[issue.identifier]})"
+        )
+    if not ctx.repo or not os.path.isdir(ctx.repo):
+        return "Set BUILDBANANAS_REPO in .env to the project folder the agents should work in"
+    if issue.stage not in ("design", "build"):
+        return "Only the design and build stages can run so far"
+    if issue.status not in ("Todo", WORKING_STATUS):
+        return f"{issue.identifier} is {issue.status}: approve or reject it first"
+    return None
+
+
+def _at_gate(ctx: Context) -> str | None:
+    return gate_problem(ctx.issue) if ctx.issue else "No task selected"
+
+
+COMMANDS = (
+    Command("down", MOVE, PANES, ("j", "<Down>"), "down"),
+    Command("up", MOVE, PANES, ("k", "<Up>"), "up"),
+    Command("top", MOVE, PANES, ("gg",), "top, or line [count]"),
+    Command("bottom", MOVE, PANES, ("G",), "bottom, or line [count]"),
+    Command("half_page_down", MOVE, PANES, ("<C-d>",), "half page down"),
+    Command("half_page_up", MOVE, PANES, ("<C-u>",), "half page up"),
+    Command("open", MOVE, (BOARD,), ("l", "<CR>"), "open task"),
+    Command("back", MOVE, (DETAIL,), ("h",), "back to board"),
+    Command("focus_board", WINDOWS, (GLOBAL,), ("<C-w>h", "<Space>wh"), "board pane"),
+    Command("focus_detail", WINDOWS, (GLOBAL,), ("<C-w>l", "<Space>wl"), "detail pane"),
+    Command("next_pane", WINDOWS, (GLOBAL,), ("<Tab>",), "next pane"),
+    Command("prev_pane", WINDOWS, (GLOBAL,), ("<S-Tab>",), "previous pane"),
+    Command(
+        "run", TASK, (GLOBAL,), ("s",), "run stage agent", ("run",), available=_can_run
+    ),
+    Command(
+        "approve", TASK, (GLOBAL,), ("a",), "approve", ("approve",), available=_at_gate
+    ),
+    Command(
+        "reject",
+        TASK,
+        (GLOBAL,),
+        ("x",),
+        "send back with a note",
+        ("reject",),
+        arg="note",
+        available=_at_gate,
+    ),
+    Command("refresh", APP, (GLOBAL,), ("R",), "refresh", ("refresh",)),
+    Command("command_line", APP, (GLOBAL,), (":",), "command line"),
+    Command("quit", APP, (GLOBAL,), ("q",), "quit", ("quit", "q")),
+)
+
+
+def registry_problems(commands: tuple[Command, ...]) -> list[str]:
+    problems: list[str] = []
+    ids: set[str] = set()
+    names: dict[str, str] = {}
+    for command in commands:
+        if command.id in ids:
+            problems.append(f"{command.id}: duplicate id")
+        ids.add(command.id)
+        for name in command.names:
+            if not name or " " in name:
+                problems.append(f"{command.id}: bad name {name!r}")
+            if name in names:
+                problems.append(f"{command.id}: :{name} is also {names[name]}")
+            names[name] = command.id
+    return problems
+
+
+def resolve(commands: tuple[Command, ...], text: str) -> tuple[Command, str | None]:
+    """Parse `name [arg]`; a unique prefix of a name is enough."""
+    name, _, rest = text.strip().partition(" ")
+    arg = rest.strip() or None
+    if not name:
+        raise CommandLineError("Type a command name")
+    matches = [c for c in commands if name in c.names] or [
+        c for c in commands if any(n.startswith(name) for n in c.names)
+    ]
+    if not matches:
+        raise CommandLineError(f"Not a command: {name}")
+    if len(matches) > 1:
+        options = ", ".join(c.names[0] for c in matches)
+        raise CommandLineError(f"{name} is ambiguous: {options}")
+    command = matches[0]
+    if arg and not command.arg:
+        raise CommandLineError(f"{command.names[0]} takes no argument")
+    return command, arg

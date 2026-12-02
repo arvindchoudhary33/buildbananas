@@ -2,9 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from buildbananas.ui.keys.bindings import DEFAULT_BINDINGS
-from buildbananas.ui.keys.keymap import default_path, load_keymap
+from buildbananas.core.commands import COMMANDS
+from buildbananas.ui.keys.keymap import default_bindings, default_path, load_keymap
 from buildbananas.ui.keys.tokens import parse
+
+DEFAULT_BINDINGS = default_bindings(COMMANDS)
 
 
 def sequences(bindings: list, command: str) -> tuple:

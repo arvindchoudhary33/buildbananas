@@ -7,9 +7,11 @@ import pytest
 from textual.containers import VerticalScroll
 from textual.widgets import DataTable, Input, Markdown
 
+from buildbananas.core.commands import COMMANDS
 from buildbananas.core.models import Issue
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import PENDING_TIMEOUT, WHICH_KEY_DELAY, BuildBananasApp
+from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.mode_line import ModeLine
 from buildbananas.ui.widgets.which_key import WhichKey
 
@@ -212,9 +214,9 @@ async def test_keymap_override_and_error(make_app) -> None:
         assert any("nope" in warning for warning in warnings)
 
 
-async def test_every_bound_command_has_a_handler(make_app) -> None:
+async def test_every_command_has_a_handler(make_app) -> None:
     app = make_app()
-    assert {b.command for b in app.keys.bindings} <= set(app.commands)
+    assert set(app.handlers) == {command.id for command in COMMANDS}
 
 
 async def test_detail_shows_issue(make_app) -> None:
@@ -224,3 +226,110 @@ async def test_detail_shows_issue(make_app) -> None:
         await pilot.press("j")
         markdown = app.query_one(Markdown)
         await wait_for(pilot, lambda: "PRE-2" in markdown.source)
+
+
+def capture_notes(app: BuildBananasApp) -> list[str]:
+    notes: list[str] = []
+    app.notify = lambda message, **_: notes.append(message)
+    return notes
+
+
+async def test_command_line_takes_keys_and_escape_restores_focus(make_app) -> None:
+    app = make_app()
+    async with app.run_test() as pilot:
+        table = await loaded(app, pilot)
+        await pilot.press("ctrl+w", "l", "colon")
+        command_line = app.query_one(CommandLine)
+        assert command_line.is_open
+        assert mode_line(app).startswith("COMMAND")
+        await pilot.press("j", "k", "G")
+        assert command_line.query_one(Input).value == "jkG"
+        assert table.cursor_row == 0
+        await pilot.press("escape")
+        assert not command_line.is_open
+        assert app.focused.id == "detail"
+        assert mode_line(app).startswith("NORMAL")
+
+
+async def test_command_line_runs_a_command_with_its_argument(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[tuple[str, str]] = []
+
+    async def reject(api_key: str, issue: Issue, comment: str) -> None:
+        sent.append((issue.identifier, comment))
+
+    monkeypatch.setattr(app_module, "reject", reject)
+    app = make_app()
+    async with app.run_test() as pilot:
+        await loaded(app, pilot)
+        await pilot.press("colon", *"rej needs tests", "enter")
+        await wait_for(pilot, lambda: bool(sent))
+        assert sent == [("PRE-1", "needs tests")]
+        assert not app.query_one(CommandLine).is_open
+        assert app.screen is app.screen_stack[0]
+        assert app.focused.id == "board"
+
+
+async def test_command_line_reports_unknown_names(make_app) -> None:
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test() as pilot:
+        await loaded(app, pilot)
+        await pilot.press("colon", *"nope", "enter")
+        assert notes == ["Not a command: nope"]
+        await pilot.press("colon", "enter")
+        assert notes == ["Not a command: nope"]
+        assert app.focused.id == "board"
+
+
+async def test_command_line_quits(make_app) -> None:
+    app = make_app()
+    async with app.run_test() as pilot:
+        await loaded(app, pilot)
+        exits: list[bool] = []
+        app.exit = lambda *_, **__: exits.append(True)
+        await pilot.press("colon", "q", "enter")
+        assert exits == [True]
+
+
+async def test_clicking_away_closes_the_command_line(make_app) -> None:
+    app = make_app()
+    async with app.run_test() as pilot:
+        await loaded(app, pilot)
+        await pilot.press("colon")
+        await pilot.click("#detail")
+        assert not app.query_one(CommandLine).is_open
+        assert app.focused.id == "detail"
+        assert mode_line(app).startswith("NORMAL │ detail")
+
+
+async def test_unavailable_command_shows_why(make_app) -> None:
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test() as pilot:
+        await loaded(app, pilot)
+        await pilot.press("s")
+        assert "BUILDBANANAS_REPO" in notes[-1]
+        await pilot.press("j", "x")
+        assert notes[-1] == "PRE-2 is not waiting at a gate (Todo)"
+        assert app.screen is app.screen_stack[0]
+
+
+async def test_which_key_dims_unavailable_commands(make_app) -> None:
+    app = make_app('[keys]\napprove = ["<Space>a"]\n')
+    async with app.run_test() as pilot:
+        await loaded(app, pilot)
+        which_key = app.query_one(WhichKey)
+
+        def approve_style() -> str:
+            text = which_key.content
+            line = next(s for s in text.split() if "approve" in s.plain)
+            return str(line.spans[0].style) if line.spans else ""
+
+        await pilot.press("space")
+        await wait_for(pilot, lambda: which_key.display)
+        assert approve_style() == ""
+        await pilot.press("escape", "j", "space")
+        await wait_for(pilot, lambda: which_key.display)
+        assert approve_style() == "dim"

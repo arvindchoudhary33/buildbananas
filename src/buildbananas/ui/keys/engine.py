@@ -1,9 +1,10 @@
 from dataclasses import dataclass
 from enum import Enum
+from typing import NamedTuple
 
+from buildbananas.core.commands import GLOBAL
 from buildbananas.ui.keys.tokens import display
 
-GLOBAL = "global"
 COUNT_START = frozenset("123456789")
 ESCAPE = "<Esc>"
 
@@ -11,6 +12,7 @@ ESCAPE = "<Esc>"
 class Mode(Enum):
     NORMAL = "NORMAL"
     INSERT = "INSERT"
+    COMMAND = "COMMAND"
 
 
 @dataclass(frozen=True)
@@ -27,9 +29,15 @@ class Run:
     count: int | None
 
 
+class Option(NamedTuple):
+    key: str
+    description: str
+    command: str | None
+
+
 @dataclass(frozen=True)
 class Pending:
-    options: tuple[tuple[str, str], ...]
+    options: tuple[Option, ...]
 
 
 @dataclass(frozen=True)
@@ -93,12 +101,12 @@ class KeyEngine:
         self._pending = ()
         self._count = ""
 
-    def enter_insert(self) -> None:
+    def enter(self, mode: Mode) -> None:
         self.reset()
-        self.mode = Mode.INSERT
+        self.mode = mode
 
     def feed(self, token: str, scope: str | None) -> Result:
-        if self.mode is Mode.INSERT:
+        if self.mode is not Mode.NORMAL:
             if token == ESCAPE:
                 self.mode = Mode.NORMAL
                 return Consumed()
@@ -160,13 +168,13 @@ def _tables(
 
 def _next_keys(
     table: dict[tuple[str, ...], KeyBinding], prefix: tuple[str, ...]
-) -> tuple[tuple[str, str], ...]:
-    options: dict[str, str] = {}
+) -> tuple[Option, ...]:
+    options: dict[str, Option] = {}
     for sequence, binding in table.items():
         if len(sequence) > len(prefix) and sequence[: len(prefix)] == prefix:
             key = sequence[len(prefix)]
             if len(sequence) == len(prefix) + 1:
-                options[key] = binding.description
+                options[key] = Option(key, binding.description, binding.command)
             else:
-                options.setdefault(key, "+more")
-    return tuple(sorted(options.items()))
+                options.setdefault(key, Option(key, "+more", None))
+    return tuple(options[key] for key in sorted(options))

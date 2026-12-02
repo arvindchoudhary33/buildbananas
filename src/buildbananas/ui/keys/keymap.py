@@ -3,6 +3,7 @@ import tomllib
 from dataclasses import replace
 from pathlib import Path
 
+from buildbananas.core.commands import Command
 from buildbananas.ui.keys.engine import KeyBinding, find_conflicts
 from buildbananas.ui.keys.tokens import TokenError, parse
 
@@ -10,6 +11,13 @@ from buildbananas.ui.keys.tokens import TokenError, parse
 def default_path() -> Path:
     config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
     return Path(config) / "buildbananas" / "keymap.toml"
+
+
+def default_bindings(commands: tuple[Command, ...]) -> list[KeyBinding]:
+    return [
+        KeyBinding(c.id, c.scopes, tuple(parse(k) for k in c.keys), c.description)
+        for c in commands
+    ]
 
 
 def load_keymap(

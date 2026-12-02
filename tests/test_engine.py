@@ -1,18 +1,19 @@
 import pytest
 
-from buildbananas.ui.keys.bindings import DEFAULT_BINDINGS
+from buildbananas.core.commands import COMMANDS, GLOBAL
 from buildbananas.ui.keys.engine import (
-    GLOBAL,
     Consumed,
     KeyBinding,
     KeyEngine,
     KeymapConflict,
     Mode,
+    Option,
     PassThrough,
     Pending,
     Run,
     find_conflicts,
 )
+from buildbananas.ui.keys.keymap import default_bindings
 from buildbananas.ui.keys.tokens import parse
 
 
@@ -45,13 +46,20 @@ def test_single_key_runs(engine: KeyEngine) -> None:
 
 def test_sequence_waits_then_runs(engine: KeyEngine) -> None:
     first, second = feed(engine, "gg")
-    assert first == Pending((("g", "top"),))
+    assert first == Pending((Option("g", "top", "top"),))
     assert engine.pending == ""
     assert second == Run("top", None)
 
 
 def test_pending_lists_next_keys(engine: KeyEngine) -> None:
-    assert feed(engine, "<C-w>") == [Pending((("h", "pane_left"), ("l", "pane_right")))]
+    assert feed(engine, "<C-w>") == [
+        Pending(
+            (
+                Option("h", "pane_left", "pane_left"),
+                Option("l", "pane_right", "pane_right"),
+            )
+        )
+    ]
     assert engine.pending == "<C-w>"
     assert engine.has_prefix
 
@@ -73,7 +81,7 @@ def test_count_with_sequence(engine: KeyEngine) -> None:
 
 
 def test_digit_inside_a_sequence_cancels(engine: KeyEngine) -> None:
-    assert feed(engine, "g5") == [Pending((("g", "top"),)), Consumed()]
+    assert feed(engine, "g5") == [Pending((Option("g", "top", "top"),)), Consumed()]
     assert engine.pending == ""
 
 
@@ -114,9 +122,10 @@ def test_reset_clears_pending(engine: KeyEngine) -> None:
     assert feed(engine, "h")[-1] == PassThrough()
 
 
-def test_insert_mode_passes_keys_until_escape(engine: KeyEngine) -> None:
-    engine.enter_insert()
-    assert engine.mode is Mode.INSERT
+@pytest.mark.parametrize("mode", [Mode.INSERT, Mode.COMMAND])
+def test_other_modes_pass_keys_until_escape(engine: KeyEngine, mode: Mode) -> None:
+    engine.enter(mode)
+    assert engine.mode is mode
     assert feed(engine, "jR") == [PassThrough(), PassThrough()]
     assert feed(engine, "<Esc>") == [Consumed()]
     assert engine.mode is Mode.NORMAL
@@ -153,7 +162,5 @@ def test_conflict_reported_once() -> None:
     assert len(find_conflicts(bindings)) == 1
 
 
-def test_default_bindings_are_valid() -> None:
-    assert find_conflicts(DEFAULT_BINDINGS) == []
-    commands = [binding.command for binding in DEFAULT_BINDINGS]
-    assert len(commands) == len(set(commands))
+def test_registry_keys_are_valid() -> None:
+    assert find_conflicts(default_bindings(COMMANDS)) == []

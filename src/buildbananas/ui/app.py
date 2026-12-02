@@ -1,12 +1,11 @@
 import asyncio
 import contextlib
-import os
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import ClassVar
 
-from textual import events
+from textual import events, on
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
@@ -15,12 +14,21 @@ from textual.timer import Timer
 from textual.widgets import DataTable, Header, Input, Label, Markdown
 from textual.widgets.data_table import CellDoesNotExist
 
-from buildbananas.core.models import Issue
+from buildbananas.core.commands import (
+    BOARD,
+    COMMANDS,
+    DETAIL,
+    PANES,
+    Command,
+    CommandLineError,
+    Context,
+    registry_problems,
+    resolve,
+)
+from buildbananas.core.models import WORKING_STATUS, Issue
 from buildbananas.services.linear import (
-    WORKING_STATUS,
     LinearError,
     approve,
-    check_gate,
     close_client,
     fetch_comments,
     fetch_discussion,
@@ -40,15 +48,35 @@ from buildbananas.services.runner import (
     run_design,
 )
 from buildbananas.services.worktree import WorktreeError, ensure_worktree, handoff_text
-from buildbananas.ui.keys.bindings import BOARD, DEFAULT_BINDINGS, DETAIL, PANES
-from buildbananas.ui.keys.engine import KeyEngine, PassThrough, Pending, Run
-from buildbananas.ui.keys.keymap import default_path, load_keymap
+from buildbananas.ui.keys.engine import (
+    KeyEngine,
+    Mode,
+    Option,
+    PassThrough,
+    Pending,
+    Run,
+)
+from buildbananas.ui.keys.keymap import default_bindings, default_path, load_keymap
 from buildbananas.ui.keys.tokens import from_key
+from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.mode_line import ModeLine
 from buildbananas.ui.widgets.which_key import WhichKey
 
 WHICH_KEY_DELAY = 0.35
 PENDING_TIMEOUT = 2.5
+
+Handler = Callable[[int | None, str | None], None]
+
+
+def check_handlers(commands: tuple[Command, ...], handlers: dict[str, Handler]) -> None:
+    problems = registry_problems(commands)
+    ids = {command.id for command in commands}
+    problems += [f"{i}: no handler" for i in sorted(ids - handlers.keys())]
+    problems += [
+        f"{i}: handler without a command" for i in sorted(handlers.keys() - ids)
+    ]
+    if problems:
+        raise RuntimeError("; ".join(problems))
 
 
 def render_issue(issue: Issue) -> str:
@@ -97,6 +125,7 @@ class BuildBananasApp(App):
     CSS = """
     #board { width: 2fr; }
     #detail { width: 3fr; padding: 0 1; }
+    #status { dock: bottom; height: auto; }
     Screen { layers: base overlay; }
     """
 
@@ -115,30 +144,34 @@ class BuildBananasApp(App):
         self.agents: dict[str, str] = {}
         self.slots = asyncio.Semaphore(MAX_CONCURRENT_AGENTS)
         bindings, self.keymap_errors = load_keymap(
-            DEFAULT_BINDINGS, keymap_path or default_path()
+            default_bindings(COMMANDS), keymap_path or default_path()
         )
         self.keys = KeyEngine(bindings)
-        self.commands: dict[str, Callable[[int | None], None]] = {
-            "down": lambda count: self.move(count or 1),
-            "up": lambda count: self.move(-(count or 1)),
-            "top": lambda count: self.jump(count, end=False),
-            "bottom": lambda count: self.jump(count, end=True),
-            "half_page_down": lambda _: self.half_page(1),
-            "half_page_up": lambda _: self.half_page(-1),
-            "open": lambda _: self.focus_pane(DETAIL),
-            "back": lambda _: self.focus_pane(BOARD),
-            "focus_board": lambda _: self.focus_pane(BOARD),
-            "focus_detail": lambda _: self.focus_pane(DETAIL),
-            "next_pane": lambda _: self.cycle_pane(1),
-            "prev_pane": lambda _: self.cycle_pane(-1),
-            "run": lambda _: self.action_run(),
-            "approve": lambda _: self.action_approve(),
-            "reject": lambda _: self.action_reject(),
-            "refresh": lambda _: self.action_refresh(),
-            "quit": lambda _: self.exit(),
+        self.commands = {command.id: command for command in COMMANDS}
+        self.handlers: dict[str, Handler] = {
+            "down": lambda count, _: self.move(count or 1),
+            "up": lambda count, _: self.move(-(count or 1)),
+            "top": lambda count, _: self.jump(count, end=False),
+            "bottom": lambda count, _: self.jump(count, end=True),
+            "half_page_down": lambda *_: self.half_page(1),
+            "half_page_up": lambda *_: self.half_page(-1),
+            "open": lambda *_: self.focus_pane(DETAIL),
+            "back": lambda *_: self.focus_pane(BOARD),
+            "focus_board": lambda *_: self.focus_pane(BOARD),
+            "focus_detail": lambda *_: self.focus_pane(DETAIL),
+            "next_pane": lambda *_: self.cycle_pane(1),
+            "prev_pane": lambda *_: self.cycle_pane(-1),
+            "run": lambda *_: self.action_run(),
+            "approve": lambda *_: self.action_approve(),
+            "reject": lambda _, note: self.action_reject(note),
+            "refresh": lambda *_: self.action_refresh(),
+            "command_line": lambda *_: self.open_command_line(),
+            "quit": lambda *_: self.exit(),
         }
+        check_handlers(COMMANDS, self.handlers)
         self._key_timers: list[Timer] = []
-        self._which_key_options: tuple[tuple[str, str], ...] = ()
+        self._which_key_options: tuple[Option, ...] = ()
+        self._return_pane = BOARD
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -147,7 +180,9 @@ class BuildBananasApp(App):
             with VerticalScroll(id=DETAIL):
                 yield Markdown()
         yield WhichKey()
-        yield ModeLine()
+        with Vertical(id="status"):
+            yield ModeLine()
+            yield CommandLine()
 
     async def on_unmount(self) -> None:
         await close_client()
@@ -181,9 +216,12 @@ class BuildBananasApp(App):
         await super().on_event(event)
 
     def handle_key(self, event: events.Key) -> bool:
+        was_command = self.keys.mode is Mode.COMMAND
         result = self.keys.feed(
             from_key(event.key, event.character), self.focused_pane()
         )
+        if was_command and self.keys.mode is Mode.NORMAL:
+            self.close_command_line()
         self.stop_key_timers()
         which_key = self.query_one(WhichKey)
         if isinstance(result, Pending):
@@ -201,15 +239,62 @@ class BuildBananasApp(App):
                 self.set_timer(PENDING_TIMEOUT, self.cancel_pending_keys)
             )
         if isinstance(result, Run):
-            self.commands[result.command](result.count)
+            self.dispatch(self.commands[result.command], result.count)
         self.refresh_mode_line()
         return not isinstance(result, PassThrough)
 
+    def context(self) -> Context:
+        return Context(self.highlighted_issue(), self.repo, self.agents)
+
+    def dispatch(
+        self, command: Command, count: int | None = None, arg: str | None = None
+    ) -> None:
+        problem = command.available(self.context())
+        if problem:
+            self.notify(problem, severity="warning", timeout=8)
+            return
+        self.handlers[command.id](count, arg)
+
     def show_which_key(self) -> None:
-        if self.keys.has_prefix:
-            self.query_one(WhichKey).show_options(
-                self.keys.pending, self._which_key_options
-            )
+        if not self.keys.has_prefix:
+            return
+        context = self.context()
+        unavailable = {
+            option.command
+            for option in self._which_key_options
+            if option.command and self.commands[option.command].available(context)
+        }
+        self.query_one(WhichKey).show_options(
+            self.keys.pending, self._which_key_options, unavailable
+        )
+
+    def open_command_line(self) -> None:
+        self._return_pane = self.focused_pane() or BOARD
+        self.keys.enter(Mode.COMMAND)
+        self.query_one(CommandLine).open()
+
+    def close_command_line(self, restore_focus: bool = True) -> None:
+        command_line = self.query_one(CommandLine)
+        if not command_line.is_open:
+            return
+        command_line.close()
+        self.keys.enter(Mode.NORMAL)
+        if restore_focus:
+            self.focus_pane(self._return_pane)
+        self.refresh_mode_line()
+
+    @on(Input.Submitted, "CommandLine Input")
+    def run_command_line(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.close_command_line()
+        if not event.value.strip():
+            return
+        try:
+            command, arg = resolve(COMMANDS, event.value)
+        except CommandLineError as error:
+            self.notify(str(error), severity="error", timeout=8)
+            return
+        self.dispatch(command, arg=arg)
 
     def cancel_pending_keys(self) -> None:
         self.stop_key_timers()
@@ -232,7 +317,10 @@ class BuildBananasApp(App):
             self.keys.last,
         )
 
-    def on_descendant_focus(self, _: events.DescendantFocus) -> None:
+    def on_descendant_focus(self, event: events.DescendantFocus) -> None:
+        command_line = self.query_one(CommandLine)
+        if command_line.is_open and event.widget not in command_line.query(Input):
+            self.close_command_line(restore_focus=False)
         self.refresh_mode_line()
 
     def focused_pane(self) -> str | None:
@@ -293,14 +381,12 @@ class BuildBananasApp(App):
         if issue:
             self.run_worker(self.approve_issue(issue), exclusive=True)
 
-    def action_reject(self) -> None:
+    def action_reject(self, note: str | None = None) -> None:
         issue = self.highlighted_issue()
         if not issue:
             return
-        try:
-            check_gate(issue)
-        except LinearError as error:
-            self.notify(str(error), severity="warning", timeout=8)
+        if note:
+            self.run_worker(self.reject_issue(issue, note), exclusive=True)
             return
 
         def send(comment: str | None) -> None:
@@ -313,27 +399,12 @@ class BuildBananasApp(App):
         issue = self.highlighted_issue()
         if not issue:
             return
-        problem = self.cannot_run(issue)
-        if problem:
-            self.notify(problem, severity="warning", timeout=8)
-            return
         self.set_agent(issue.identifier, "queued")
         self.run_worker(
             self.run_agent(issue),
             group=f"agent-{issue.identifier}",
             exit_on_error=False,
         )
-
-    def cannot_run(self, issue: Issue) -> str | None:
-        if issue.identifier in self.agents:
-            return f"{issue.identifier} already has an agent ({self.agents[issue.identifier]})"
-        if not self.repo or not os.path.isdir(self.repo):
-            return "Set BUILDBANANAS_REPO in .env to the project folder the agents should work in"
-        if issue.stage not in ("design", "build"):
-            return "Only the design and build stages can run so far"
-        if issue.status not in ("Todo", WORKING_STATUS):
-            return f"{issue.identifier} is {issue.status}: approve or reject it first"
-        return None
 
     def set_agent(self, identifier: str, state: str | None) -> None:
         if state:
