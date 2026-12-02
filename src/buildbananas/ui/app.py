@@ -65,6 +65,7 @@ from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
 from buildbananas.ui.widgets.detail import Detail
+from buildbananas.ui.widgets.help_screen import HelpScreen, help_sections
 from buildbananas.ui.widgets.mode_line import ModeLine
 from buildbananas.ui.widgets.top_bar import TopBar
 from buildbananas.ui.widgets.which_key import WhichKey
@@ -155,8 +156,9 @@ class BuildBananasApp(App):
         self.poll_warned = False
         self.stopping: set[str] = set()
         self.notified: dict[str, float] = {}
+        self.keymap_path = keymap_path or default_path()
         bindings, self.keymap_errors = load_keymap(
-            default_bindings(COMMANDS), keymap_path or default_path()
+            default_bindings(COMMANDS), self.keymap_path
         )
         self.keys = KeyEngine(bindings)
         self.commands = {command.id: command for command in COMMANDS}
@@ -186,6 +188,7 @@ class BuildBananasApp(App):
             "reject": lambda _, note: self.action_reject(note or ""),
             "refresh": lambda *_: self.action_refresh(),
             "command_line": lambda *_: self.open_command_line(),
+            "help": lambda *_: self.open_help(),
             "quit": lambda *_: self.exit(),
         }
         check_handlers(COMMANDS, self.handlers)
@@ -372,6 +375,18 @@ class BuildBananasApp(App):
         self.dispatch(
             question.command, question.count, reply or question.arg, answered=True
         )
+
+    def open_help(self) -> None:
+        self.keys.enter(Mode.HELP)
+        self.refresh_mode_line()
+        screen = HelpScreen(
+            help_sections(COMMANDS, self.keys.bindings), self.keymap_path
+        )
+        self.push_screen(screen, lambda _: self.closed_help())
+
+    def closed_help(self) -> None:
+        self.keys.enter(Mode.NORMAL)
+        self.refresh_mode_line()
 
     def show_which_key(self) -> None:
         if not self.keys.has_prefix:

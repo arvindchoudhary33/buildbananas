@@ -14,6 +14,7 @@ class Mode(Enum):
     INSERT = "INSERT"
     COMMAND = "COMMAND"
     CONFIRM = "CONFIRM"
+    HELP = "HELP"
 
 
 @dataclass(frozen=True)

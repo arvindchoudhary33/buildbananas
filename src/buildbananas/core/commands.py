@@ -193,6 +193,7 @@ COMMANDS = (
     ),
     Command("refresh", APP, (GLOBAL,), ("R",), "refresh", ("refresh",)),
     Command("command_line", APP, (GLOBAL,), (":",), "command line"),
+    Command("help", APP, (GLOBAL,), ("?",), "help: every command", ("help",)),
     Command("quit", APP, (GLOBAL,), ("q",), "quit", ("quit", "q")),
 )
 

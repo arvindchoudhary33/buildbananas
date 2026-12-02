@@ -1,0 +1,170 @@
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import ClassVar
+
+from rich.table import Table
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widget import Widget
+from textual.widgets import Static
+
+from buildbananas.core.commands import GLOBAL, Command
+from buildbananas.ui.keys.engine import KeyBinding
+from buildbananas.ui.keys.tokens import display
+
+CLOSE_HINT = "j/k scroll · q, Esc or ? closes"
+# Below this the descriptions get too narrow to read with four columns.
+WHERE_MIN_WIDTH = 76
+
+
+@dataclass(frozen=True)
+class HelpRow:
+    keys: str
+    description: str
+    names: str
+    where: str
+
+
+@dataclass(frozen=True)
+class HelpSection:
+    title: str
+    rows: tuple[HelpRow, ...]
+
+
+def help_sections(
+    commands: Sequence[Command], bindings: Sequence[KeyBinding]
+) -> list[HelpSection]:
+    """Registry order and groups, with the keys the engine really uses."""
+    keys = {binding.command: binding.sequences for binding in bindings}
+    groups: dict[str, list[HelpRow]] = {}
+    for command in commands:
+        groups.setdefault(command.group, []).append(
+            HelpRow(
+                keys=" / ".join(display(s) for s in keys.get(command.id, ())) or "-",
+                description=command.description,
+                names=_names(command),
+                where=_where(command.scopes),
+            )
+        )
+    return [
+        HelpSection(group.capitalize(), tuple(rows)) for group, rows in groups.items()
+    ]
+
+
+def _names(command: Command) -> str:
+    names = ", ".join(f":{name}" for name in command.names)
+    return f"{names} <{command.arg}>" if names and command.arg else names
+
+
+def _where(scopes: tuple[str, ...]) -> str:
+    return "everywhere" if GLOBAL in scopes else ", ".join(scopes)
+
+
+def _short(path: Path) -> str:
+    try:
+        return f"~/{path.relative_to(Path.home())}"
+    except ValueError:
+        return str(path)
+
+
+def render_sections(sections: Sequence[HelpSection], where: bool = True) -> Table:
+    # One table so the columns line up across sections. Cells are Text because
+    # Rich reads a plain string as markup and would drop "[count]".
+    table = Table(box=None, show_header=False, pad_edge=False, padding=(0, 2, 0, 0))
+    table.add_column(no_wrap=True)
+    table.add_column()
+    table.add_column(no_wrap=True)
+    if where:
+        table.add_column(no_wrap=True, style="dim")
+    for index, section in enumerate(sections):
+        if index:
+            table.add_row()
+        table.add_row(Text(section.title, style="bold underline"))
+        for row in section.rows:
+            cells = [
+                Text(row.keys, style="bold"),
+                Text(row.description),
+                Text(row.names),
+            ]
+            table.add_row(*cells, *([Text(row.where)] if where else []))
+    return table
+
+
+class HelpTable(Widget):
+    DEFAULT_CSS = "HelpTable { height: auto; }"
+
+    def __init__(self, sections: Sequence[HelpSection]) -> None:
+        super().__init__()
+        self.sections = sections
+
+    def render(self) -> Table:
+        return render_sections(self.sections, where=self.size.width >= WHERE_MIN_WIDTH)
+
+
+class HelpScreen(ModalScreen[None]):
+    DEFAULT_CSS = """
+    HelpScreen { align: center middle; }
+    #help-box {
+        width: 100;
+        max-width: 90%;
+        height: 90%;
+        padding: 0 2;
+        border: round $accent;
+        border-title-color: $accent;
+        border-title-style: bold;
+        background: $surface;
+    }
+    #help-body { height: 1fr; }
+    #help-footer { height: auto; margin-top: 1; color: $text-muted; }
+    """
+    BINDINGS: ClassVar = [
+        Binding("j,down", "scroll(1)", show=False),
+        Binding("k,up", "scroll(-1)", show=False),
+        Binding("ctrl+d", "half_page(1)", show=False),
+        Binding("ctrl+u", "half_page(-1)", show=False),
+        Binding("g,home", "top", show=False),
+        Binding("G,end", "bottom", show=False),
+        Binding("q,escape,question_mark", "close", show=False),
+    ]
+
+    def __init__(self, sections: Sequence[HelpSection], keymap_path: Path) -> None:
+        super().__init__()
+        self.sections = sections
+        self.keymap_path = keymap_path
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="help-box") as help_box:
+            help_box.border_title = "Help"
+            help_box.border_subtitle = CLOSE_HINT
+            with VerticalScroll(id="help-body"):
+                yield HelpTable(self.sections)
+            yield Static(
+                f"Counts: type digits before a key, e.g. 5j\n"
+                f"Change keys in {_short(self.keymap_path)}",
+                id="help-footer",
+                markup=False,
+            )
+
+    @property
+    def body(self) -> VerticalScroll:
+        return self.query_one("#help-body", VerticalScroll)
+
+    def action_scroll(self, lines: int) -> None:
+        self.body.scroll_relative(y=lines, animate=False)
+
+    def action_half_page(self, direction: int) -> None:
+        height = self.body.scrollable_content_region.height
+        self.body.scroll_relative(y=direction * max(1, height // 2), animate=False)
+
+    def action_top(self) -> None:
+        self.body.scroll_home(animate=False)
+
+    def action_bottom(self) -> None:
+        self.body.scroll_end(animate=False)
+
+    def action_close(self) -> None:
+        self.dismiss(None)
