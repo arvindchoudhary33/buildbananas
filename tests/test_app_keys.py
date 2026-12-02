@@ -3,6 +3,7 @@ from dataclasses import replace
 
 import pytest
 from conftest import SAMPLE, issue, job, wait_for
+from textual import events
 from textual.widgets import Input, Markdown, Static
 
 from buildbananas.core.commands import COMMANDS
@@ -747,3 +748,23 @@ async def test_ctrl_bracket_closes_the_help_and_the_question(make_app) -> None:
         await pilot.press("ctrl+left_square_bracket")
         assert dialog(app) is None
         assert notes == [CANCELLED]
+
+
+async def test_a_click_on_a_toast_that_just_went_away_is_ignored(make_app) -> None:
+    # https://github.com/Textualize/textual/issues/6643: the screen map keeps a
+    # removed widget until the next redraw, and a click on it used to crash.
+    app = make_app()
+    async with app.run_test(size=(120, 36), notifications=True) as pilot:
+        await pilot.pause()
+        app.notify("boom", severity="error", timeout=30)
+        await wait_for(pilot, lambda: bool(app.screen.query("Toast")))
+        toast = app.screen.query_one("Toast")
+        x, y = toast.region.x + 5, toast.region.y + 1
+        await toast.remove()
+        assert app.screen.get_widget_and_offset_at(x, y)[0] is toast
+        down = events.MouseDown(
+            None, x, y, 0, 0, 1, False, False, False, screen_x=x, screen_y=y
+        )
+        await app.on_event(down)
+        await pilot.pause()
+        assert app.is_running

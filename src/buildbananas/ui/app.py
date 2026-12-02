@@ -447,7 +447,17 @@ class BuildBananasApp(App):
             event.stop()
             event.prevent_default()
             return
+        if isinstance(event, events.MouseEvent) and self.hits_removed_widget(event):
+            return
         await super().on_event(event)
+
+    def hits_removed_widget(self, event: events.MouseEvent) -> bool:
+        """Textual keeps a removed widget on the screen map until the next redraw, and
+        a click on it crashes, as on a toast that just went away. Remove once fixed:
+        https://github.com/Textualize/textual/issues/6643
+        """
+        widget, _ = self.screen.get_widget_and_offset_at(event.x, event.y)
+        return widget is not None and not widget.is_attached
 
     def handle_key(self, event: events.Key) -> bool:
         was_command = self.keys.mode is Mode.COMMAND
