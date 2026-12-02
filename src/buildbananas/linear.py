@@ -196,14 +196,23 @@ async def fetch_comment_nodes(api_key: str, issue: Issue) -> list[dict]:
     return sorted(data["issue"]["comments"]["nodes"], key=lambda n: n["createdAt"])
 
 
-async def fetch_comments(api_key: str, issue: Issue) -> list[str]:
+async def fetch_comments(
+    api_key: str, issue: Issue, handoffs: bool = True
+) -> list[str]:
     nodes = await fetch_comment_nodes(api_key, issue)
-    return [f"{(n['user'] or {}).get('name', 'bot')}: {n['body']}" for n in nodes]
+    return [
+        f"{(n['user'] or {}).get('name', 'bot')}: {n['body']}"
+        for n in nodes
+        if handoffs or not n["body"].startswith(HANDOFF_PREFIX)
+    ]
 
 
-async def fetch_latest_handoff(api_key: str, issue: Issue) -> str | None:
+async def fetch_latest_handoff(
+    api_key: str, issue: Issue, role: str | None = None
+) -> str | None:
+    prefix = f"{HANDOFF_PREFIX}{role}]**" if role else HANDOFF_PREFIX
     for node in reversed(await fetch_comment_nodes(api_key, issue)):
-        if node["body"].startswith(HANDOFF_PREFIX):
+        if node["body"].startswith(prefix):
             return node["body"]
     return None
 

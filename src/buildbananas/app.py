@@ -26,9 +26,13 @@ from buildbananas.linear import (
 from buildbananas.runner import (
     MAX_CONCURRENT_AGENTS,
     AgentError,
+    AgentResult,
+    build_build_prompt,
     build_design_prompt,
+    run_build,
     run_design,
 )
+from buildbananas.worktree import WorktreeError, ensure_worktree, handoff_text
 
 
 def render_issue(issue: Issue) -> str:
@@ -157,9 +161,9 @@ class BuildBananasApp(App):
         if issue.identifier in self.agents:
             return f"{issue.identifier} already has an agent ({self.agents[issue.identifier]})"
         if not self.repo or not os.path.isdir(self.repo):
-            return "Set BUILDBANANAS_REPO in .env to the project folder the agents should read"
-        if issue.stage != "design":
-            return "Only the design stage can run so far"
+            return "Set BUILDBANANAS_REPO in .env to the project folder the agents should work in"
+        if issue.stage not in ("design", "build"):
+            return "Only the design and build stages can run so far"
         if issue.status not in ("Todo", WORKING_STATUS):
             return f"{issue.identifier} is {issue.status}: approve or reject it first"
         return None
@@ -175,17 +179,16 @@ class BuildBananasApp(App):
             pass
 
     async def run_agent(self, issue: Issue) -> None:
+        role = "builder" if issue.stage == "build" else "designer"
         try:
             async with self.slots:
                 self.set_agent(issue.identifier, "running")
-                comments = await fetch_comments(self.api_key, issue)
-                if issue.status != WORKING_STATUS:
-                    await set_status(self.api_key, issue, WORKING_STATUS)
-                result = await run_design(
-                    self.repo or "", build_design_prompt(issue, comments)
-                )
-                await finish_stage(self.api_key, issue, "designer", result.text)
-        except (LinearError, AgentError) as error:
+                if role == "builder":
+                    result = await self.build_stage(issue)
+                else:
+                    result = await self.design_stage(issue)
+                await finish_stage(self.api_key, issue, role, result.text)
+        except (LinearError, AgentError, WorktreeError) as error:
             self.notify(
                 f"{issue.identifier}: {error}",
                 title="Agent",
@@ -194,11 +197,32 @@ class BuildBananasApp(App):
             )
         else:
             self.notify(
-                f"{issue.identifier} design ready for review (${result.cost_usd:.2f})"
+                f"{issue.identifier} {issue.stage} ready for review (${result.cost_usd:.2f})"
             )
         finally:
             self.set_agent(issue.identifier, None)
         self.action_refresh()
+
+    async def design_stage(self, issue: Issue) -> AgentResult:
+        comments = await fetch_comments(self.api_key, issue)
+        await self.mark_working(issue)
+        return await run_design(self.repo or "", build_design_prompt(issue, comments))
+
+    async def build_stage(self, issue: Issue) -> AgentResult:
+        design = await fetch_latest_handoff(self.api_key, issue, "designer")
+        if not design:
+            raise LinearError(f"{issue.identifier} has no design comment to build from")
+        comments = await fetch_comments(self.api_key, issue, handoffs=False)
+        await self.mark_working(issue)
+        worktree = await ensure_worktree(self.repo or "", issue.identifier)
+        result = await run_build(
+            str(worktree.path), build_build_prompt(issue, comments, design)
+        )
+        return AgentResult(await handoff_text(worktree, result.text), result.cost_usd)
+
+    async def mark_working(self, issue: Issue) -> None:
+        if issue.status != WORKING_STATUS:
+            await set_status(self.api_key, issue, WORKING_STATUS)
 
     def highlighted_issue(self) -> Issue | None:
         table = self.query_one(DataTable)
