@@ -28,7 +28,7 @@ from buildbananas.services.linear import (
 )
 from buildbananas.services.runner import AgentError, AgentResult
 from buildbananas.services.stages import run_stage
-from buildbananas.services.worktree import WorktreeError
+from buildbananas.services.worktree import NoChangesError, WorktreeError
 from buildbananas.state.cache import SAFE_NAME
 from buildbananas.state.job_files import (
     CANCEL_FILE,
@@ -80,6 +80,9 @@ class Job:
             result = await self.run_stage()
         except asyncio.CancelledError:
             self.fail(self.cancel_reason())
+            return False
+        except NoChangesError as error:
+            self.fail(str(error), error.summary)
             return False
         except (
             SettingsError,
@@ -195,14 +198,16 @@ class Job:
         self.save()
         self.write_log(f"done (${result.cost_usd:.2f})\n\n{result.text}")
 
-    def fail(self, error: str) -> None:
+    def fail(self, error: str, text: str = "") -> None:
         self.state.state = "failed"
         self.state.error = error
         self.state.finished_at = time.time()
         self.save()
         cost = self.state.cost_usd
         self.write_log(
-            f"failed: {error}" + (f" (${cost:.2f})" if cost is not None else "")
+            f"failed: {error}"
+            + (f" (${cost:.2f})" if cost is not None else "")
+            + (f"\n\n{text}" if text else "")
         )
 
     def save(self) -> None:

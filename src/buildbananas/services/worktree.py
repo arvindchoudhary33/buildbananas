@@ -22,6 +22,12 @@ class WorktreeError(Exception):
     pass
 
 
+class NoChangesError(WorktreeError):
+    def __init__(self, summary: str) -> None:
+        super().__init__("no changes")
+        self.summary = summary
+
+
 @dataclass(frozen=True)
 class Worktree:
     path: Path
@@ -95,7 +101,7 @@ async def handoff_text(worktree: Worktree, agent_text: str) -> str:
 
     status = (await _git(worktree.path, "status", "--short")).rstrip()
     if not status:
-        return f"{summary}\n\nNo files changed in `{worktree.path}`."
+        raise NoChangesError(summary)
     stat = (await _git(worktree.path, "diff", "--stat", "HEAD")).rstrip()
     files = await _changed_files(worktree)
     commands = "\n".join(
