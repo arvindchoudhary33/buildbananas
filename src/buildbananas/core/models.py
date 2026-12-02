@@ -4,6 +4,7 @@ STAGE_PREFIX = "stage: "
 STAGES = ("design", "build", "verify")
 GATE_STATUS = "In Review"
 WORKING_STATUS = "In Progress"
+CLOSED_STATUS_TYPES = ("completed", "canceled")
 
 
 @dataclass(frozen=True)
@@ -11,10 +12,15 @@ class Issue:
     identifier: str
     title: str
     status: str
+    status_type: str
     assignee: str
     labels: tuple[str, ...]
     description: str
     url: str
+
+    @property
+    def closed(self) -> bool:
+        return self.status_type in CLOSED_STATUS_TYPES
 
     @property
     def stage(self) -> str:

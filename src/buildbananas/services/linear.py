@@ -26,7 +26,7 @@ query Issues($project: String!) {
       title
       description
       url
-      state { name }
+      state { name type }
       assignee { name }
       labels { nodes { name } }
     }
@@ -117,6 +117,7 @@ async def fetch_issues(api_key: str, project: str) -> list[Issue]:
             identifier=node["identifier"],
             title=node["title"],
             status=node["state"]["name"],
+            status_type=node["state"]["type"],
             assignee=(node["assignee"] or {}).get("name", "unassigned"),
             labels=tuple(label["name"] for label in node["labels"]["nodes"]),
             description=node["description"] or "",

@@ -1,139 +1,129 @@
-import asyncio
 import time
-from collections.abc import Callable
-from pathlib import Path
 
 import pytest
-from textual.containers import VerticalScroll
-from textual.widgets import DataTable, Input, Markdown
+from conftest import issue, wait_for
+from textual.widgets import Input, Markdown
 
 from buildbananas.core.commands import COMMANDS
 from buildbananas.core.models import Issue
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import PENDING_TIMEOUT, WHICH_KEY_DELAY, BuildBananasApp
+from buildbananas.ui.board_rows import ClosedRow, StageRow, TaskRow
+from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.mode_line import ModeLine
+from buildbananas.ui.widgets.top_bar import TopBar
 from buildbananas.ui.widgets.which_key import WhichKey
 
-WAIT_LIMIT = 10
-ISSUES = [
-    Issue(
-        identifier=f"PRE-{n}",
-        title=f"Task {n}",
-        status="In Review" if n == 1 else "Todo",
-        assignee="me",
-        labels=("stage: design",),
+MANY = [
+    issue(
+        n,
+        f"Task {n}",
+        "design",
+        *(("In Review", "started") if n == 1 else ("Todo", "unstarted")),
         description="line\n\n" * 80,
-        url=f"https://linear.app/x/PRE-{n}",
     )
     for n in range(1, 41)
 ]
+LAST_ROW = len(MANY) + 2
 
 
-@pytest.fixture
-def make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    async def fetch_issues(api_key: str, project: str) -> list[Issue]:
-        return ISSUES
-
-    async def fetch_discussion(api_key: str, issue: Issue):
-        return None, []
-
-    monkeypatch.setattr(app_module, "fetch_issues", fetch_issues)
-    monkeypatch.setattr(app_module, "fetch_discussion", fetch_discussion)
-
-    def make(keymap: str | None = None) -> BuildBananasApp:
-        path = tmp_path / "keymap.toml"
-        if keymap is not None:
-            path.write_text(keymap, encoding="utf-8")
-        return BuildBananasApp("key", "Project", None, keymap_path=path)
-
-    return make
-
-
-async def wait_for(pilot, condition: Callable[[], bool]) -> None:
-    async with asyncio.timeout(WAIT_LIMIT):
-        while not condition():
-            await pilot.pause(0.02)
-
-
-async def loaded(app: BuildBananasApp, pilot) -> DataTable:
-    table = app.query_one(DataTable)
-    await wait_for(pilot, lambda: table.row_count == len(ISSUES))
-    return table
+async def loaded(app: BuildBananasApp, pilot) -> Board:
+    board = app.query_one(Board)
+    await wait_for(pilot, lambda: board.issue is not None)
+    return board
 
 
 def mode_line(app: BuildBananasApp) -> str:
     return str(app.query_one(ModeLine).render())
 
 
+def selected(board: Board) -> str:
+    return board.row.key if board.row else ""
+
+
+def capture_notes(app: BuildBananasApp) -> list[str]:
+    notes: list[str] = []
+    app.notify = lambda message, **_: notes.append(message)
+    return notes
+
+
 async def test_vim_motions_move_the_board(make_app) -> None:
-    app = make_app()
-    async with app.run_test() as pilot:
-        table = await loaded(app, pilot)
+    app = make_app(issues=MANY)
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        assert board.cursor == 1
         await pilot.press("j", "j")
-        assert table.cursor_row == 2
+        assert board.cursor == 3
         await pilot.press("k")
-        assert table.cursor_row == 1
+        assert board.cursor == 2
         await pilot.press("G")
-        assert table.cursor_row == len(ISSUES) - 1
+        assert board.cursor == LAST_ROW
         await pilot.press("g", "g")
-        assert table.cursor_row == 0
+        assert board.cursor == 0
         await pilot.press("5", "j")
-        assert table.cursor_row == 5
+        assert board.cursor == 5
         await pilot.press("1", "2", "G")
-        assert table.cursor_row == 11
+        assert board.cursor == 11
         await pilot.press("ctrl+d")
-        assert table.cursor_row > 11
+        assert board.cursor > 11
+        cursor = board.cursor
         await pilot.press("down")
-        assert table.cursor_row > 12
+        assert board.cursor == cursor + 1
+
+
+async def test_board_scrolls_to_keep_the_cursor_visible(make_app) -> None:
+    app = make_app(issues=MANY)
+    async with app.run_test(size=(120, 20)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("G")
+        await wait_for(pilot, lambda: board.scroll_y > 0)
+        height = board.scrollable_content_region.height
+        assert board.scroll_y <= board.cursor < board.scroll_y + height
 
 
 async def test_tab_cycles_panes_through_the_engine(make_app) -> None:
     app = make_app()
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("tab")
-        assert app.focused.id == "detail"
+        assert app.focused_pane() == "detail"
         await pilot.press("tab")
-        assert app.focused.id == "board"
+        assert app.focused_pane() == "board"
         await pilot.press("shift+tab")
-        assert app.focused.id == "detail"
+        assert app.focused_pane() == "detail"
 
 
 async def test_pane_moves(make_app) -> None:
     app = make_app()
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("ctrl+w", "l")
-        assert app.focused.id == "detail"
+        assert app.focused_pane() == "detail"
         await pilot.press("ctrl+w", "h")
-        assert app.focused.id == "board"
+        assert app.focused_pane() == "board"
         await pilot.press("space", "w", "l")
-        assert app.focused.id == "detail"
+        assert app.focused_pane() == "detail"
         await pilot.press("h")
-        assert app.focused.id == "board"
+        assert app.focused_pane() == "board"
         await pilot.press("l")
-        assert app.focused.id == "detail"
+        assert app.focused_pane() == "detail"
 
 
 async def test_detail_scrolls_with_motions(make_app) -> None:
-    app = make_app()
+    app = make_app(issues=MANY)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        detail = app.query_one(VerticalScroll)
-        markdown = app.query_one(Markdown)
-        await wait_for(
-            pilot,
-            lambda: "Loading" not in markdown.source and detail.max_scroll_y > 20,
-        )
+        body = app.detail.body
+        await wait_for(pilot, lambda: body.max_scroll_y > 20)
         await pilot.press("l", "3", "j")
-        assert detail.scroll_y == 3
+        assert body.scroll_y == 3
         await pilot.press("G")
-        assert detail.scroll_y == detail.max_scroll_y
+        assert body.scroll_y == body.max_scroll_y
         await pilot.press("g", "g")
-        assert detail.scroll_y == 0
+        assert body.scroll_y == 0
         await pilot.press("ctrl+d")
-        assert detail.scroll_y > 3
+        assert body.scroll_y > 3
 
 
 async def test_which_key_waits_for_its_delay(
@@ -141,7 +131,7 @@ async def test_which_key_waits_for_its_delay(
 ) -> None:
     monkeypatch.setattr(app_module, "WHICH_KEY_DELAY", 60)
     app = make_app()
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("ctrl+w")
         assert not app.query_one(WhichKey).display
@@ -150,7 +140,7 @@ async def test_which_key_waits_for_its_delay(
 
 async def test_which_key_shows_then_pending_times_out(make_app) -> None:
     app = make_app()
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         which_key = app.query_one(WhichKey)
         started = time.monotonic()
@@ -166,19 +156,19 @@ async def test_which_key_shows_then_pending_times_out(make_app) -> None:
 
 async def test_escape_cancels_prefix(make_app) -> None:
     app = make_app()
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        await pilot.press("ctrl+w")
+        await pilot.press("ctrl+w", "l", "ctrl+w")
         await wait_for(pilot, lambda: app.query_one(WhichKey).display)
         await pilot.press("escape")
         assert not app.query_one(WhichKey).display
         assert app.keys.pending == ""
-        assert app.focused.id == "board"
+        assert app.focused_pane() == "detail"
 
 
 async def test_mode_line_tracks_state(make_app) -> None:
-    app = make_app()
-    async with app.run_test() as pilot:
+    app = make_app(issues=MANY)
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("j")
         line = mode_line(app)
@@ -190,27 +180,26 @@ async def test_mode_line_tracks_state(make_app) -> None:
 
 async def test_modal_screen_keeps_its_keys(make_app) -> None:
     app = make_app()
-    async with app.run_test() as pilot:
-        table = await loaded(app, pilot)
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
         await pilot.press("x")
         modal_input = app.screen.query_one(Input)
         await pilot.press("j", "g", "x")
         assert modal_input.value == "jgx"
         await pilot.press("escape")
         assert app.screen is app.screen_stack[0]
-        assert table.cursor_row == 0
+        assert selected(board) == "PRE-336"
 
 
 async def test_keymap_override_and_error(make_app) -> None:
     app = make_app('[keys]\ndown = ["n"]\nnope = ["z"]\n')
-    warnings: list[str] = []
-    app.notify = lambda message, **_: warnings.append(message)
-    async with app.run_test() as pilot:
-        table = await loaded(app, pilot)
+    warnings = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
         await pilot.press("n")
-        assert table.cursor_row == 1
+        assert board.cursor == 2
         await pilot.press("j")
-        assert table.cursor_row == 1
+        assert board.cursor == 2
         assert any("nope" in warning for warning in warnings)
 
 
@@ -221,33 +210,27 @@ async def test_every_command_has_a_handler(make_app) -> None:
 
 async def test_detail_shows_issue(make_app) -> None:
     app = make_app()
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("j")
-        markdown = app.query_one(Markdown)
-        await wait_for(pilot, lambda: "PRE-2" in markdown.source)
-
-
-def capture_notes(app: BuildBananasApp) -> list[str]:
-    notes: list[str] = []
-    app.notify = lambda message, **_: notes.append(message)
-    return notes
+        markdown = app.detail.query_one(Markdown)
+        await wait_for(pilot, lambda: "PRE-371" in markdown.source)
 
 
 async def test_command_line_takes_keys_and_escape_restores_focus(make_app) -> None:
     app = make_app()
-    async with app.run_test() as pilot:
-        table = await loaded(app, pilot)
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
         await pilot.press("ctrl+w", "l", "colon")
         command_line = app.query_one(CommandLine)
         assert command_line.is_open
         assert mode_line(app).startswith("COMMAND")
         await pilot.press("j", "k", "G")
         assert command_line.query_one(Input).value == "jkG"
-        assert table.cursor_row == 0
+        assert selected(board) == "PRE-336"
         await pilot.press("escape")
         assert not command_line.is_open
-        assert app.focused.id == "detail"
+        assert app.focused_pane() == "detail"
         assert mode_line(app).startswith("NORMAL")
 
 
@@ -261,31 +244,31 @@ async def test_command_line_runs_a_command_with_its_argument(
 
     monkeypatch.setattr(app_module, "reject", reject)
     app = make_app()
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("colon", *"rej needs tests", "enter")
         await wait_for(pilot, lambda: bool(sent))
-        assert sent == [("PRE-1", "needs tests")]
+        assert sent == [("PRE-336", "needs tests")]
         assert not app.query_one(CommandLine).is_open
         assert app.screen is app.screen_stack[0]
-        assert app.focused.id == "board"
+        assert app.focused_pane() == "board"
 
 
 async def test_command_line_reports_unknown_names(make_app) -> None:
     app = make_app()
     notes = capture_notes(app)
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("colon", *"nope", "enter")
         assert notes == ["Not a command: nope"]
         await pilot.press("colon", "enter")
         assert notes == ["Not a command: nope"]
-        assert app.focused.id == "board"
+        assert app.focused_pane() == "board"
 
 
 async def test_command_line_quits(make_app) -> None:
     app = make_app()
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         exits: list[bool] = []
         app.exit = lambda *_, **__: exits.append(True)
@@ -295,30 +278,38 @@ async def test_command_line_quits(make_app) -> None:
 
 async def test_clicking_away_closes_the_command_line(make_app) -> None:
     app = make_app()
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("colon")
-        await pilot.click("#detail")
+        await pilot.click("#detail-body")
         assert not app.query_one(CommandLine).is_open
-        assert app.focused.id == "detail"
+        assert app.focused_pane() == "detail"
         assert mode_line(app).startswith("NORMAL │ detail")
+
+
+async def test_clicking_a_row_selects_it(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.click("#board", offset=(5, 3))
+        assert selected(board) == "PRE-371"
 
 
 async def test_unavailable_command_shows_why(make_app) -> None:
     app = make_app()
     notes = capture_notes(app)
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("s")
         assert "BUILDBANANAS_REPO" in notes[-1]
-        await pilot.press("j", "x")
-        assert notes[-1] == "PRE-2 is not waiting at a gate (Todo)"
+        await pilot.press("j", "j", "x")
+        assert notes[-1] == "PRE-391 is not waiting at a gate (In Progress)"
         assert app.screen is app.screen_stack[0]
 
 
 async def test_which_key_dims_unavailable_commands(make_app) -> None:
     app = make_app('[keys]\napprove = ["<Space>a"]\n')
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         which_key = app.query_one(WhichKey)
 
@@ -330,6 +321,193 @@ async def test_which_key_dims_unavailable_commands(make_app) -> None:
         await pilot.press("space")
         await wait_for(pilot, lambda: which_key.display)
         assert approve_style() == ""
-        await pilot.press("escape", "j", "space")
+        await pilot.press("escape", "j", "j", "space")
         await wait_for(pilot, lambda: which_key.display)
         assert approve_style() == "dim"
+
+
+async def test_board_groups_by_stage_in_gate_order(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        assert [row.key for row in board.rows] == [
+            "stage:design",
+            "PRE-336",
+            "PRE-371",
+            "PRE-391",
+            "PRE-364",
+            "stage:build",
+            "PRE-304",
+            "closed:build",
+            "stage:verify",
+            "PRE-390",
+        ]
+
+
+async def test_stage_jumps_and_summary(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        markdown = app.detail.query_one(Markdown)
+        await pilot.press("right_curly_bracket")
+        assert selected(board) == "stage:build"
+        await wait_for(pilot, lambda: "3 tasks" in markdown.source)
+        await pilot.press("2", "right_curly_bracket")
+        assert selected(board) == "stage:verify"
+        await pilot.press("left_curly_bracket")
+        assert selected(board) == "stage:build"
+        assert app.highlighted_issue() is None
+
+
+async def test_enter_folds_a_stage_and_opens_closed_tasks(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("right_curly_bracket", "enter")
+        assert selected(board) == "stage:build"
+        assert isinstance(board.row, StageRow) and board.row.folded
+        assert "PRE-304" not in [row.key for row in board.rows]
+        assert app.focused_pane() == "board"
+        await pilot.press("l", "j", "j")
+        assert isinstance(board.row, ClosedRow)
+        await pilot.press("enter")
+        keys = [row.key for row in board.rows]
+        assert keys.index("PRE-337") > keys.index("closed:build")
+        assert selected(board) == "closed:build"
+
+
+async def test_za_on_a_task_folds_its_stage(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("j", "z", "a")
+        assert selected(board) == "stage:design"
+        assert not any(
+            isinstance(row, TaskRow) and row.key == "PRE-371" for row in board.rows
+        )
+        await pilot.press("z", "a")
+        assert "PRE-371" in [row.key for row in board.rows]
+
+
+async def test_detail_tabs(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        markdown = app.detail.query_one(Markdown)
+        await pilot.press("L")
+        await wait_for(pilot, lambda: "Run each stage" in markdown.source)
+        await pilot.press("g", "t")
+        await wait_for(pilot, lambda: "Fire and forget" in markdown.source)
+        await pilot.press("L")
+        await wait_for(pilot, lambda: "No job log yet" in markdown.source)
+        await pilot.press("L")
+        await wait_for(pilot, lambda: markdown.source.startswith("# PRE-336"))
+        await pilot.press("g", "T")
+        await wait_for(pilot, lambda: "No job log yet" in markdown.source)
+        await pilot.press("j")
+        await wait_for(pilot, lambda: "No job log yet" in markdown.source)
+        assert app.detail.issue.identifier == "PRE-371"
+
+
+async def test_zoom_and_escape(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("l", "ctrl+w", "o")
+        assert app.screen.maximized is app.detail
+        assert "│ zoom" in mode_line(app)
+        await pilot.press("escape")
+        assert app.screen.maximized is None
+        assert app.focused_pane() == "detail"
+        await pilot.press("escape")
+        assert app.focused_pane() == "board"
+        await pilot.press("escape")
+        assert app.focused_pane() == "board"
+
+
+async def test_changing_pane_ends_zoom(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("space", "w", "o")
+        assert app.screen.maximized is app.board
+        await pilot.press("tab")
+        assert app.screen.maximized is None
+        assert app.focused_pane() == "detail"
+
+
+async def test_narrow_window_shows_one_pane(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await loaded(app, pilot)
+        await wait_for(pilot, lambda: app.screen.maximized is app.board)
+        assert "│ 1 pane" in mode_line(app)
+        await pilot.press("l")
+        assert app.screen.maximized is app.detail
+        await pilot.press("escape")
+        assert app.screen.maximized is app.board
+        assert app.focused_pane() == "board"
+        await pilot.resize_terminal(140, 30)
+        await wait_for(pilot, lambda: app.screen.maximized is None)
+        await pilot.resize_terminal(90, 30)
+        await wait_for(pilot, lambda: app.screen.maximized is app.board)
+
+
+async def test_agent_state_reorders_and_keeps_the_cursor(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("j", "j", "j")
+        assert selected(board) == "PRE-364"
+        app.set_agent("PRE-364", "running")
+        assert selected(board) == "PRE-364"
+        assert [row.key for row in board.rows][1:4] == ["PRE-336", "PRE-371", "PRE-364"]
+        assert "1 running" in str(app.query_one(TopBar).render())
+        assert "Agent: **running**" in app.detail.content()
+        app.set_agent("PRE-364", None)
+        assert "0 running" in str(app.query_one(TopBar).render())
+
+
+async def test_refresh_keeps_the_selected_task(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("right_curly_bracket", "j")
+        assert selected(board) == "PRE-304"
+        await pilot.press("R")
+        await pilot.pause()
+        assert selected(board) == "PRE-304"
+
+
+async def test_top_bar_counts_waiting_tasks(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        bar = str(app.query_one(TopBar).render())
+        assert "Agent Workflow Harness" in bar
+        assert "● 2 waiting" in bar
+
+
+async def test_empty_project(make_app) -> None:
+    app = make_app(issues=[])
+    async with app.run_test(size=(120, 30)) as pilot:
+        markdown = app.detail.query_one(Markdown)
+        await wait_for(pilot, lambda: "No issues" in markdown.source)
+        assert app.highlighted_issue() is None
+        assert app.board.rows == []
+
+
+async def test_load_failure_is_shown_in_the_detail(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = make_app()
+
+    async def fetch_issues(api_key: str, project: str) -> list[Issue]:
+        raise app_module.LinearError("Could not reach Linear: offline")
+
+    monkeypatch.setattr(app_module, "fetch_issues", fetch_issues)
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        markdown = app.detail.query_one(Markdown)
+        await wait_for(pilot, lambda: "offline" in markdown.source)
+        assert notes == ["Could not reach Linear: offline"]

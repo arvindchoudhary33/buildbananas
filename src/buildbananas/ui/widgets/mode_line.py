@@ -17,9 +17,15 @@ class ModeLine(Static):
         super().__init__(markup=False)
 
     def show_state(
-        self, mode: str, pane: str, task: str, pending: str, last: str
+        self,
+        mode: str,
+        pane: str,
+        task: str,
+        pending: str,
+        last: str,
+        tags: list[str],
     ) -> None:
-        parts = [mode, pane or "-", task or "-"]
+        parts = [mode, pane or "-", task or "-", *tags]
         if pending:
             parts.append(pending)
         if last:

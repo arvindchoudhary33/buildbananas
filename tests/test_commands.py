@@ -15,7 +15,9 @@ COMMAND_BY_ID = {command.id: command for command in COMMANDS}
 
 
 def issue(status: str = "Todo", stage: str = "design") -> Issue:
-    return Issue("PRE-1", "Task", status, "me", (f"stage: {stage}",), "", "url")
+    return Issue(
+        "PRE-1", "Task", status, "unstarted", "me", (f"stage: {stage}",), "", "url"
+    )
 
 
 def test_registry_is_valid() -> None:

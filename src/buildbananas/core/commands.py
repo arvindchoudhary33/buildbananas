@@ -75,12 +75,21 @@ COMMANDS = (
     Command("bottom", MOVE, PANES, ("G",), "bottom, or line [count]"),
     Command("half_page_down", MOVE, PANES, ("<C-d>",), "half page down"),
     Command("half_page_up", MOVE, PANES, ("<C-u>",), "half page up"),
-    Command("open", MOVE, (BOARD,), ("l", "<CR>"), "open task"),
+    Command("prev_group", MOVE, (BOARD,), ("{",), "previous stage"),
+    Command("next_group", MOVE, (BOARD,), ("}",), "next stage"),
+    Command("open", MOVE, (BOARD,), ("l", "<CR>"), "open task, or fold"),
+    Command("fold", MOVE, (BOARD,), ("za",), "fold the stage"),
     Command("back", MOVE, (DETAIL,), ("h",), "back to board"),
+    Command("prev_tab", MOVE, (GLOBAL,), ("H", "gT"), "previous detail tab"),
+    Command("next_tab", MOVE, (GLOBAL,), ("L", "gt"), "next detail tab"),
     Command("focus_board", WINDOWS, (GLOBAL,), ("<C-w>h", "<Space>wh"), "board pane"),
     Command("focus_detail", WINDOWS, (GLOBAL,), ("<C-w>l", "<Space>wl"), "detail pane"),
     Command("next_pane", WINDOWS, (GLOBAL,), ("<Tab>",), "next pane"),
     Command("prev_pane", WINDOWS, (GLOBAL,), ("<S-Tab>",), "previous pane"),
+    Command(
+        "zoom", WINDOWS, (GLOBAL,), ("<C-w>o", "<Space>wo"), "zoom pane", ("zoom",)
+    ),
+    Command("escape", WINDOWS, (GLOBAL,), ("<Esc>",), "unzoom, or back to board"),
     Command(
         "run", TASK, (GLOBAL,), ("s",), "run stage agent", ("run",), available=_can_run
     ),

@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -7,12 +6,11 @@ from typing import ClassVar
 
 from textual import events, on
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.css.query import NoMatches
+from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.timer import Timer
-from textual.widgets import DataTable, Header, Input, Label, Markdown
-from textual.widgets.data_table import CellDoesNotExist
+from textual.widget import Widget
+from textual.widgets import Input, Label
 
 from buildbananas.core.commands import (
     BOARD,
@@ -25,7 +23,7 @@ from buildbananas.core.commands import (
     registry_problems,
     resolve,
 )
-from buildbananas.core.models import WORKING_STATUS, Issue
+from buildbananas.core.models import GATE_STATUS, WORKING_STATUS, Issue
 from buildbananas.services.linear import (
     LinearError,
     approve,
@@ -48,6 +46,7 @@ from buildbananas.services.runner import (
     run_design,
 )
 from buildbananas.services.worktree import WorktreeError, ensure_worktree, handoff_text
+from buildbananas.ui.board_rows import TaskRow, stage_name
 from buildbananas.ui.keys.engine import (
     KeyEngine,
     Mode,
@@ -58,12 +57,18 @@ from buildbananas.ui.keys.engine import (
 )
 from buildbananas.ui.keys.keymap import default_bindings, default_path, load_keymap
 from buildbananas.ui.keys.tokens import from_key
+from buildbananas.ui.theme import GRUVBOX_DARK_HARD
+from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
+from buildbananas.ui.widgets.detail import Detail
 from buildbananas.ui.widgets.mode_line import ModeLine
+from buildbananas.ui.widgets.top_bar import TopBar
 from buildbananas.ui.widgets.which_key import WhichKey
 
 WHICH_KEY_DELAY = 0.35
 PENDING_TIMEOUT = 2.5
+NARROW_WIDTH = 100
+PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body"}
 
 Handler = Callable[[int | None, str | None], None]
 
@@ -77,16 +82,6 @@ def check_handlers(commands: tuple[Command, ...], handlers: dict[str, Handler]) 
     ]
     if problems:
         raise RuntimeError("; ".join(problems))
-
-
-def render_issue(issue: Issue) -> str:
-    labels = ", ".join(issue.labels) or "no labels"
-    return (
-        f"# {issue.identifier} {issue.title}\n\n"
-        f"**{issue.status}** · {issue.assignee} · {labels}\n\n"
-        f"{issue.description or '_No description._'}\n\n"
-        f"{issue.url}"
-    )
 
 
 class RejectScreen(ModalScreen[str | None]):
@@ -122,11 +117,24 @@ class RejectScreen(ModalScreen[str | None]):
 
 class BuildBananasApp(App):
     TITLE = "buildbananas"
+    ALLOW_IN_MAXIMIZED_VIEW: ClassVar[str] = "TopBar, #status, WhichKey"
+    ESCAPE_TO_MINIMIZE: ClassVar[bool] = False
     CSS = """
-    #board { width: 2fr; }
-    #detail { width: 3fr; padding: 0 1; }
-    #status { dock: bottom; height: auto; }
     Screen { layers: base overlay; }
+    #board { width: 2fr; }
+    #right { width: 3fr; }
+    #chat { display: none; }
+    #board, #detail {
+        border: round $border-blurred;
+        border-title-color: $text-muted;
+        border-title-style: bold;
+    }
+    #board:focus, #detail:focus-within {
+        border: round $border;
+        border-title-color: $border;
+    }
+    #board.-maximized, #detail.-maximized { width: 1fr; height: 1fr; }
+    #status { dock: bottom; height: auto; }
     """
 
     def __init__(
@@ -137,6 +145,8 @@ class BuildBananasApp(App):
         keymap_path: Path | None = None,
     ) -> None:
         super().__init__()
+        self.register_theme(GRUVBOX_DARK_HARD)
+        self.theme = GRUVBOX_DARK_HARD.name
         self.api_key = api_key
         self.project = project
         self.repo = repo
@@ -155,12 +165,19 @@ class BuildBananasApp(App):
             "bottom": lambda count, _: self.jump(count, end=True),
             "half_page_down": lambda *_: self.half_page(1),
             "half_page_up": lambda *_: self.half_page(-1),
-            "open": lambda *_: self.focus_pane(DETAIL),
+            "prev_group": lambda count, _: self.board.hop(-1, count or 1),
+            "next_group": lambda count, _: self.board.hop(1, count or 1),
+            "open": lambda *_: self.open_row(),
+            "fold": lambda *_: self.board.toggle_fold(),
             "back": lambda *_: self.focus_pane(BOARD),
+            "prev_tab": lambda count, _: self.detail.switch_tab(-(count or 1)),
+            "next_tab": lambda count, _: self.detail.switch_tab(count or 1),
             "focus_board": lambda *_: self.focus_pane(BOARD),
             "focus_detail": lambda *_: self.focus_pane(DETAIL),
             "next_pane": lambda *_: self.cycle_pane(1),
             "prev_pane": lambda *_: self.cycle_pane(-1),
+            "zoom": lambda *_: self.toggle_zoom(),
+            "escape": lambda *_: self.escape(),
             "run": lambda *_: self.action_run(),
             "approve": lambda *_: self.action_approve(),
             "reject": lambda _, note: self.action_reject(note),
@@ -172,34 +189,49 @@ class BuildBananasApp(App):
         self._key_timers: list[Timer] = []
         self._which_key_options: tuple[Option, ...] = ()
         self._return_pane = BOARD
+        self._pane: str | None = None
+        self.zoomed = False
+        self.narrow = False
 
     def compose(self) -> ComposeResult:
-        yield Header()
-        with Horizontal():
-            yield DataTable(id=BOARD, cursor_type="row", zebra_stripes=True)
-            with VerticalScroll(id=DETAIL):
-                yield Markdown()
+        yield TopBar()
+        with Horizontal(id="panes"):
+            yield Board(id=BOARD)
+            with Vertical(id="right"):
+                yield Detail(id=DETAIL)
+                yield Vertical(id="chat")
         yield WhichKey()
         with Vertical(id="status"):
             yield ModeLine()
             yield CommandLine()
 
+    @property
+    def board(self) -> Board:
+        return self.query_one(Board)
+
+    @property
+    def detail(self) -> Detail:
+        return self.query_one(Detail)
+
     async def on_unmount(self) -> None:
         await close_client()
 
     def on_mount(self) -> None:
-        self.sub_title = self.project
-        table = self.query_one(DataTable)
-        table.add_column("ID", key="id")
-        table.add_column("Stage", key="stage")
-        table.add_column("Status", key="status")
-        table.add_column("Agent", key="agent")
-        table.add_column("Title", key="title")
-        table.focus()
+        self.board.border_title = "Board"
+        self.detail.border_title = "Detail"
+        self.refresh_top_bar()
+        self.board.focus()
         for error in self.keymap_errors:
             self.notify(error, title="Keymap", severity="warning", timeout=15)
+        self.narrow = self.size.width < NARROW_WIDTH
         self.refresh_mode_line()
         self.action_refresh()
+
+    def on_resize(self, event: events.Resize) -> None:
+        narrow = event.size.width < NARROW_WIDTH
+        if narrow != self.narrow:
+            self.narrow = narrow
+            self.apply_zoom()
 
     async def on_event(self, event: events.Event) -> None:
         # Sees every key before bindings and the focused widget; modal screens keep their own keys.
@@ -309,18 +341,30 @@ class BuildBananasApp(App):
 
     def refresh_mode_line(self) -> None:
         issue = self.highlighted_issue()
+        tags = ["1 pane"] if self.narrow else ["zoom"] if self.zoomed else []
         self.query_one(ModeLine).show_state(
             self.keys.mode.value,
             self.focused_pane() or "",
             issue.identifier if issue else "",
             self.keys.pending,
             self.keys.last,
+            tags,
         )
+
+    def refresh_top_bar(self) -> None:
+        waiting = sum(i.status == GATE_STATUS for i in self.issues.values())
+        running = sum(state == "running" for state in self.agents.values())
+        self.query_one(TopBar).show_counts(self.project, waiting, running)
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
         command_line = self.query_one(CommandLine)
         if command_line.is_open and event.widget not in command_line.query(Input):
             self.close_command_line(restore_focus=False)
+        pane = self.focused_pane()
+        if pane is not None and pane != self._pane:
+            self._pane = pane
+            self.zoomed = False
+            self.apply_zoom()
         self.refresh_mode_line()
 
     def focused_pane(self) -> str | None:
@@ -331,46 +375,71 @@ class BuildBananasApp(App):
             node = node.parent
         return None
 
+    def pane_target(self, pane: str) -> Widget:
+        return self.query_one(PANE_TARGETS[pane])
+
     def focus_pane(self, pane: str) -> None:
-        self.query_one(f"#{pane}").focus()
+        self.pane_target(pane).focus()
 
     def cycle_pane(self, step: int) -> None:
         current = self.focused_pane()
         position = PANES.index(current) if current in PANES else -1
         self.focus_pane(PANES[(position + step) % len(PANES)])
 
+    def toggle_zoom(self) -> None:
+        if self.narrow:
+            self.notify("The window is narrow: one pane shows at a time already")
+            return
+        self.zoomed = not self.zoomed
+        self.apply_zoom()
+
+    def apply_zoom(self) -> None:
+        pane = self._pane
+        if pane is not None and (self.zoomed or self.narrow):
+            self.screen.maximize(self.query_one(f"#{pane}"), container=False)
+        else:
+            self.screen.minimize()
+        self.refresh_mode_line()
+
+    def escape(self) -> None:
+        if self.zoomed:
+            self.zoomed = False
+            self.apply_zoom()
+        elif self.focused_pane() != BOARD:
+            self.focus_pane(BOARD)
+
+    def open_row(self) -> None:
+        if isinstance(self.board.row, TaskRow):
+            self.focus_pane(DETAIL)
+        else:
+            self.board.toggle_fold()
+
     def move(self, delta: int) -> None:
         pane = self.focused_pane()
         if pane == BOARD:
-            table = self.query_one(DataTable)
-            if table.row_count:
-                row = max(0, min(table.cursor_row + delta, table.row_count - 1))
-                table.move_cursor(row=row)
+            self.board.move(delta)
         elif pane == DETAIL:
-            self.query_one(f"#{DETAIL}").scroll_relative(y=delta, animate=False)
+            self.detail.body.scroll_relative(y=delta, animate=False)
 
     def jump(self, line: int | None, end: bool) -> None:
         pane = self.focused_pane()
         if pane == BOARD:
-            table = self.query_one(DataTable)
-            if table.row_count:
-                last = table.row_count - 1
-                row = line - 1 if line else (last if end else 0)
-                table.move_cursor(row=max(0, min(row, last)))
+            last = len(self.board.rows) - 1
+            self.board.move_to(line - 1 if line else (last if end else 0))
         elif pane == DETAIL:
-            detail = self.query_one(f"#{DETAIL}")
+            body = self.detail.body
             if line:
-                detail.scroll_to(y=line - 1, animate=False)
+                body.scroll_to(y=line - 1, animate=False)
             elif end:
-                detail.scroll_end(animate=False)
+                body.scroll_end(animate=False)
             else:
-                detail.scroll_home(animate=False)
+                body.scroll_home(animate=False)
 
     def half_page(self, direction: int) -> None:
         pane = self.focused_pane()
         if pane is None:
             return
-        height = self.query_one(f"#{pane}").scrollable_content_region.height
+        height = self.pane_target(pane).scrollable_content_region.height
         self.move(direction * max(1, height // 2))
 
     def action_refresh(self) -> None:
@@ -411,8 +480,11 @@ class BuildBananasApp(App):
             self.agents[identifier] = state
         else:
             self.agents.pop(identifier, None)
-        with contextlib.suppress(CellDoesNotExist, NoMatches):
-            self.query_one(DataTable).update_cell(identifier, "agent", state or "")
+        self.board.set_agents(self.agents)
+        detail = self.detail
+        if detail.issue and detail.issue.identifier == identifier:
+            detail.set_agent(state)
+        self.refresh_top_bar()
 
     async def run_agent(self, issue: Issue) -> None:
         role = "builder" if issue.stage == "build" else "designer"
@@ -461,11 +533,7 @@ class BuildBananasApp(App):
             await set_status(self.api_key, issue, WORKING_STATUS)
 
     def highlighted_issue(self) -> Issue | None:
-        table = self.query_one(DataTable)
-        if not table.row_count:
-            return None
-        row_key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key
-        return self.issues.get(row_key.value or "")
+        return self.board.issue
 
     async def approve_issue(self, issue: Issue) -> None:
         try:
@@ -490,43 +558,43 @@ class BuildBananasApp(App):
             issues = await fetch_issues(self.api_key, self.project)
         except LinearError as error:
             self.notify(str(error), title="Linear", severity="error", timeout=10)
+            if not self.board.rows:
+                self.detail.show_summary(f"_Could not load tasks: {error}_")
             return
 
-        table = self.query_one(DataTable)
-        current = self.highlighted_issue()
-        keep = select or (current.identifier if current else None)
         self.issues = {issue.identifier: issue for issue in issues}
-        table.clear()
-        for issue in issues:
-            table.add_row(
-                issue.identifier,
-                issue.stage,
-                issue.status,
-                self.agents.get(issue.identifier, ""),
-                issue.title,
-                key=issue.identifier,
-            )
-        if keep in self.issues:
-            table.move_cursor(row=table.get_row_index(keep))
-        if not issues:
-            await self.query_one(Markdown).update(f"_No issues in **{self.project}**._")
+        self.board.show(issues, self.agents, select)
+        self.refresh_top_bar()
 
-    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+    def on_board_highlighted(self, event: Board.Highlighted) -> None:
         self.refresh_mode_line()
-        issue = self.issues.get(event.row_key.value or "")
-        if issue:
+        row = event.row
+        if isinstance(row, TaskRow):
+            issue = row.issue
+            self.detail.show_issue(issue, self.agents.get(issue.identifier))
             self.run_worker(
-                partial(self.show_issue, issue), group="detail", exclusive=True
+                partial(self.load_discussion, issue),
+                group="discussion",
+                exclusive=True,
             )
+        elif row is not None:
+            self.detail.show_summary(self.stage_summary(row.stage))
+        else:
+            self.detail.show_summary(f"_No issues in **{self.project}**._")
 
-    async def show_issue(self, issue: Issue) -> None:
-        detail = self.query_one(Markdown)
-        body = render_issue(issue)
-        await detail.update(f"{body}\n\n---\n\n_Loading comments..._")
+    def stage_summary(self, stage: str) -> str:
+        group = [i for i in self.issues.values() if i.stage == stage]
+        waiting = sum(i.status == GATE_STATUS for i in group)
+        running = sum(self.agents.get(i.identifier) == "running" for i in group)
+        return (
+            f"# {stage_name(stage)}\n\n"
+            f"{len(group)} tasks · {waiting} waiting for you · {running} running"
+        )
+
+    async def load_discussion(self, issue: Issue) -> None:
         try:
             handoff, feedback = await fetch_discussion(self.api_key, issue)
         except LinearError as error:
-            await detail.update(f"{body}\n\n---\n\n_Could not load comments: {error}_")
+            self.detail.show_problem(issue.identifier, str(error))
             return
-        sections = [body, handoff, "\n\n".join(feedback)]
-        await detail.update("\n\n---\n\n".join(part for part in sections if part))
+        self.detail.show_discussion(issue.identifier, handoff, feedback)
