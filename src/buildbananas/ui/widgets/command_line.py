@@ -2,8 +2,6 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal
 from textual.widgets import Input, Static
 
-COMMAND_PROMPT = ":"
-
 
 class CommandLine(Horizontal):
     DEFAULT_CSS = """
@@ -12,7 +10,7 @@ class CommandLine(Horizontal):
         display: none;
     }
     CommandLine > Static {
-        width: auto;
+        width: 1;
     }
     CommandLine > Input {
         width: 1fr;
@@ -20,15 +18,14 @@ class CommandLine(Horizontal):
     """
 
     def compose(self) -> ComposeResult:
-        yield Static(COMMAND_PROMPT, markup=False)
+        yield Static(":", markup=False)
         yield Input(compact=True, select_on_focus=False)
 
     @property
     def is_open(self) -> bool:
         return self.display
 
-    def open(self, prompt: str = COMMAND_PROMPT) -> None:
-        self.query_one(Static).update(prompt)
+    def open(self) -> None:
         field = self.query_one(Input)
         field.value = ""
         self.display = True
