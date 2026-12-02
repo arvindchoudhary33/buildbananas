@@ -34,7 +34,7 @@ BUILD_BRIEF = """You are the builder in a staged workflow. Implement the approve
 - Do not commit, push or switch branches. The user commits.
 - If the design is unclear, make the smallest sensible choice and say so in your summary.
 Reply with a short summary of what you changed and how you checked it. End with one last line in this form, with a real commit subject:
-COMMIT: feat: run the build stage in a git worktree"""
+COMMIT: feat(build): run the build stage in a git worktree"""
 
 
 class AgentError(Exception):
