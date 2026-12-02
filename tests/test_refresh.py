@@ -7,7 +7,8 @@ from conftest import DISCUSSION, SAMPLE, issue, wait_for
 from textual.widgets import Markdown
 
 from buildbananas.core.models import Comment, Issue
-from buildbananas.state.cache import Cache, project_folder
+from buildbananas.state.cache import Cache
+from buildbananas.state.files import project_folder
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 from buildbananas.ui.widgets.detail import Detail

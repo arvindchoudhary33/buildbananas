@@ -8,7 +8,8 @@ import pytest
 from conftest import SAMPLE, wait_for
 from textual.widgets import Markdown
 
-from buildbananas.state.cache import Cache, project_folder
+from buildbananas.state.cache import Cache
+from buildbananas.state.files import project_folder
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 

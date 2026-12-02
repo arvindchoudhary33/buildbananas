@@ -1,0 +1,112 @@
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from conftest import issue, wait_for
+from textual.widgets import Markdown
+
+from buildbananas.core.models import Comment, Issue
+from buildbananas.state.files import project_folder
+from buildbananas.state.view import VERSION, View, load_view, save_view
+from buildbananas.ui import app as app_module
+from buildbananas.ui.widgets.detail import HANDOFF
+
+PROJECT = "Agent Workflow Harness"
+MANY = [issue(n, f"Task {n}", "design") for n in range(1, 41)]
+LONG_HANDOFF = Comment(
+    "bot",
+    "**[designer]**\n\n" + "\n\n".join(f"Step {n}" for n in range(1, 80)),
+    "2026-12-01T10:00:00Z",
+)
+
+
+def view_folder(tmp_path: Path) -> Path:
+    return project_folder(tmp_path / "state", PROJECT)
+
+
+def serve_handoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fetch_comments(api_key: str, issue: Issue) -> list[Comment]:
+        return [LONG_HANDOFF] if issue.identifier == "PRE-25" else []
+
+    monkeypatch.setattr(app_module, "fetch_comments", fetch_comments)
+
+
+def test_view_round_trip(tmp_path: Path) -> None:
+    folder = view_folder(tmp_path)
+    assert load_view(folder) is None
+    view = View("PRE-3", 4, ("build",), ("design",), 2, 17, "detail")
+    save_view(folder, view)
+    assert load_view(folder) == view
+    assert folder.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"version": VERSION + 1},
+        {"version": VERSION, "selected": 3},
+        {"version": VERSION, "selected": "PRE-1", "board_line": "x"},
+    ],
+)
+def test_bad_view_reads_as_nothing(tmp_path: Path, data: dict) -> None:
+    folder = view_folder(tmp_path)
+    folder.mkdir(parents=True)
+    (folder / "view.json").write_text(json.dumps(data))
+    assert load_view(folder) is None
+
+
+async def test_restart_opens_the_same_view(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = make_app(issues=MANY)
+    serve_handoff(monkeypatch)
+    async with app.run_test(size=(120, 20)) as pilot:
+        await wait_for(pilot, lambda: app.board.issue is not None)
+        await pilot.press("2", "6", "G", "L", "l")
+        markdown = app.detail.query_one(Markdown)
+        await wait_for(pilot, lambda: "Step 79" in markdown.source)
+        await pilot.press("1", "5", "j")
+        assert app.detail.body.scroll_y == 15
+        line = app.board.cursor - app.board.scroll_y
+        await pilot.press("q")
+
+    again = make_app(issues=MANY)
+    serve_handoff(monkeypatch)
+    async with again.run_test(size=(120, 20)) as pilot:
+        board, detail = again.board, again.detail
+        await wait_for(pilot, lambda: detail.body.scroll_y == 15)
+        assert board.row.key == "PRE-25"
+        assert board.cursor - board.scroll_y == line
+        assert detail.tab == HANDOFF
+        assert again.focused_pane() == "detail"
+
+
+async def test_a_deleted_task_falls_back_to_the_first(make_app, tmp_path: Path) -> None:
+    save_view(view_folder(tmp_path), View("PRE-999", 5, (), (), HANDOFF, 30, "board"))
+    app = make_app(issues=MANY)
+    async with app.run_test(size=(120, 20)) as pilot:
+        await wait_for(pilot, lambda: app.board.issue is not None)
+        assert app.board.row.key == "PRE-1"
+        assert app.detail.restoring is None
+        await pilot.pause()
+        assert app.detail.scroll_position == 0
+
+
+async def test_a_slow_start_keeps_the_saved_view(
+    make_app, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    saved = View("PRE-7", 3, ("build",), (), HANDOFF, 12, "detail")
+    save_view(view_folder(tmp_path), saved)
+    app = make_app()
+
+    async def never(api_key: str, project: str) -> list[Issue]:
+        await asyncio.Event().wait()
+        return []
+
+    monkeypatch.setattr(app_module, "fetch_issues", never)
+    async with app.run_test(size=(120, 20)) as pilot:
+        await pilot.pause()
+        app.save_view()
+        await pilot.press("q")
+    assert load_view(view_folder(tmp_path)) == saved

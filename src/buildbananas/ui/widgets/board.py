@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from typing import ClassVar
 
 from rich.style import Style
@@ -62,6 +63,7 @@ class Board(ScrollView, can_focus=True):
         self.folded: set[str] = set()
         self.open_closed: set[str] = set()
         self.frame = 0
+        self.restoring: tuple[str, int] | None = None
 
     def on_mount(self) -> None:
         self.set_interval(SPINNER_INTERVAL, self.spin)
@@ -84,6 +86,18 @@ class Board(ScrollView, can_focus=True):
         row = self.row
         return row.issue if isinstance(row, TaskRow) else None
 
+    def restore(
+        self,
+        key: str | None,
+        line: int,
+        folded: Iterable[str],
+        open_closed: Iterable[str],
+    ) -> None:
+        """Start on `key` at screen `line` once rows arrive; call before the first issues."""
+        self.folded, self.open_closed = set(folded), set(open_closed)
+        self.restoring = (key, line) if key else None
+        self.rebuild()
+
     def rebuild(self, select: str | None = None) -> None:
         current = self.row
         key = select or (current.key if current else None)
@@ -93,7 +107,12 @@ class Board(ScrollView, can_focus=True):
         )
         self.virtual_size = Size(0, len(self.rows))
         keys = [row.key for row in self.rows]
-        anchored = current is not None and key in keys
+        if current is None and self.rows and self.restoring:
+            key, line = self.restoring
+            self.restoring = None
+            anchored = key in keys
+        else:
+            anchored = current is not None and key in keys
         if anchored:
             self.cursor = keys.index(key)
         elif current is None:

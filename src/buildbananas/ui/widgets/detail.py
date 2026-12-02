@@ -58,6 +58,8 @@ class Detail(Vertical):
         self.bar: Text | None = None
         self.source: str | None = None
         self.scroll_home_pending = False
+        self.restoring: tuple[str, int] | None = None
+        self.scroll_target: int | None = None
 
     def compose(self) -> ComposeResult:
         yield Static(id="detail-tabs", markup=False)
@@ -91,6 +93,25 @@ class Detail(Vertical):
             and self.problem is None
         )
 
+    @property
+    def placeholder(self) -> bool:
+        return self.tab in (HANDOFF, COMMENTS) and self.loading
+
+    @property
+    def scroll_position(self) -> int:
+        """Where the body is, or is about to be once a restore lands."""
+        if self.restoring:
+            return self.restoring[1]
+        if self.scroll_target is not None:
+            return self.scroll_target
+        return round(self.body.scroll_y)
+
+    def restore(self, key: str | None, tab: int, scroll: int) -> None:
+        """Open `tab`, and scroll to `scroll` once `key` shows real content."""
+        self.tab = tab % len(TABS)
+        self.restoring = (key, scroll) if key else None
+        self.sync()
+
     def show_problem(self, identifier: str, problem: str) -> None:
         if self.key == identifier:
             self.problem = problem
@@ -104,7 +125,16 @@ class Detail(Vertical):
         if self.store.selected != self.key:
             self.key = self.store.selected
             self.problem = None
+            self.scroll_target = None
             scroll_home = True
+        if self.restoring and self.key is not None:
+            key, y = self.restoring
+            if key != self.key:
+                self.restoring = None
+            elif not self.placeholder:
+                self.restoring = None
+                self.scroll_target = y
+                scroll_home = True
         bar = self.tab_bar()
         if bar != self.bar:
             self.bar = bar
@@ -122,11 +152,21 @@ class Detail(Vertical):
         body = self.body
         y = body.scroll_y
         await self.query_one(Markdown).update(source)
-        if self.scroll_home_pending:
+        # Scroll after the next refresh: until the new content is laid out, any y clamps to 0.
+        if self.scroll_target is not None:
+            self.scroll_home_pending = False
+            body.call_after_refresh(self.land, self.scroll_target)
+        elif self.scroll_home_pending:
             self.scroll_home_pending = False
             body.scroll_home(animate=False, immediate=True)
         else:
-            body.scroll_to(y=y, animate=False, immediate=True)
+            body.call_after_refresh(body.scroll_to, y=y, animate=False, immediate=True)
+
+    def land(self, y: int) -> None:
+        # Selecting another task since the render cancels the restore.
+        if self.scroll_target == y:
+            self.scroll_target = None
+            self.body.scroll_to(y=y, animate=False, immediate=True)
 
     def discussion(self) -> tuple[str | None, list[str]]:
         issue = self.issue

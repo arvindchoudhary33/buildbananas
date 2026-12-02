@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 from conftest import DISCUSSION, SAMPLE
 
-from buildbananas.state.cache import VERSION, Cache, CacheError, project_folder
+from buildbananas.state.cache import VERSION, Cache
+from buildbananas.state.files import WriteError, project_folder
 from buildbananas.state.store import Sync
 from buildbananas.ui.widgets.top_bar import sync_label
 
@@ -74,7 +75,7 @@ def test_unsafe_identifiers_are_never_paths(cache: Cache) -> None:
 def test_write_failure_is_a_cache_error(tmp_path: Path) -> None:
     blocker = tmp_path / "cache"
     blocker.write_text("a file where the folder should be")
-    with pytest.raises(CacheError):
+    with pytest.raises(WriteError):
         Cache(project_folder(blocker, "p")).save_issues(SAMPLE, 1.0)
 
 

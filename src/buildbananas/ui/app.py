@@ -45,8 +45,12 @@ from buildbananas.services.runner import (
     run_design,
 )
 from buildbananas.services.worktree import WorktreeError, ensure_worktree, handoff_text
-from buildbananas.state.cache import Cache, CacheError, default_root, project_folder
+from buildbananas.state import cache as cache_files
+from buildbananas.state import view as view_files
+from buildbananas.state.cache import Cache
+from buildbananas.state.files import WriteError, project_folder
 from buildbananas.state.store import Event, SelectionChanged, Store
+from buildbananas.state.view import View, load_view, save_view
 from buildbananas.ui.board_rows import TaskRow
 from buildbananas.ui.keys.engine import (
     KeyEngine,
@@ -69,6 +73,7 @@ from buildbananas.ui.widgets.which_key import WhichKey
 WHICH_KEY_DELAY = 0.35
 PENDING_TIMEOUT = 2.5
 NARROW_WIDTH = 100
+VIEW_SAVE_INTERVAL = 2.0
 PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body"}
 
 Handler = Callable[[int | None, str | None], None]
@@ -145,6 +150,7 @@ class BuildBananasApp(App):
         repo: str | None,
         keymap_path: Path | None = None,
         cache_root: Path | None = None,
+        state_root: Path | None = None,
     ) -> None:
         super().__init__()
         self.register_theme(GRUVBOX_DARK_HARD)
@@ -153,8 +159,14 @@ class BuildBananasApp(App):
         self.project = project
         self.repo = repo
         self.store = Store()
-        self.cache = Cache(project_folder(cache_root or default_root(), project))
-        self.cache_warned = False
+        self.cache = Cache(
+            project_folder(cache_root or cache_files.default_root(), project)
+        )
+        self.view_folder = project_folder(
+            state_root or view_files.default_root(), project
+        )
+        self.saved_view: View | None = None
+        self.write_warned = False
         self.slots = asyncio.Semaphore(MAX_CONCURRENT_AGENTS)
         bindings, self.keymap_errors = load_keymap(
             default_bindings(COMMANDS), keymap_path or default_path()
@@ -223,13 +235,51 @@ class BuildBananasApp(App):
         self.board.border_title = "Board"
         self.detail.border_title = "Detail"
         self.store.subscribe(self.on_store)
-        self.board.focus()
         for error in self.keymap_errors:
             self.notify(error, title="Keymap", severity="warning", timeout=15)
         self.narrow = self.size.width < NARROW_WIDTH
+        self.restore_view()
         self.refresh_mode_line()
         self.load_cache()
         self.action_refresh()
+        self.set_interval(VIEW_SAVE_INTERVAL, self.save_view)
+
+    def exit(self, *args, **kwargs) -> None:
+        self.save_view()
+        super().exit(*args, **kwargs)
+
+    def restore_view(self) -> None:
+        view = load_view(self.view_folder)
+        self.saved_view = view
+        if view is None:
+            self.board.focus()
+            return
+        self.board.restore(
+            view.selected, view.board_line, view.folded, view.open_closed
+        )
+        self.detail.restore(view.selected, view.tab, view.detail_scroll)
+        self.focus_pane(view.pane if view.pane in PANES else BOARD)
+
+    def current_view(self) -> View:
+        board, detail = self.board, self.detail
+        return View(
+            selected=self.store.selected,
+            board_line=board.cursor - round(board.scroll_y),
+            folded=tuple(sorted(board.folded)),
+            open_closed=tuple(sorted(board.open_closed)),
+            tab=detail.tab,
+            detail_scroll=detail.scroll_position,
+            pane=self.focused_pane() or BOARD,
+        )
+
+    def save_view(self) -> None:
+        # Nothing to save until the board has rows, or a slow start would forget the saved view.
+        if self.board.restoring or self.store.selected is None:
+            return
+        view = self.current_view()
+        if view != self.saved_view:
+            self.saved_view = view
+            self.write_file(lambda: save_view(self.view_folder, view))
 
     def on_resize(self, event: events.Resize) -> None:
         narrow = event.size.width < NARROW_WIDTH
@@ -563,13 +613,13 @@ class BuildBananasApp(App):
             if comments is not None:
                 self.store.prime_comments(issue.identifier, comments)
 
-    def write_cache(self, write: Callable[[], None]) -> None:
+    def write_file(self, write: Callable[[], None]) -> None:
         try:
             write()
-        except CacheError as error:
-            if not self.cache_warned:
-                self.cache_warned = True
-                self.notify(str(error), title="Cache", severity="warning", timeout=10)
+        except WriteError as error:
+            if not self.write_warned:
+                self.write_warned = True
+                self.notify(str(error), title="Disk", severity="warning", timeout=10)
 
     async def load_issues(self) -> None:
         self.store.start_refresh()
@@ -582,13 +632,13 @@ class BuildBananasApp(App):
         fetched_at = time.time()
         self.store.set_issues(issues, "live", fetched_at)
         self.store.end_refresh()
-        self.write_cache(lambda: self.cache.save_issues(issues, fetched_at))
+        self.write_file(lambda: self.cache.save_issues(issues, fetched_at))
 
     async def fetch_comments(self, issue: Issue) -> list[Comment]:
         """Always from Linear; the store and the cache take the fresh copy."""
         comments = await fetch_comments(self.api_key, issue)
         self.store.set_comments(issue.identifier, comments)
-        self.write_cache(lambda: self.cache.save_comments(issue.identifier, comments))
+        self.write_file(lambda: self.cache.save_comments(issue.identifier, comments))
         return comments
 
     def reload_comments(self, issue: Issue, group: str = "discussion") -> None:

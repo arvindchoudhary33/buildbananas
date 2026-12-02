@@ -78,6 +78,7 @@ def make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             None,
             keymap_path=path,
             cache_root=tmp_path / "cache",
+            state_root=tmp_path / "state",
         )
 
     return make
