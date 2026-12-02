@@ -201,20 +201,33 @@ async def fetch_comments(
 ) -> list[str]:
     nodes = await fetch_comment_nodes(api_key, issue)
     return [
-        f"{(n['user'] or {}).get('name', 'bot')}: {n['body']}"
+        f"{_author(n)}: {n['body']}"
         for n in nodes
         if handoffs or not n["body"].startswith(HANDOFF_PREFIX)
     ]
 
 
-async def fetch_latest_handoff(
-    api_key: str, issue: Issue, role: str | None = None
-) -> str | None:
-    prefix = f"{HANDOFF_PREFIX}{role}]**" if role else HANDOFF_PREFIX
+async def fetch_latest_handoff(api_key: str, issue: Issue, role: str) -> str | None:
+    prefix = f"{HANDOFF_PREFIX}{role}]**"
     for node in reversed(await fetch_comment_nodes(api_key, issue)):
         if node["body"].startswith(prefix):
             return node["body"]
     return None
+
+
+async def fetch_discussion(api_key: str, issue: Issue) -> tuple[str | None, list[str]]:
+    handoff = None
+    feedback: list[str] = []
+    for node in await fetch_comment_nodes(api_key, issue):
+        if node["body"].startswith(HANDOFF_PREFIX):
+            handoff, feedback = node["body"], []
+        else:
+            feedback.append(f"**{_author(node)}:** {node['body']}")
+    return handoff, feedback
+
+
+def _author(node: dict) -> str:
+    return (node["user"] or {}).get("name", "bot")
 
 
 async def set_status(api_key: str, issue: Issue, status: str) -> None:

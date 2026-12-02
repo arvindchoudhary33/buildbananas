@@ -1,5 +1,6 @@
 import asyncio
 import os
+from functools import partial
 from typing import ClassVar
 
 from textual.app import App, ComposeResult
@@ -10,13 +11,13 @@ from textual.widgets import DataTable, Footer, Header, Input, Label, Markdown
 from textual.widgets.data_table import CellDoesNotExist
 
 from buildbananas.linear import (
-    GATE_STATUS,
     WORKING_STATUS,
     Issue,
     LinearError,
     approve,
     check_gate,
     fetch_comments,
+    fetch_discussion,
     fetch_issues,
     fetch_latest_handoff,
     finish_stage,
@@ -279,23 +280,17 @@ class BuildBananasApp(App):
         issue = self.issues.get(event.row_key.value or "")
         if issue:
             self.run_worker(
-                self.show_issue(issue),
-                group="detail",
-                exclusive=True,
-                exit_on_error=False,
+                partial(self.show_issue, issue), group="detail", exclusive=True
             )
 
     async def show_issue(self, issue: Issue) -> None:
         detail = self.query_one(Markdown)
-        await detail.update(render_issue(issue))
-        if issue.status != GATE_STATUS:
-            return
+        body = render_issue(issue)
+        await detail.update(f"{body}\n\n---\n\n_Loading comments..._")
         try:
-            handoff = await fetch_latest_handoff(self.api_key, issue)
+            handoff, feedback = await fetch_discussion(self.api_key, issue)
         except LinearError as error:
-            await detail.update(
-                f"{render_issue(issue)}\n\n---\n\n_Could not load the design: {error}_"
-            )
+            await detail.update(f"{body}\n\n---\n\n_Could not load comments: {error}_")
             return
-        if handoff:
-            await detail.update(f"{render_issue(issue)}\n\n---\n\n{handoff}")
+        sections = [body, handoff, "\n\n".join(feedback)]
+        await detail.update("\n\n---\n\n".join(part for part in sections if part))
