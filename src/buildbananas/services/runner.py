@@ -199,7 +199,6 @@ async def _start(
         "--disable-slash-commands",
         "--permission-mode",
         "dontAsk",
-        "--no-session-persistence",
         "--max-budget-usd",
         budget,
         "--output-format",
