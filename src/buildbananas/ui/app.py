@@ -25,27 +25,18 @@ from buildbananas.core.commands import (
     registry_problems,
     resolve,
 )
-from buildbananas.core.models import WORKING_STATUS, Comment, Issue, latest_handoff
+from buildbananas.core.models import Comment, Issue
 from buildbananas.services.linear import (
     LinearError,
     approve,
     close_client,
     fetch_comments,
     fetch_issues,
-    finish_stage,
     reject,
-    set_status,
 )
-from buildbananas.services.runner import (
-    MAX_CONCURRENT_AGENTS,
-    AgentError,
-    AgentResult,
-    build_build_prompt,
-    build_design_prompt,
-    run_build,
-    run_design,
-)
-from buildbananas.services.worktree import WorktreeError, ensure_worktree, handoff_text
+from buildbananas.services.runner import MAX_CONCURRENT_AGENTS, AgentError
+from buildbananas.services.stages import run_stage
+from buildbananas.services.worktree import WorktreeError
 from buildbananas.state import cache as cache_files
 from buildbananas.state import view as view_files
 from buildbananas.state.cache import Cache
@@ -543,15 +534,12 @@ class BuildBananasApp(App):
         )
 
     async def run_agent(self, issue: Issue) -> None:
-        role = "builder" if issue.stage == "build" else "designer"
         try:
             async with self.slots:
                 self.store.set_job(issue.identifier, "running")
-                if role == "builder":
-                    result = await self.build_stage(issue)
-                else:
-                    result = await self.design_stage(issue)
-                await finish_stage(self.api_key, issue, role, result.text)
+                result = await run_stage(
+                    self.api_key, self.repo or "", issue, self.fetch_comments
+                )
         except (LinearError, AgentError, WorktreeError) as error:
             self.notify(
                 f"{issue.identifier}: {error}",
@@ -567,28 +555,6 @@ class BuildBananasApp(App):
             self.store.set_job(issue.identifier, None)
         self.run_worker(self.load_issues(), group="issues", exclusive=True)
         self.reload_comments(issue, group=f"comments-{issue.identifier}")
-
-    async def design_stage(self, issue: Issue) -> AgentResult:
-        comments = await self.fetch_comments(issue)
-        await self.mark_working(issue)
-        return await run_design(self.repo or "", build_design_prompt(issue, comments))
-
-    async def build_stage(self, issue: Issue) -> AgentResult:
-        comments = await self.fetch_comments(issue)
-        design = latest_handoff(comments, "designer")
-        if not design:
-            raise LinearError(f"{issue.identifier} has no design comment to build from")
-        feedback = [c for c in comments if not c.is_handoff]
-        await self.mark_working(issue)
-        worktree = await ensure_worktree(self.repo or "", issue.identifier)
-        result = await run_build(
-            str(worktree.path), build_build_prompt(issue, feedback, design)
-        )
-        return AgentResult(await handoff_text(worktree, result.text), result.cost_usd)
-
-    async def mark_working(self, issue: Issue) -> None:
-        if issue.status != WORKING_STATUS:
-            await set_status(self.api_key, issue, WORKING_STATUS)
 
     def highlighted_issue(self) -> Issue | None:
         return self.store.selected_issue
