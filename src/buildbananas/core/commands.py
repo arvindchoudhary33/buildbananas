@@ -252,7 +252,7 @@ COMMANDS = (
     Command("append", INPUT, (CHAT,), ("a",), "insert after the cursor"),
     Command("open_line", INPUT, (CHAT,), ("o",), "insert on a new line below"),
     Command("send", INPUT, (CHAT,), ("<CR>",), "send the message"),
-    Command("interrupt", INPUT, (CHAT,), ("<Esc>",), "stop the running reply"),
+    Command("interrupt", INPUT, (CHAT,), ("<Esc>",), "stop the running reply, or back"),
     Command("yank_reply", INPUT, (CHAT,), ("yy",), "yank the last reply"),
     Command("cursor_left", INPUT, (CHAT,), ("h",), "left"),
     Command("cursor_right", INPUT, (CHAT,), ("l",), "right"),

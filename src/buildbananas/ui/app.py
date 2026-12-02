@@ -842,6 +842,7 @@ class BuildBananasApp(App):
     def interrupt_chat(self) -> None:
         session = self.chat_dock.session
         if session is None or not session.busy:
+            self.escape()
             return
         self.chat_dock.stop_requested()
         self.run_worker(self.stop_reply(session), exit_on_error=False)

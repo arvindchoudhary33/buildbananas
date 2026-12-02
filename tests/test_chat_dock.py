@@ -181,9 +181,7 @@ async def test_esc_in_normal_stops_a_running_reply(chat_app, chats: Chats) -> No
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
-        await pilot.press("escape", "escape")
-        assert chats.client.interrupts == 0
-        await pilot.press("i")
+        await pilot.press("ctrl+w", "j", "i")
         await send(pilot, "write it all out")
         await wait_for(pilot, lambda: dock.busy)
         await pilot.press("escape")
@@ -424,3 +422,54 @@ async def test_quitting_closes_the_session(chat_app, chats: Chats) -> None:
     async with app.run_test(size=(120, 36)) as pilot:
         await opened(app, pilot)
     assert chats.client.disconnected
+
+
+@pytest.mark.parametrize(
+    ("keys", "pane"),
+    [
+        (("escape",), "board"),
+        (("ctrl+w", "h"), "board"),
+        (("ctrl+w", "k"), "detail"),
+        (("space", "w", "l"), "detail"),
+        (("tab",), "board"),
+        (("shift+tab",), "detail"),
+    ],
+)
+async def test_normal_mode_keys_leave_the_chat(
+    chat_app, chats: Chats, keys: tuple[str, ...], pane: str
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await opened(app, pilot)
+        await pilot.press("escape", *keys)
+        assert app.focused_pane() == pane
+        assert app.keys.mode is Mode.NORMAL
+        assert chats.client.interrupts == 0
+        assert app.chat_dock.display
+
+
+async def test_esc_from_a_zoomed_chat_unzooms_first(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await opened(app, pilot)
+        await pilot.press("escape", "ctrl+w", "o")
+        assert app.zoomed
+        await pilot.press("escape")
+        assert not app.zoomed
+        assert app.focused_pane() == "chat"
+
+
+async def test_h_and_l_move_the_cursor_in_the_chat(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        await press_text(pilot, "abc")
+        await pilot.press("escape")
+        assert dock.input.cursor_location == (0, 2)
+        await pilot.press("h", "h", "h")
+        assert dock.input.cursor_location == (0, 0)
+        await pilot.press("2", "l")
+        assert dock.input.cursor_location == (0, 2)
+        await pilot.press("l")
+        assert dock.input.cursor_location == (0, 2)
+        assert app.focused_pane() == "chat"
