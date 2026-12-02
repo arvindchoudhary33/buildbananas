@@ -4,15 +4,16 @@ import httpx
 
 from buildbananas.core.models import (
     GATE_STATUS,
+    HANDOFF_PREFIX,
     STAGE_PREFIX,
     STAGES,
     WORKING_STATUS,
+    Comment,
     Issue,
     gate_problem,
 )
 
 API_URL = "https://api.linear.app/graphql"
-HANDOFF_PREFIX = "**["
 
 ISSUES_QUERY = """
 query Issues($project: String!) {
@@ -195,43 +196,18 @@ async def reject(api_key: str, issue: Issue, comment: str) -> None:
         )
 
 
-async def fetch_comment_nodes(api_key: str, issue: Issue) -> list[dict]:
+async def fetch_comments(api_key: str, issue: Issue) -> list[Comment]:
+    """Oldest first."""
     data = await graphql(api_key, COMMENTS_QUERY, {"issue": issue.identifier})
-    return sorted(data["issue"]["comments"]["nodes"], key=lambda n: n["createdAt"])
-
-
-async def fetch_comments(
-    api_key: str, issue: Issue, handoffs: bool = True
-) -> list[str]:
-    nodes = await fetch_comment_nodes(api_key, issue)
+    nodes = sorted(data["issue"]["comments"]["nodes"], key=lambda n: n["createdAt"])
     return [
-        f"{_author(n)}: {n['body']}"
-        for n in nodes
-        if handoffs or not n["body"].startswith(HANDOFF_PREFIX)
+        Comment(
+            author=(node["user"] or {}).get("name", "bot"),
+            body=node["body"],
+            created_at=node["createdAt"],
+        )
+        for node in nodes
     ]
-
-
-async def fetch_latest_handoff(api_key: str, issue: Issue, role: str) -> str | None:
-    prefix = f"{HANDOFF_PREFIX}{role}]**"
-    for node in reversed(await fetch_comment_nodes(api_key, issue)):
-        if node["body"].startswith(prefix):
-            return node["body"]
-    return None
-
-
-async def fetch_discussion(api_key: str, issue: Issue) -> tuple[str | None, list[str]]:
-    handoff = None
-    feedback: list[str] = []
-    for node in await fetch_comment_nodes(api_key, issue):
-        if node["body"].startswith(HANDOFF_PREFIX):
-            handoff, feedback = node["body"], []
-        else:
-            feedback.append(f"**{_author(node)}:** {node['body']}")
-    return handoff, feedback
-
-
-def _author(node: dict) -> str:
-    return (node["user"] or {}).get("name", "bot")
 
 
 async def set_status(api_key: str, issue: Issue, status: str) -> None:

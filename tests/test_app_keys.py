@@ -31,6 +31,7 @@ LAST_ROW = len(MANY) + 2
 async def loaded(app: BuildBananasApp, pilot) -> Board:
     board = app.query_one(Board)
     await wait_for(pilot, lambda: board.issue is not None)
+    await wait_for(pilot, lambda: not any(w.is_running for w in app.workers))
     return board
 
 
@@ -442,10 +443,11 @@ async def test_narrow_window_shows_one_pane(make_app) -> None:
         await loaded(app, pilot)
         await wait_for(pilot, lambda: app.screen.maximized is app.board)
         assert "│ 1 pane" in mode_line(app)
+        # Focus moves on Textual's next callback, so wait for it rather than assume it.
         await pilot.press("l")
-        assert app.screen.maximized is app.detail
+        await wait_for(pilot, lambda: app.screen.maximized is app.detail)
         await pilot.press("escape")
-        assert app.screen.maximized is app.board
+        await wait_for(pilot, lambda: app.screen.maximized is app.board)
         assert app.focused_pane() == "board"
         await pilot.resize_terminal(140, 30)
         await wait_for(pilot, lambda: app.screen.maximized is None)
@@ -459,12 +461,12 @@ async def test_agent_state_reorders_and_keeps_the_cursor(make_app) -> None:
         board = await loaded(app, pilot)
         await pilot.press("j", "j", "j")
         assert selected(board) == "PRE-364"
-        app.set_agent("PRE-364", "running")
+        app.store.set_job("PRE-364", "running")
         assert selected(board) == "PRE-364"
         assert [row.key for row in board.rows][1:4] == ["PRE-336", "PRE-371", "PRE-364"]
         assert "1 running" in str(app.query_one(TopBar).render())
         assert "Agent: **running**" in app.detail.content()
-        app.set_agent("PRE-364", None)
+        app.store.set_job("PRE-364", None)
         assert "0 running" in str(app.query_one(TopBar).render())
 
 

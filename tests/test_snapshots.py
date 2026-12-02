@@ -1,8 +1,15 @@
 """Screenshots of the layout; update with `uv run pytest --snapshot-update` after checking them."""
 
-from conftest import wait_for
+import asyncio
+import time
+from pathlib import Path
+
+import pytest
+from conftest import SAMPLE, wait_for
 from textual.widgets import Markdown
 
+from buildbananas.state.cache import Cache, project_folder
+from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 
 WIDE = (120, 30)
@@ -47,3 +54,24 @@ def test_zoomed_board(make_app, snap_compare) -> None:
 def test_narrow_window_shows_the_detail_alone(make_app, snap_compare) -> None:
     app = make_app()
     assert snap_compare(app, terminal_size=NARROW, run_before=settled(app, "l"))
+
+
+def test_cached_tasks_while_refreshing(
+    make_app, snap_compare, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    monkeypatch.setattr(time, "time", lambda: 1_764_670_000.0)
+    cache = Cache(project_folder(tmp_path / "cache", "Agent Workflow Harness"))
+    cache.save_issues(SAMPLE, 1_764_669_100.0)
+    app = make_app()
+
+    async def never(api_key: str, project: str):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(app_module, "fetch_issues", never)
+    try:
+        assert snap_compare(app, terminal_size=WIDE, run_before=settled(app))
+    finally:
+        monkeypatch.undo()
+        time.tzset()

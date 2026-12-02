@@ -1,15 +1,14 @@
-from collections.abc import Iterable, Mapping
 from typing import ClassVar
 
 from rich.style import Style
 from rich.text import Text
 from textual import events
 from textual.geometry import Region, Size
-from textual.message import Message
 from textual.scroll_view import ScrollView
 from textual.strip import Strip
 
 from buildbananas.core.models import Issue
+from buildbananas.state.store import Event, IssuesChanged, JobChanged, Store
 from buildbananas.ui.board_rows import (
     ClosedRow,
     Row,
@@ -25,7 +24,10 @@ CURSOR_BAR = "▌"
 
 
 class Board(ScrollView, can_focus=True):
-    """Tasks grouped by stage; the cursor follows a task by its ID across rebuilds."""
+    """Tasks grouped by stage, drawn from the store.
+
+    The cursor follows its row by key across rebuilds and stays on the same screen line.
+    """
 
     COMPONENT_CLASSES: ClassVar[set[str]] = {
         "board--cursor",
@@ -52,23 +54,26 @@ class Board(ScrollView, can_focus=True):
     Board > .board--todo { color: $foreground; }
     """
 
-    class Highlighted(Message):
-        def __init__(self, row: Row | None) -> None:
-            super().__init__()
-            self.row = row
-
-    def __init__(self, *, id: str | None = None) -> None:
+    def __init__(self, store: Store, *, id: str | None = None) -> None:
         super().__init__(id=id)
+        self.store = store
         self.rows: list[Row] = []
         self.cursor = 0
-        self.issues: list[Issue] = []
-        self.agents: dict[str, str] = {}
         self.folded: set[str] = set()
         self.open_closed: set[str] = set()
         self.frame = 0
 
     def on_mount(self) -> None:
         self.set_interval(SPINNER_INTERVAL, self.spin)
+        self.unsubscribe = self.store.subscribe(self.on_store)
+        self.rebuild()
+
+    def on_unmount(self) -> None:
+        self.unsubscribe()
+
+    def on_store(self, event: Event) -> None:
+        if isinstance(event, IssuesChanged | JobChanged):
+            self.rebuild()
 
     @property
     def row(self) -> Row | None:
@@ -79,31 +84,17 @@ class Board(ScrollView, can_focus=True):
         row = self.row
         return row.issue if isinstance(row, TaskRow) else None
 
-    def show(
-        self,
-        issues: Iterable[Issue],
-        agents: Mapping[str, str],
-        select: str | None = None,
-    ) -> None:
-        self.issues = list(issues)
-        self.agents = dict(agents)
-        self.rebuild(select)
-        self.post_message(self.Highlighted(self.row))
-
-    def set_agents(self, agents: Mapping[str, str]) -> None:
-        before = self.row
-        self.agents = dict(agents)
-        self.rebuild()
-        if self.row != before:
-            self.post_message(self.Highlighted(self.row))
-
     def rebuild(self, select: str | None = None) -> None:
         current = self.row
         key = select or (current.key if current else None)
-        self.rows = build_rows(self.issues, self.agents, self.folded, self.open_closed)
+        line = self.cursor - round(self.scroll_y)
+        self.rows = build_rows(
+            self.store.issues.values(), self.store.jobs, self.folded, self.open_closed
+        )
         self.virtual_size = Size(0, len(self.rows))
         keys = [row.key for row in self.rows]
-        if key in keys:
+        anchored = current is not None and key in keys
+        if anchored:
             self.cursor = keys.index(key)
         elif current is None:
             self.cursor = next(
@@ -112,7 +103,16 @@ class Board(ScrollView, can_focus=True):
         else:
             self.cursor = max(0, min(self.cursor, len(self.rows) - 1))
         self.refresh()
-        self.call_after_refresh(self.scroll_to_cursor)
+        self.call_after_refresh(self.place_cursor, line if anchored else None)
+        self.publish()
+
+    def place_cursor(self, line: int | None) -> None:
+        if line is not None:
+            self.scroll_to(y=self.cursor - line, animate=False, immediate=True)
+        self.scroll_to_cursor()
+
+    def publish(self) -> None:
+        self.store.select(self.row.key if self.row else None)
 
     def move_to(self, index: int) -> None:
         if not self.rows:
@@ -123,7 +123,7 @@ class Board(ScrollView, can_focus=True):
         self.cursor = index
         self.refresh()
         self.scroll_to_cursor()
-        self.post_message(self.Highlighted(self.row))
+        self.publish()
 
     def move(self, delta: int) -> None:
         self.move_to(self.cursor + delta)
@@ -155,8 +155,6 @@ class Board(ScrollView, can_focus=True):
         else:
             return
         self.rebuild(key)
-        if self.row != row:
-            self.post_message(self.Highlighted(self.row))
 
     def scroll_to_cursor(self) -> None:
         if self.rows:
@@ -165,7 +163,7 @@ class Board(ScrollView, can_focus=True):
             )
 
     def spin(self) -> None:
-        if "running" in self.agents.values():
+        if "running" in self.store.jobs.values():
             self.frame += 1
             self.refresh()
 
@@ -207,7 +205,7 @@ class Board(ScrollView, can_focus=True):
             line.append(f"{row.count} closed", self.style_of("muted"))
         else:
             issue = row.issue
-            mark = badge(issue, self.agents.get(issue.identifier), self.frame)
+            mark = badge(issue, self.store.jobs.get(issue.identifier), self.frame)
             tone = self.style_of(mark.tone)
             head = Text.assemble(
                 (f"{mark.glyph} ", tone),

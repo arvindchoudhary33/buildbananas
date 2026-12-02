@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 STAGE_PREFIX = "stage: "
@@ -5,6 +6,7 @@ STAGES = ("design", "build", "verify")
 GATE_STATUS = "In Review"
 WORKING_STATUS = "In Progress"
 CLOSED_STATUS_TYPES = ("completed", "canceled")
+HANDOFF_PREFIX = "**["
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,37 @@ class Issue:
             if label.startswith(STAGE_PREFIX):
                 return label.removeprefix(STAGE_PREFIX)
         return "-"
+
+
+@dataclass(frozen=True)
+class Comment:
+    author: str
+    body: str
+    created_at: str
+
+    @property
+    def is_handoff(self) -> bool:
+        return self.body.startswith(HANDOFF_PREFIX)
+
+
+def split_discussion(comments: Sequence[Comment]) -> tuple[str | None, list[Comment]]:
+    """The latest handoff, and the comments made after it."""
+    handoff: str | None = None
+    feedback: list[Comment] = []
+    for comment in comments:
+        if comment.is_handoff:
+            handoff, feedback = comment.body, []
+        else:
+            feedback.append(comment)
+    return handoff, feedback
+
+
+def latest_handoff(comments: Sequence[Comment], role: str) -> str | None:
+    prefix = f"{HANDOFF_PREFIX}{role}]**"
+    for comment in reversed(comments):
+        if comment.body.startswith(prefix):
+            return comment.body
+    return None
 
 
 def gate_problem(issue: Issue) -> str | None:

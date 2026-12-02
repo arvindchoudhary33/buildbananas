@@ -1,4 +1,5 @@
 import asyncio
+import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -23,15 +24,13 @@ from buildbananas.core.commands import (
     registry_problems,
     resolve,
 )
-from buildbananas.core.models import GATE_STATUS, WORKING_STATUS, Issue
+from buildbananas.core.models import WORKING_STATUS, Comment, Issue, latest_handoff
 from buildbananas.services.linear import (
     LinearError,
     approve,
     close_client,
     fetch_comments,
-    fetch_discussion,
     fetch_issues,
-    fetch_latest_handoff,
     finish_stage,
     reject,
     set_status,
@@ -46,7 +45,9 @@ from buildbananas.services.runner import (
     run_design,
 )
 from buildbananas.services.worktree import WorktreeError, ensure_worktree, handoff_text
-from buildbananas.ui.board_rows import TaskRow, stage_name
+from buildbananas.state.cache import Cache, CacheError, default_root, project_folder
+from buildbananas.state.store import Event, SelectionChanged, Store
+from buildbananas.ui.board_rows import TaskRow
 from buildbananas.ui.keys.engine import (
     KeyEngine,
     Mode,
@@ -143,6 +144,7 @@ class BuildBananasApp(App):
         project: str,
         repo: str | None,
         keymap_path: Path | None = None,
+        cache_root: Path | None = None,
     ) -> None:
         super().__init__()
         self.register_theme(GRUVBOX_DARK_HARD)
@@ -150,8 +152,9 @@ class BuildBananasApp(App):
         self.api_key = api_key
         self.project = project
         self.repo = repo
-        self.issues: dict[str, Issue] = {}
-        self.agents: dict[str, str] = {}
+        self.store = Store()
+        self.cache = Cache(project_folder(cache_root or default_root(), project))
+        self.cache_warned = False
         self.slots = asyncio.Semaphore(MAX_CONCURRENT_AGENTS)
         bindings, self.keymap_errors = load_keymap(
             default_bindings(COMMANDS), keymap_path or default_path()
@@ -194,11 +197,11 @@ class BuildBananasApp(App):
         self.narrow = False
 
     def compose(self) -> ComposeResult:
-        yield TopBar()
+        yield TopBar(self.store, self.project)
         with Horizontal(id="panes"):
-            yield Board(id=BOARD)
+            yield Board(self.store, id=BOARD)
             with Vertical(id="right"):
-                yield Detail(id=DETAIL)
+                yield Detail(self.store, self.project, id=DETAIL)
                 yield Vertical(id="chat")
         yield WhichKey()
         with Vertical(id="status"):
@@ -219,12 +222,13 @@ class BuildBananasApp(App):
     def on_mount(self) -> None:
         self.board.border_title = "Board"
         self.detail.border_title = "Detail"
-        self.refresh_top_bar()
+        self.store.subscribe(self.on_store)
         self.board.focus()
         for error in self.keymap_errors:
             self.notify(error, title="Keymap", severity="warning", timeout=15)
         self.narrow = self.size.width < NARROW_WIDTH
         self.refresh_mode_line()
+        self.load_cache()
         self.action_refresh()
 
     def on_resize(self, event: events.Resize) -> None:
@@ -276,7 +280,7 @@ class BuildBananasApp(App):
         return not isinstance(result, PassThrough)
 
     def context(self) -> Context:
-        return Context(self.highlighted_issue(), self.repo, self.agents)
+        return Context(self.highlighted_issue(), self.repo, self.store.jobs)
 
     def dispatch(
         self, command: Command, count: int | None = None, arg: str | None = None
@@ -350,11 +354,6 @@ class BuildBananasApp(App):
             self.keys.last,
             tags,
         )
-
-    def refresh_top_bar(self) -> None:
-        waiting = sum(i.status == GATE_STATUS for i in self.issues.values())
-        running = sum(state == "running" for state in self.agents.values())
-        self.query_one(TopBar).show_counts(self.project, waiting, running)
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
         command_line = self.query_one(CommandLine)
@@ -443,7 +442,10 @@ class BuildBananasApp(App):
         self.move(direction * max(1, height // 2))
 
     def action_refresh(self) -> None:
-        self.run_worker(self.load_issues(), exclusive=True)
+        self.run_worker(self.load_issues(), group="issues", exclusive=True)
+        issue = self.highlighted_issue()
+        if issue:
+            self.reload_comments(issue)
 
     def action_approve(self) -> None:
         issue = self.highlighted_issue()
@@ -468,29 +470,18 @@ class BuildBananasApp(App):
         issue = self.highlighted_issue()
         if not issue:
             return
-        self.set_agent(issue.identifier, "queued")
+        self.store.set_job(issue.identifier, "queued")
         self.run_worker(
             self.run_agent(issue),
             group=f"agent-{issue.identifier}",
             exit_on_error=False,
         )
 
-    def set_agent(self, identifier: str, state: str | None) -> None:
-        if state:
-            self.agents[identifier] = state
-        else:
-            self.agents.pop(identifier, None)
-        self.board.set_agents(self.agents)
-        detail = self.detail
-        if detail.issue and detail.issue.identifier == identifier:
-            detail.set_agent(state)
-        self.refresh_top_bar()
-
     async def run_agent(self, issue: Issue) -> None:
         role = "builder" if issue.stage == "build" else "designer"
         try:
             async with self.slots:
-                self.set_agent(issue.identifier, "running")
+                self.store.set_job(issue.identifier, "running")
                 if role == "builder":
                     result = await self.build_stage(issue)
                 else:
@@ -508,23 +499,25 @@ class BuildBananasApp(App):
                 f"{issue.identifier} {issue.stage} ready for review (${result.cost_usd:.2f})"
             )
         finally:
-            self.set_agent(issue.identifier, None)
-        self.action_refresh()
+            self.store.set_job(issue.identifier, None)
+        self.run_worker(self.load_issues(), group="issues", exclusive=True)
+        self.reload_comments(issue, group=f"comments-{issue.identifier}")
 
     async def design_stage(self, issue: Issue) -> AgentResult:
-        comments = await fetch_comments(self.api_key, issue)
+        comments = await self.fetch_comments(issue)
         await self.mark_working(issue)
         return await run_design(self.repo or "", build_design_prompt(issue, comments))
 
     async def build_stage(self, issue: Issue) -> AgentResult:
-        design = await fetch_latest_handoff(self.api_key, issue, "designer")
+        comments = await self.fetch_comments(issue)
+        design = latest_handoff(comments, "designer")
         if not design:
             raise LinearError(f"{issue.identifier} has no design comment to build from")
-        comments = await fetch_comments(self.api_key, issue, handoffs=False)
+        feedback = [c for c in comments if not c.is_handoff]
         await self.mark_working(issue)
         worktree = await ensure_worktree(self.repo or "", issue.identifier)
         result = await run_build(
-            str(worktree.path), build_build_prompt(issue, comments, design)
+            str(worktree.path), build_build_prompt(issue, feedback, design)
         )
         return AgentResult(await handoff_text(worktree, result.text), result.cost_usd)
 
@@ -533,7 +526,7 @@ class BuildBananasApp(App):
             await set_status(self.api_key, issue, WORKING_STATUS)
 
     def highlighted_issue(self) -> Issue | None:
-        return self.board.issue
+        return self.store.selected_issue
 
     async def approve_issue(self, issue: Issue) -> None:
         try:
@@ -542,7 +535,7 @@ class BuildBananasApp(App):
             self.notify(str(error), title="Linear", severity="error", timeout=10)
             return
         self.notify(f"{issue.identifier} approved, now in {next_stage}")
-        await self.load_issues(select=issue.identifier)
+        await self.load_issues()
 
     async def reject_issue(self, issue: Issue, comment: str) -> None:
         try:
@@ -551,50 +544,76 @@ class BuildBananasApp(App):
             self.notify(str(error), title="Linear", severity="error", timeout=10)
             return
         self.notify(f"{issue.identifier} sent back to {issue.stage}")
-        await self.load_issues(select=issue.identifier)
+        self.reload_comments(issue, group=f"comments-{issue.identifier}")
+        await self.load_issues()
 
-    async def load_issues(self, select: str | None = None) -> None:
+    def load_cache(self) -> None:
+        cached = self.cache.load_issues()
+        if cached is None:
+            return
+        issues, saved_at = cached
+        self.store.set_issues(issues, "cached", saved_at)
+        self.run_worker(self.load_cached_comments(issues), group="cache")
+
+    async def load_cached_comments(self, issues: list[Issue]) -> None:
+        for issue in issues:
+            comments = await asyncio.to_thread(
+                self.cache.load_comments, issue.identifier
+            )
+            if comments is not None:
+                self.store.prime_comments(issue.identifier, comments)
+
+    def write_cache(self, write: Callable[[], None]) -> None:
+        try:
+            write()
+        except CacheError as error:
+            if not self.cache_warned:
+                self.cache_warned = True
+                self.notify(str(error), title="Cache", severity="warning", timeout=10)
+
+    async def load_issues(self) -> None:
+        self.store.start_refresh()
         try:
             issues = await fetch_issues(self.api_key, self.project)
         except LinearError as error:
+            self.store.end_refresh(str(error))
             self.notify(str(error), title="Linear", severity="error", timeout=10)
-            if not self.board.rows:
-                self.detail.show_summary(f"_Could not load tasks: {error}_")
             return
+        fetched_at = time.time()
+        self.store.set_issues(issues, "live", fetched_at)
+        self.store.end_refresh()
+        self.write_cache(lambda: self.cache.save_issues(issues, fetched_at))
 
-        self.issues = {issue.identifier: issue for issue in issues}
-        self.board.show(issues, self.agents, select)
-        self.refresh_top_bar()
+    async def fetch_comments(self, issue: Issue) -> list[Comment]:
+        """Always from Linear; the store and the cache take the fresh copy."""
+        comments = await fetch_comments(self.api_key, issue)
+        self.store.set_comments(issue.identifier, comments)
+        self.write_cache(lambda: self.cache.save_comments(issue.identifier, comments))
+        return comments
 
-    def on_board_highlighted(self, event: Board.Highlighted) -> None:
-        self.refresh_mode_line()
-        row = event.row
-        if isinstance(row, TaskRow):
-            issue = row.issue
-            self.detail.show_issue(issue, self.agents.get(issue.identifier))
-            self.run_worker(
-                partial(self.load_discussion, issue),
-                group="discussion",
-                exclusive=True,
-            )
-        elif row is not None:
-            self.detail.show_summary(self.stage_summary(row.stage))
-        else:
-            self.detail.show_summary(f"_No issues in **{self.project}**._")
-
-    def stage_summary(self, stage: str) -> str:
-        group = [i for i in self.issues.values() if i.stage == stage]
-        waiting = sum(i.status == GATE_STATUS for i in group)
-        running = sum(self.agents.get(i.identifier) == "running" for i in group)
-        return (
-            f"# {stage_name(stage)}\n\n"
-            f"{len(group)} tasks · {waiting} waiting for you · {running} running"
+    def reload_comments(self, issue: Issue, group: str = "discussion") -> None:
+        # The selected task shares one group, so moving on cancels the last fetch.
+        self.run_worker(
+            partial(self.load_discussion, issue), group=group, exclusive=True
         )
+
+    def on_store(self, event: Event) -> None:
+        if isinstance(event, SelectionChanged):
+            self.refresh_mode_line()
+            issue = self.highlighted_issue()
+            if issue:
+                self.reload_comments(issue)
 
     async def load_discussion(self, issue: Issue) -> None:
         try:
-            handoff, feedback = await fetch_discussion(self.api_key, issue)
+            await self.fetch_comments(issue)
         except LinearError as error:
-            self.detail.show_problem(issue.identifier, str(error))
-            return
-        self.detail.show_discussion(issue.identifier, handoff, feedback)
+            if issue.identifier in self.store.comments:
+                self.notify(
+                    f"{issue.identifier}: could not refresh comments: {error}",
+                    title="Linear",
+                    severity="warning",
+                    timeout=8,
+                )
+            else:
+                self.detail.show_problem(issue.identifier, str(error))

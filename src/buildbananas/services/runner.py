@@ -1,8 +1,9 @@
 import asyncio
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from buildbananas.core.models import Issue
+from buildbananas.core.models import Comment, Issue
 
 MAX_CONCURRENT_AGENTS = 3
 MAX_BUDGET_USD = "2"
@@ -47,8 +48,12 @@ class AgentResult:
     cost_usd: float
 
 
-def build_design_prompt(issue: Issue, comments: list[str]) -> str:
-    discussion = "\n\n".join(comments) or "(none)"
+def _discussion(comments: Sequence[Comment]) -> str:
+    return "\n\n".join(f"{c.author}: {c.body}" for c in comments) or "(none)"
+
+
+def build_design_prompt(issue: Issue, comments: Sequence[Comment]) -> str:
+    discussion = _discussion(comments)
     return (
         f"{DESIGN_BRIEF}\n\n"
         f"# Task {issue.identifier}: {issue.title}\n\n"
@@ -58,8 +63,8 @@ def build_design_prompt(issue: Issue, comments: list[str]) -> str:
     )
 
 
-def build_build_prompt(issue: Issue, comments: list[str], design: str) -> str:
-    discussion = "\n\n".join(comments) or "(none)"
+def build_build_prompt(issue: Issue, comments: Sequence[Comment], design: str) -> str:
+    discussion = _discussion(comments)
     return (
         f"{BUILD_BRIEF}\n\n"
         f"# Task {issue.identifier}: {issue.title}\n\n"

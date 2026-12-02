@@ -119,5 +119,11 @@ def badge(issue: Issue, agent: str | None, frame: int = 0) -> Badge:
     return Badge("○", "todo", issue.status.lower())
 
 
+def stage_of_key(key: str) -> str | None:
+    """The stage of a stage or closed row's key; None for a task."""
+    kind, _, stage = key.partition(":")
+    return stage if kind in ("stage", "closed") and stage else None
+
+
 def stage_name(stage: str) -> str:
     return "no stage" if stage == NO_STAGE else stage

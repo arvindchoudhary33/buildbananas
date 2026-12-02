@@ -24,7 +24,7 @@ APP = "app"
 class Context:
     issue: Issue | None = None
     repo: str | None = None
-    agents: Mapping[str, str] = field(default_factory=dict)
+    jobs: Mapping[str, str] = field(default_factory=dict)
 
 
 def _always(_: Context) -> str | None:
@@ -51,10 +51,8 @@ def _can_run(ctx: Context) -> str | None:
     issue = ctx.issue
     if not issue:
         return "No task selected"
-    if issue.identifier in ctx.agents:
-        return (
-            f"{issue.identifier} already has an agent ({ctx.agents[issue.identifier]})"
-        )
+    if issue.identifier in ctx.jobs:
+        return f"{issue.identifier} already has an agent ({ctx.jobs[issue.identifier]})"
     if not ctx.repo or not os.path.isdir(ctx.repo):
         return "Set BUILDBANANAS_REPO in .env to the project folder the agents should work in"
     if issue.stage not in ("design", "build"):

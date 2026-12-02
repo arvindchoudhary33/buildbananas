@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from buildbananas.core.models import Issue
+from buildbananas.core.models import Comment, Issue
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 
@@ -45,10 +45,14 @@ SAMPLE = [
 ]  # fmt: skip
 
 DISCUSSION = {
-    "PRE-336": (
-        "**[designer]**\n\n## Approach\n- Run each stage as a user service.",
-        ["**arvind:** Fire and forget, max 3."],
-    ),
+    "PRE-336": [
+        Comment(
+            "bot",
+            "**[designer]**\n\n## Approach\n- Run each stage as a user service.",
+            "2026-12-01T10:00:00Z",
+        ),
+        Comment("arvind", "Fire and forget, max 3.", "2026-12-01T11:00:00Z"),
+    ],
 }
 
 
@@ -60,15 +64,21 @@ def make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         async def fetch_issues(api_key: str, project: str) -> list[Issue]:
             return list(issues)
 
-        async def fetch_discussion(api_key: str, issue: Issue):
-            return DISCUSSION.get(issue.identifier, (None, []))
+        async def fetch_comments(api_key: str, issue: Issue) -> list[Comment]:
+            return list(DISCUSSION.get(issue.identifier, []))
 
         monkeypatch.setattr(app_module, "fetch_issues", fetch_issues)
-        monkeypatch.setattr(app_module, "fetch_discussion", fetch_discussion)
+        monkeypatch.setattr(app_module, "fetch_comments", fetch_comments)
         path = tmp_path / "keymap.toml"
         if keymap is not None:
             path.write_text(keymap, encoding="utf-8")
-        return BuildBananasApp("key", "Agent Workflow Harness", None, keymap_path=path)
+        return BuildBananasApp(
+            "key",
+            "Agent Workflow Harness",
+            None,
+            keymap_path=path,
+            cache_root=tmp_path / "cache",
+        )
 
     return make
 

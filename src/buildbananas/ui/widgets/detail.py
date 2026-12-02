@@ -6,7 +6,9 @@ from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.widgets import Markdown, Static
 
-from buildbananas.core.models import Issue
+from buildbananas.core.models import GATE_STATUS, Issue, split_discussion
+from buildbananas.state.store import Event, Store
+from buildbananas.ui.board_rows import stage_name, stage_of_key
 
 TABS = ("Task", "Handoff", "Comments", "Log")
 TASK, HANDOFF, COMMENTS, LOG = range(len(TABS))
@@ -26,7 +28,10 @@ def render_issue(issue: Issue, agent: str | None) -> str:
 
 
 class Detail(Vertical):
-    """Tabs for the selected task; the body is the focus target and scrolls."""
+    """Tabs for the selected row, drawn from the store; the body is the focus target and scrolls.
+
+    It redraws only when what it shows changes, so a refresh keeps the tab and the scroll position.
+    """
 
     ALLOW_MAXIMIZE = True
     COMPONENT_CLASSES: ClassVar[set[str]] = {
@@ -43,16 +48,16 @@ class Detail(Vertical):
     Detail > .detail--count { color: $warning; }
     """
 
-    def __init__(self, *, id: str | None = None) -> None:
+    def __init__(self, store: Store, project: str, *, id: str | None = None) -> None:
         super().__init__(id=id)
+        self.store = store
+        self.project = project
         self.tab = TASK
-        self.issue: Issue | None = None
-        self.agent: str | None = None
-        self.summary: str | None = "_Loading tasks..._"
-        self.handoff: str | None = None
-        self.feedback: list[str] = []
+        self.key: str | None = None
         self.problem: str | None = None
-        self.loading = False
+        self.bar: Text | None = None
+        self.source: str | None = None
+        self.scroll_home_pending = False
 
     def compose(self) -> ComposeResult:
         yield Static(id="detail-tabs", markup=False)
@@ -60,66 +65,84 @@ class Detail(Vertical):
             yield Markdown()
 
     def on_mount(self) -> None:
-        self.redraw(scroll_home=True)
+        self.unsubscribe = self.store.subscribe(self.on_store)
+        self.sync()
+
+    def on_unmount(self) -> None:
+        self.unsubscribe()
+
+    def on_store(self, _: Event) -> None:
+        self.sync()
 
     @property
     def body(self) -> VerticalScroll:
         return self.query_one("#detail-body", VerticalScroll)
 
-    def show_issue(self, issue: Issue, agent: str | None) -> None:
-        self.issue, self.agent, self.summary = issue, agent, None
-        self.handoff, self.feedback, self.problem = None, [], None
-        self.loading = True
-        self.redraw(scroll_home=True)
+    @property
+    def issue(self) -> Issue | None:
+        return self.store.selected_issue
 
-    def show_discussion(
-        self, identifier: str, handoff: str | None, feedback: list[str]
-    ) -> None:
-        if self.issue and self.issue.identifier == identifier:
-            self.handoff, self.feedback, self.loading = handoff, feedback, False
-            self.redraw(scroll_home=self.tab != TASK)
+    @property
+    def loading(self) -> bool:
+        issue = self.issue
+        return (
+            issue is not None
+            and issue.identifier not in self.store.comments
+            and self.problem is None
+        )
 
     def show_problem(self, identifier: str, problem: str) -> None:
-        if self.issue and self.issue.identifier == identifier:
-            self.problem, self.loading = problem, False
-            self.redraw(scroll_home=self.tab != TASK)
-
-    def show_summary(self, summary: str) -> None:
-        self.issue, self.agent, self.summary = None, None, summary
-        self.loading = False
-        self.redraw(scroll_home=True)
-
-    def set_agent(self, agent: str | None) -> None:
-        if self.issue and agent != self.agent:
-            self.agent = agent
-            self.redraw(scroll_home=False)
+        if self.key == identifier:
+            self.problem = problem
+            self.sync()
 
     def switch_tab(self, step: int) -> None:
         self.tab = (self.tab + step) % len(TABS)
-        self.redraw(scroll_home=True)
+        self.sync(scroll_home=True)
 
-    def redraw(self, scroll_home: bool) -> None:
-        self.query_one("#detail-tabs", Static).update(self.tab_bar())
+    def sync(self, scroll_home: bool = False) -> None:
+        if self.store.selected != self.key:
+            self.key = self.store.selected
+            self.problem = None
+            scroll_home = True
+        bar = self.tab_bar()
+        if bar != self.bar:
+            self.bar = bar
+            self.query_one("#detail-tabs", Static).update(bar)
+        source = self.content()
+        if source == self.source and not scroll_home:
+            return
+        self.source = source
+        # Kept until a render finishes: a newer render may replace the one that asked for it.
+        self.scroll_home_pending |= scroll_home
         # A callable, not a coroutine: a render replaced before it starts is never created.
-        self.run_worker(
-            partial(self.write, self.content(), scroll_home),
-            group="detail",
-            exclusive=True,
-        )
+        self.run_worker(partial(self.write, source), group="detail", exclusive=True)
 
-    async def write(self, source: str, scroll_home: bool) -> None:
+    async def write(self, source: str) -> None:
+        body = self.body
+        y = body.scroll_y
         await self.query_one(Markdown).update(source)
-        if scroll_home:
-            self.body.scroll_home(animate=False, immediate=True)
+        if self.scroll_home_pending:
+            self.scroll_home_pending = False
+            body.scroll_home(animate=False, immediate=True)
+        else:
+            body.scroll_to(y=y, animate=False, immediate=True)
+
+    def discussion(self) -> tuple[str | None, list[str]]:
+        issue = self.issue
+        comments = self.store.comments.get(issue.identifier, ()) if issue else ()
+        handoff, feedback = split_discussion(comments)
+        return handoff, [f"**{c.author}:** {c.body}" for c in feedback]
 
     def tab_bar(self) -> Text:
-        counts = {
-            HANDOFF: "●" if self.handoff else "",
-            COMMENTS: str(len(self.feedback)) if self.feedback else "",
-        }
         bar = Text(no_wrap=True, end="")
         if self.issue is None:
             return bar
+        handoff, feedback = self.discussion()
+        counts = {
+            HANDOFF: "●" if handoff else "",
+            COMMENTS: str(len(feedback)) if feedback else "",
+        }
         for index, name in enumerate(TABS):
             if index:
                 bar.append("   ")
@@ -133,16 +156,35 @@ class Detail(Vertical):
         return bar
 
     def content(self) -> str:
-        if self.issue is None:
-            return self.summary or ""
+        issue = self.issue
+        if issue is None:
+            return self.summary()
         if self.tab == TASK:
-            return render_issue(self.issue, self.agent)
+            return render_issue(issue, self.store.jobs.get(issue.identifier))
         if self.tab == LOG:
             return "_No job log yet._"
+        if self.problem and issue.identifier not in self.store.comments:
+            return f"_Could not load comments: {self.problem}_"
         if self.loading:
             return "_Loading comments..._"
-        if self.problem:
-            return f"_Could not load comments: {self.problem}_"
+        handoff, feedback = self.discussion()
         if self.tab == HANDOFF:
-            return self.handoff or "_No handoff yet._"
-        return SEPARATOR.join(self.feedback) or "_No comments._"
+            return handoff or "_No handoff yet._"
+        return SEPARATOR.join(feedback) or "_No comments._"
+
+    def summary(self) -> str:
+        stage = stage_of_key(self.key) if self.key else None
+        if stage is not None:
+            group = [i for i in self.store.issues.values() if i.stage == stage]
+            waiting = sum(i.status == GATE_STATUS for i in group)
+            running = sum(self.store.jobs.get(i.identifier) == "running" for i in group)
+            return (
+                f"# {stage_name(stage)}\n\n"
+                f"{len(group)} tasks · {waiting} waiting for you · {running} running"
+            )
+        sync = self.store.sync
+        if sync.source == "none":
+            if sync.error:
+                return f"_Could not load tasks: {sync.error}_"
+            return "_Loading tasks..._"
+        return f"_No issues in **{self.project}**._"

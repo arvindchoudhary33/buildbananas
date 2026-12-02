@@ -1,0 +1,124 @@
+"""Issues, jobs, comments and the selection, held once; listeners hear what changed.
+
+No Textual here: the UI subscribes, and later the job layer and the chat read the same state.
+"""
+
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, replace
+from typing import Literal
+
+from buildbananas.core.models import Comment, Issue
+
+Source = Literal["none", "cached", "live"]
+
+
+@dataclass(frozen=True)
+class IssuesChanged:
+    changed: frozenset[str]
+    removed: frozenset[str]
+
+
+@dataclass(frozen=True)
+class JobChanged:
+    identifier: str
+
+
+@dataclass(frozen=True)
+class CommentsChanged:
+    identifier: str
+
+
+@dataclass(frozen=True)
+class SelectionChanged:
+    key: str | None
+
+
+@dataclass(frozen=True)
+class SyncChanged:
+    pass
+
+
+Event = IssuesChanged | JobChanged | CommentsChanged | SelectionChanged | SyncChanged
+Listener = Callable[[Event], None]
+
+
+@dataclass(frozen=True)
+class Sync:
+    """Where the issues on screen came from, and how the last refresh went."""
+
+    source: Source = "none"
+    fetched_at: float | None = None
+    refreshing: bool = False
+    error: str | None = None
+
+
+class Store:
+    def __init__(self) -> None:
+        self.issues: dict[str, Issue] = {}
+        self.jobs: dict[str, str] = {}
+        self.comments: dict[str, tuple[Comment, ...]] = {}
+        self.selected: str | None = None
+        self.sync = Sync()
+        self._listeners: list[Listener] = []
+
+    def subscribe(self, listener: Listener) -> Callable[[], None]:
+        self._listeners.append(listener)
+        return lambda: self._listeners.remove(listener)
+
+    def _emit(self, event: Event) -> None:
+        for listener in list(self._listeners):
+            listener(event)
+
+    @property
+    def selected_issue(self) -> Issue | None:
+        return self.issues.get(self.selected) if self.selected else None
+
+    def set_issues(
+        self, issues: Iterable[Issue], source: Source, fetched_at: float
+    ) -> None:
+        new = {issue.identifier: issue for issue in issues}
+        changed = frozenset(
+            i for i, issue in new.items() if self.issues.get(i) != issue
+        )
+        removed = frozenset(self.issues.keys() - new.keys())
+        self.issues = new
+        self.sync = Sync(source, fetched_at, refreshing=self.sync.refreshing)
+        if changed or removed:
+            self._emit(IssuesChanged(changed, removed))
+        self._emit(SyncChanged())
+
+    def start_refresh(self) -> None:
+        self._set_sync(replace(self.sync, refreshing=True))
+
+    def end_refresh(self, error: str | None = None) -> None:
+        self._set_sync(replace(self.sync, refreshing=False, error=error))
+
+    def _set_sync(self, sync: Sync) -> None:
+        if sync != self.sync:
+            self.sync = sync
+            self._emit(SyncChanged())
+
+    def set_job(self, identifier: str, state: str | None) -> None:
+        if self.jobs.get(identifier) == state:
+            return
+        if state:
+            self.jobs[identifier] = state
+        else:
+            del self.jobs[identifier]
+        self._emit(JobChanged(identifier))
+
+    def set_comments(self, identifier: str, comments: Sequence[Comment]) -> None:
+        stored = tuple(comments)
+        if self.comments.get(identifier) != stored:
+            self.comments[identifier] = stored
+            self._emit(CommentsChanged(identifier))
+
+    def prime_comments(self, identifier: str, comments: Sequence[Comment]) -> None:
+        """Cached comments, kept only if nothing fresher arrived first."""
+        if identifier not in self.comments:
+            self.set_comments(identifier, comments)
+
+    def select(self, key: str | None) -> None:
+        if key != self.selected:
+            self.selected = key
+            self._emit(SelectionChanged(key))
