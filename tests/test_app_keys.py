@@ -17,12 +17,14 @@ from buildbananas.ui.app import (
     BuildBananasApp,
 )
 from buildbananas.ui.board_rows import DoneRow, GroupRow, TaskRow
+from buildbananas.ui.widgets import toast as toast_module
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
-from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
 from buildbananas.ui.widgets.decide_view import ActionLine, DecideView
 from buildbananas.ui.widgets.help_screen import HelpScreen
+from buildbananas.ui.widgets.question_line import QuestionLine
 from buildbananas.ui.widgets.status_line import StatusLine
+from buildbananas.ui.widgets.toast import ToastBar
 from buildbananas.ui.widgets.which_key import WhichKey
 
 MANY = [
@@ -59,12 +61,12 @@ def capture_notes(app: BuildBananasApp) -> list[str]:
     return notes
 
 
-def dialog(app: BuildBananasApp) -> ConfirmDialog | None:
-    return app.screen if isinstance(app.screen, ConfirmDialog) else None
+def dialog(app: BuildBananasApp) -> QuestionLine | None:
+    return app.question if app.question.is_open else None
 
 
 def question(app: BuildBananasApp) -> str:
-    return str(app.screen.query_one("#confirm-question", Static).render())
+    return str(app.question.query_one("#question-text", Static).render())
 
 
 def record_approvals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -230,7 +232,7 @@ async def test_status_line_tracks_state(make_app) -> None:
         assert line.endswith("? help")
 
 
-async def test_reject_asks_for_a_note_in_a_dialog(
+async def test_reject_asks_for_a_note_under_the_workspace(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent = record_rejects(monkeypatch)
@@ -241,7 +243,7 @@ async def test_reject_asks_for_a_note_in_a_dialog(
         await pilot.press("x")
         assert question(app) == "Send PRE-336 back to design with this note:"
         await pilot.press("j", "g", "x", "y")
-        assert app.screen.query_one(Input).value == "jgxy"
+        assert app.question.field.value == "jgxy"
         await pilot.press("escape")
         assert dialog(app) is None
         assert selected(board) == "PRE-336"
@@ -293,14 +295,22 @@ async def test_approve_asks_and_only_y_allows(
         assert approved == ["PRE-336"]
 
 
-async def test_dialog_sits_in_the_middle(make_app) -> None:
+async def test_the_question_sits_under_the_workspace(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("a")
-        box = app.screen.query_one("#confirm-box").region
-        assert abs((box.x + box.right) - 120) <= 1
-        assert abs((box.y + box.bottom) - 30) <= 1
+        await pilot.pause()
+        line = app.question.region
+        workspace = app.query_one("#right").region
+        assert (line.x, line.right) == (workspace.x, workspace.right)
+        assert line.bottom == app.query_one(StatusLine).region.y
+        await pilot.press("n")
+        await pilot.resize_terminal(80, 24)
+        await wait_for(pilot, lambda: app.screen.maximized is app.board)
+        await pilot.press("a")
+        await pilot.pause()
+        assert (app.question.region.x, app.question.region.width) == (0, 80)
 
 
 async def test_command_line_commands_ask_too(
@@ -895,20 +905,22 @@ async def test_ctrl_bracket_closes_the_help_and_the_question(make_app) -> None:
         assert notes == [CANCELLED]
 
 
-async def test_a_click_on_a_toast_that_just_went_away_is_ignored(make_app) -> None:
+async def test_a_click_on_a_widget_that_just_went_away_is_ignored(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # https://github.com/Textualize/textual/issues/6643: the screen map keeps a
     # removed widget until the next redraw, and a click on it used to crash.
+    # A redraw can come any time, so the map is made to answer with one.
     app = make_app()
-    async with app.run_test(size=(120, 36), notifications=True) as pilot:
+    async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause()
-        app.notify("boom", severity="error", timeout=30)
-        await wait_for(pilot, lambda: bool(app.screen.query("Toast")))
-        toast = app.screen.query_one("Toast")
-        x, y = toast.region.x + 5, toast.region.y + 1
-        await toast.remove()
-        assert app.screen.get_widget_and_offset_at(x, y)[0] is toast
+        gone = Static("gone")
+        assert not gone.is_attached
+        screen = app.screen
+        monkeypatch.setattr(screen, "get_widget_and_offset_at", lambda *_: (gone, None))
+        monkeypatch.setattr(screen, "get_widget_at", lambda *_: (gone, None))
         down = events.MouseDown(
-            None, x, y, 0, 0, 1, False, False, False, screen_x=x, screen_y=y
+            None, 5, 5, 0, 0, 1, False, False, False, screen_x=5, screen_y=5
         )
         await app.on_event(down)
         await pilot.pause()
@@ -1048,3 +1060,39 @@ async def test_ctrl_n_and_ctrl_p_move_between_matches_while_typing(make_app) -> 
         await pilot.press("enter")
         assert selected(board) == "PRE-371"
         assert app.focused_pane() == "board"
+
+
+async def test_one_toast_at_a_time_and_a_problem_waits_for_a_key(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(toast_module, "DONE_SECONDS", 0.05)
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        toasts = app.query_one(ToastBar)
+        app.notify("first")
+        app.notify("second")
+        assert (toasts.display, toasts.message) == (True, "second")
+        await wait_for(pilot, lambda: not toasts.display)
+        app.notify("boom", severity="error")
+        await pilot.pause(0.1)
+        assert toasts.sticky
+        await pilot.press("j")
+        assert not toasts.display
+        await pilot.press("s")
+        assert toasts.sticky and "BUILDBANANAS_REPO" in toasts.message
+
+
+async def test_a_job_that_ends_says_how_to_open_it(make_app) -> None:
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        done = job("PRE-304", "done", "build")
+        done.state.cost_usd = 1.5
+        app.notify_ended(done)
+        assert notes[-1] == "PRE-304 build ready ($1.50) · n to open"
+        app.notify_ended(replace(job("PRE-364", "failed"), error="died"))
+        assert notes[-1] == "The designer on PRE-364 died · n to open"
+        app.notify_ended(replace(job("PRE-364", "failed"), error="cancelled"))
+        assert notes[-1] == "The designer on PRE-364 stopped: cancelled"

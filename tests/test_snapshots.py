@@ -92,6 +92,17 @@ def test_decide_a_running_agent(
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
 
 
+def test_a_question_under_the_workspace(make_app, snap_compare) -> None:
+    app = make_app()
+    keys = ("x", *"needs a test")
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
+
+
+def test_a_warning_toast(make_app, snap_compare) -> None:
+    app = make_app()
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "s"))
+
+
 def test_handoff_tab_in_detail(make_app, snap_compare) -> None:
     app = make_app()
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "l", "L", "L"))
@@ -176,6 +187,8 @@ def chat_with_a_reply(app: BuildBananasApp, monkeypatch: pytest.MonkeyPatch):
         await pilot.press("c")
         await wait_for(pilot, lambda: dock.state == "open")
         await pilot.press(*"why", "space", *"two", "space", *"files", "escape", "enter")
+        # The app sends from a worker; the reply waits until the client has the message.
+        await wait_for(pilot, lambda: bool(clients[-1].sent))
         clients[-1].push(
             text(
                 "Because the **engine** has no Textual import, so it is tested alone."

@@ -14,10 +14,11 @@ from typing import ClassVar
 from textual import events, on
 from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.containers import Horizontal, Vertical
+from textual.notifications import SeverityLevel
 from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import Input
+from textual.widgets import Input, Static
 
 from buildbananas.core.commands import (
     BOARD,
@@ -94,10 +95,11 @@ from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.chat_dock import ChatDock
 from buildbananas.ui.widgets.chat_input import ChatInput
 from buildbananas.ui.widgets.command_line import CommandLine
-from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
 from buildbananas.ui.widgets.detail import Detail
 from buildbananas.ui.widgets.help_screen import HelpScreen, help_sections
+from buildbananas.ui.widgets.question_line import QuestionLine
 from buildbananas.ui.widgets.status_line import StatusLine
+from buildbananas.ui.widgets.toast import ToastBar
 from buildbananas.ui.widgets.which_key import WhichKey
 
 WHICH_KEY_DELAY = 0.35
@@ -109,7 +111,7 @@ CTRL_BRACKET = "ctrl+left_square_bracket"
 PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body", CHAT: "#chat-input"}
 
 Handler = Callable[[int | None, str | None], None]
-CANCELLED = "Cancelled: nothing changed"
+CANCELLED = "Nothing changed"
 
 
 @dataclass(frozen=True)
@@ -193,7 +195,7 @@ class ConsoleHost:
 
 class BuildBananasApp(App):
     TITLE = "buildbananas"
-    ALLOW_IN_MAXIMIZED_VIEW: ClassVar[str] = "#status, WhichKey"
+    ALLOW_IN_MAXIMIZED_VIEW: ClassVar[str] = "#status, WhichKey, ToastBar"
     ESCAPE_TO_MINIMIZE: ClassVar[bool] = False
     CSS = """
     Screen { layers: base overlay; color: $text-normal; }
@@ -214,6 +216,9 @@ class BuildBananasApp(App):
         height: 1fr;
     }
     #status { dock: bottom; height: auto; }
+    #question-row { height: auto; display: none; }
+    #panes *:disabled { opacity: 1; }
+    #question-gap { width: 36%; }
     """
 
     def __init__(
@@ -350,6 +355,7 @@ class BuildBananasApp(App):
         self._key_timers: list[Timer] = []
         self._which_key_options: tuple[Option, ...] = ()
         self._return_pane = BOARD
+        self._question_pane = BOARD
         self._filter_before = Filter()
         self._pane: str | None = None
         self.zoomed = False
@@ -362,9 +368,30 @@ class BuildBananasApp(App):
                 yield Detail(self.store, self.project, self.key_for, id=DETAIL)
                 yield self.chat_dock
         yield WhichKey()
+        yield ToastBar()
         with Vertical(id="status"):
+            # Lined up under the workspace, as the question is about what it shows.
+            with Horizontal(id="question-row"):
+                yield Static(id="question-gap")
+                yield QuestionLine()
             yield StatusLine(self.store)
             yield CommandLine()
+
+    @property
+    def question(self) -> QuestionLine:
+        return self.query_one(QuestionLine)
+
+    def notify(
+        self,
+        message: str,
+        *,
+        title: str = "",
+        severity: SeverityLevel = "information",
+        timeout: float | None = None,
+        markup: bool = True,
+    ) -> None:
+        """One toast at a time, timed by its kind; a message says it all, without a title."""
+        self.query_one(ToastBar).show(message, severity)
 
     @property
     def board(self) -> Board:
@@ -388,7 +415,7 @@ class BuildBananasApp(App):
         self.board.border_title = self.project
         self.store.subscribe(self.on_store)
         for error in self.keymap_errors:
-            self.notify(error, title="Keymap", severity="warning", timeout=15)
+            self.notify(error, severity="warning")
         self.narrow = self.size.width < NARROW_WIDTH
         self.restore_view()
         self.refresh_status_line()
@@ -452,12 +479,16 @@ class BuildBananasApp(App):
             isinstance(event, events.Key)
             and not event.is_forwarded
             and not isinstance(self.screen, ModalScreen)
-            and self.handle_key(event)
         ):
-            self.app_focus = True
-            event.stop()
-            event.prevent_default()
-            return
+            toasts = self.query_one(ToastBar)
+            if toasts.sticky:
+                toasts.hide()
+            question = self.question
+            if question.take_key(event) if question.is_open else self.handle_key(event):
+                self.app_focus = True
+                event.stop()
+                event.prevent_default()
+                return
         if isinstance(event, events.MouseEvent) and self.hits_removed_widget(event):
             return
         await super().on_event(event)
@@ -537,7 +568,7 @@ class BuildBananasApp(App):
         context = self.context()
         problem = command.available(context)
         if problem:
-            self.notify(problem, severity="warning", timeout=8)
+            self.notify(problem, severity="warning")
             return
         if command.confirm and not answered:
             self.ask(command, context, count, arg)
@@ -551,18 +582,38 @@ class BuildBananasApp(App):
         issue = context.issue
         question = Question(command, issue.identifier if issue else None, count, arg)
         wants_note = bool(command.arg) and arg is None
-        dialog = ConfirmDialog(
+        self.open_question(
             command.description.capitalize(),
             command.confirm(context, None if wants_note else arg),
             wants_note,
+            partial(self.answered, question),
         )
+
+    def open_question(
+        self,
+        title: str,
+        text: str,
+        wants_note: bool,
+        on_answer: Callable[[str | None], None],
+    ) -> None:
+        self._question_pane = self.focused_pane() or BOARD
+        # Clicks wait too, so the question stays about the task it names.
+        self.query_one("#panes").disabled = True
         self.keys.enter(Mode.CONFIRM)
+        self.query_one("#question-row").display = True
+        self.question.ask(title, text, wants_note, on_answer)
         self.refresh_status_line()
-        self.push_screen(dialog, partial(self.answered, question))
+
+    def close_question(self) -> None:
+        self.query_one("#question-row").display = False
+        self.query_one("#panes").disabled = False
+        self.keys.enter(Mode.NORMAL)
+        # The note field had the focus; give it back to where you were.
+        self.pane_target(self._question_pane).focus()
+        self.refresh_status_line()
 
     def answered(self, question: Question, reply: str | None) -> None:
-        self.keys.enter(Mode.NORMAL)
-        self.refresh_status_line()
+        self.close_question()
         self.call_later(self.show_console_question)
         if reply is None:
             self.notify(CANCELLED)
@@ -572,7 +623,6 @@ class BuildBananasApp(App):
             self.notify(
                 f"The selected task changed. {CANCELLED}",
                 severity="warning",
-                timeout=8,
             )
             return
         self.dispatch(
@@ -654,7 +704,7 @@ class BuildBananasApp(App):
         try:
             command, arg = resolve(COMMANDS, event.value)
         except CommandLineError as error:
-            self.notify(str(error), severity="error", timeout=8)
+            self.notify(str(error), severity="error")
             return
         self.dispatch(command, arg=arg)
 
@@ -737,6 +787,8 @@ class BuildBananasApp(App):
             self.screen.maximize(self.query_one(f"#{pane}"), container=False)
         else:
             self.screen.minimize()
+        # One pane fills the window, so the question spans it too.
+        self.query_one("#question-gap").display = self.screen.maximized is None
         self.refresh_status_line()
 
     def escape(self) -> None:
@@ -832,10 +884,10 @@ class BuildBananasApp(App):
         try:
             warning = await self.started(issue)
         except JobControlError as error:
-            self.notify(str(error), title="Agent", severity="error", timeout=15)
+            self.notify(str(error), severity="error")
             return
         if warning:
-            self.notify(warning, title="Agent", severity="warning", timeout=15)
+            self.notify(warning, severity="warning")
 
     async def started(self, issue: Issue) -> str | None:
         """Start the stage agent; returns a warning to show, if any."""
@@ -856,7 +908,7 @@ class BuildBananasApp(App):
         try:
             self.notify(await self.stopped(identifier, reason))
         except JobControlError as error:
-            self.notify(str(error), title="Agent", severity="error", timeout=15)
+            self.notify(str(error), severity="error")
 
     async def stopped(self, identifier: str, reason: str) -> str:
         self.stopping.add(identifier)
@@ -885,7 +937,7 @@ class BuildBananasApp(App):
         except JobControlError as error:
             if not self.poll_warned:
                 self.poll_warned = True
-                self.notify(str(error), title="Agent", severity="error", timeout=15)
+                self.notify(str(error), severity="error")
         finally:
             self.polling = False
 
@@ -909,9 +961,7 @@ class BuildBananasApp(App):
         except LinearError as error:
             self.notify(
                 f"Could not record in Linear that the agent on {identifier} died: {error}",
-                title="Linear",
                 severity="error",
-                timeout=15,
             )
             return
         self.run_worker(self.load_issues(), group="issues", exclusive=True)
@@ -954,16 +1004,16 @@ class BuildBananasApp(App):
     def notify_ended(self, job: Job) -> None:
         state = job.state
         cost = f" (${state.cost_usd:.2f})" if state.cost_usd is not None else ""
+        role = "builder" if state.stage == "build" else "designer"
+        opens = f" · {key} to open" if (key := self.key_for("next_decision")) else ""
         if job.status == "done":
-            self.notify(f"{state.identifier} {state.stage} ready for review{cost}")
+            self.notify(f"{state.identifier} {state.stage} ready{cost}{opens}")
         elif (job.error or "").startswith(STOPPED):
-            self.notify(f"{state.identifier}: {job.error}{cost}", title="Agent")
+            self.notify(f"The {role} on {state.identifier} stopped: {job.error}{cost}")
         else:
             self.notify(
-                f"{state.identifier}: {job.error}{cost}",
-                title="Agent",
+                f"The {role} on {state.identifier} {job.error}{cost}{opens}",
                 severity="error",
-                timeout=15,
             )
 
     def open_chat(self) -> None:
@@ -979,7 +1029,6 @@ class BuildBananasApp(App):
                 f"{dock.name.capitalize()} is still answering: "
                 "stop it with Esc in the chat, or wait",
                 severity="warning",
-                timeout=8,
             )
             return
         self.close_chat()
@@ -1006,7 +1055,6 @@ class BuildBananasApp(App):
                 f"{dock.name.capitalize()} is still answering: "
                 "stop it with Esc in the chat, or wait",
                 severity="warning",
-                timeout=8,
             )
             return
         self.close_chat()
@@ -1053,21 +1101,18 @@ class BuildBananasApp(App):
         if (
             not self.console_questions
             or self.keys.mode is not Mode.NORMAL
+            or self.question.is_open
             or isinstance(self.screen, ModalScreen)
         ):
             return False
         title, question, answer = self.console_questions.popleft()
-        self.keys.enter(Mode.CONFIRM)
-        self.refresh_status_line()
-        self.push_screen(
-            ConfirmDialog(title, question, False),
-            partial(self.console_answered, answer),
+        self.open_question(
+            title, question, False, partial(self.console_answered, answer)
         )
         return True
 
     def console_answered(self, answer: asyncio.Future[bool], reply: str | None) -> None:
-        self.keys.enter(Mode.NORMAL)
-        self.refresh_status_line()
+        self.close_question()
         if not answer.done():
             answer.set_result(reply is not None)
         if reply is None:
@@ -1146,7 +1191,7 @@ class BuildBananasApp(App):
             return
         problem = dock.problem()
         if problem or dock.session is None:
-            self.notify(problem or "", severity="warning", timeout=8)
+            self.notify(problem or "", severity="warning")
             return
         field.clear()
         dock.said(text)
@@ -1161,7 +1206,7 @@ class BuildBananasApp(App):
         try:
             await session.send(text)
         except ChatError as error:
-            self.notify(str(error), title="Chat", severity="error", timeout=10)
+            self.notify(str(error), severity="error")
             if dock.session is session and not field.text:
                 field.text = text
             return
@@ -1179,7 +1224,7 @@ class BuildBananasApp(App):
         try:
             await session.interrupt()
         except ChatError as error:
-            self.notify(str(error), title="Chat", severity="error", timeout=10)
+            self.notify(str(error), severity="error")
 
     def finalize_chat(self) -> None:
         dock = self.chat_dock
@@ -1189,13 +1234,12 @@ class BuildBananasApp(App):
             return
         problem = dock.problem()
         if problem or dock.session is None:
-            self.notify(problem or "", severity="warning", timeout=8)
+            self.notify(problem or "", severity="warning")
             return
         if dock.busy:
             self.notify(
                 "The chat is still answering: wait, or stop it with Esc",
                 severity="warning",
-                timeout=8,
             )
             return
         dock.asked_for_final()
@@ -1211,7 +1255,7 @@ class BuildBananasApp(App):
         except ChatError as error:
             if self.chat_dock.session is session:
                 self.chat_dock.finalizing = False
-            self.notify(str(error), title="Chat", severity="error", timeout=10)
+            self.notify(str(error), severity="error")
             return
         self.chat_dock.refresh_header()
 
@@ -1254,7 +1298,7 @@ class BuildBananasApp(App):
         elif identifier in self.store.busy:
             problem = f"{identifier} has an agent running"
         if problem or issue is None:
-            self.notify(f"{problem}. Nothing was posted.", severity="error", timeout=10)
+            self.notify(f"{problem}. Nothing was posted.", severity="error")
             return
         role = "builder" if stage == "build" else "designer"
         try:
@@ -1269,11 +1313,10 @@ class BuildBananasApp(App):
                 f"{identifier}: the worktree has no uncommitted changes, "
                 "so there is no build to hand off. Nothing was posted.",
                 severity="error",
-                timeout=10,
             )
             return
         except (WorktreeError, LinearError) as error:
-            self.notify(str(error), title="Linear", severity="error", timeout=10)
+            self.notify(str(error), severity="error")
             return
         dock = self.chat_dock
         if dock.identifier == identifier and dock.final == final:
@@ -1310,9 +1353,7 @@ class BuildBananasApp(App):
             self.notify("This terminal cannot hand over to an editor", severity="error")
             return
         except (OSError, ValueError) as error:
-            self.notify(
-                f"Could not run {editor}: {error}", severity="error", timeout=10
-            )
+            self.notify(f"Could not run {editor}: {error}", severity="error")
             return
         finally:
             path.unlink(missing_ok=True)
@@ -1341,7 +1382,7 @@ class BuildBananasApp(App):
         try:
             done = await action
         except LinearError as error:
-            self.notify(str(error), title="Linear", severity="error", timeout=10)
+            self.notify(str(error), severity="error")
             return
         self.notify(done + (self.after_decision(decided) if decided else ""))
 
@@ -1391,7 +1432,7 @@ class BuildBananasApp(App):
         except WriteError as error:
             if not self.write_warned:
                 self.write_warned = True
-                self.notify(str(error), title="Disk", severity="warning", timeout=10)
+                self.notify(str(error), severity="warning")
 
     async def load_issues(self) -> None:
         self.store.start_refresh()
@@ -1399,7 +1440,7 @@ class BuildBananasApp(App):
             issues = await fetch_issues(self.api_key, self.project)
         except LinearError as error:
             self.store.end_refresh(str(error))
-            self.notify(str(error), title="Linear", severity="error", timeout=10)
+            self.notify(str(error), severity="error")
             return
         fetched_at = time.time()
         self.store.set_issues(issues, "live", fetched_at)
@@ -1433,9 +1474,7 @@ class BuildBananasApp(App):
             if issue.identifier in self.store.comments:
                 self.notify(
                     f"{issue.identifier}: could not refresh comments: {error}",
-                    title="Linear",
                     severity="warning",
-                    timeout=8,
                 )
             else:
                 self.detail.show_problem(issue.identifier, str(error))
