@@ -71,6 +71,25 @@ DISCUSSION = {
         ),
         Comment("arvind", "Fire and forget, max 3.", "2026-12-01T11:00:00Z"),
     ],
+    "PRE-304": [
+        Comment(
+            "bot",
+            "**[builder]**\n\n"
+            "Added a first-run setup screen that asks for the repo path and the "
+            "Linear project, saves them to config.toml and reloads the board.\n\n"
+            "**Worktree:** `/home/me/.buildbananas-worktrees/PRE-304`\n"
+            "**Branch:** `bb/PRE-304`\n\n"
+            "**Checks:** ruff check ok; ruff format ok; pytest 421 passed ok\n\n"
+            "```\n M src/buildbananas/ui/app.py\n```\n\n"
+            "| File | + | - |\n|---|--:|--:|\n"
+            "| `ui/widgets/setup.py` | 148 | 0 |\n"
+            "| `core/settings.py` | 31 | 6 |\n"
+            "| `ui/app.py` | 22 | 3 |\n"
+            "| `tests/test_setup.py` | 96 | 0 |\n\n"
+            "```fish\ngit commit -m 'feat(setup): add a first-run project setup screen'\n```",
+            "2026-12-01T12:00:00Z",
+        ),
+    ],
     "PRE-371": [
         Comment(
             "bot",

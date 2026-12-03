@@ -1,0 +1,135 @@
+"""The data behind the build and running cards: checks, changed files and recent tool calls."""
+
+import json
+import subprocess
+from pathlib import Path
+
+from buildbananas.core.build_report import (
+    Check,
+    FileChange,
+    changes_of,
+    changes_table,
+    checks_of,
+    parse_checks,
+)
+from buildbananas.core.jobs import Activity, JobState, activity
+from buildbananas.services import jobs as jobs_module
+from buildbananas.services.worktree import Worktree, file_changes, handoff_text
+from buildbananas.state import job_files
+
+
+def test_checks_say_ok_or_fail_last() -> None:
+    assert parse_checks("ruff check ok; ruff format FAIL; pytest 3 passed; mypy") == (
+        Check("ruff check", True),
+        Check("ruff format", False),
+        Check("pytest 3", True),
+        Check("mypy", None),
+    )
+    assert parse_checks("  ;  ") == ()
+    assert checks_of("x\n**Checks:** a ok\n**Checks:** b fail\n") == (
+        Check("b", False),
+    )
+    assert checks_of("no checks here") == ()
+
+
+def test_the_changes_table_reads_back() -> None:
+    changes = [FileChange("ui/app.py", 22, 3), FileChange("logo.png", None, None)]
+    assert changes_of(f"Summary\n\n{changes_table(changes)}\n\nmore") == tuple(changes)
+    assert changes_of("no table") == ()
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def repo_with_changes(tmp_path: Path) -> Path:
+    git(tmp_path, "init", "-q")
+    (tmp_path / "kept.py").write_text("a\nb\nc\n")
+    (tmp_path / "old name.py").write_text("x\n" * 20)
+    (tmp_path / "ignored.log").write_text("noise\n")
+    (tmp_path / ".gitignore").write_text("*.log\n")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-q", "-m", "start")
+    (tmp_path / "kept.py").write_text("a\nB\nc\nd\n")
+    git(tmp_path, "mv", "old name.py", "new name.py")
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "new.py").write_text("one\ntwo")
+    (tmp_path / "blob.bin").write_bytes(b"\0\1\2")
+    return tmp_path
+
+
+async def test_file_changes_count_lines_and_new_files(tmp_path: Path) -> None:
+    changes = await file_changes(repo_with_changes(tmp_path))
+    assert sorted(changes, key=lambda c: c.path) == [
+        FileChange("blob.bin", None, None),
+        FileChange("kept.py", 2, 1),
+        FileChange("new name.py", 0, 0),
+        FileChange("pkg/new.py", 2, 0),
+    ]
+
+
+async def test_the_build_handoff_carries_checks_and_changes(tmp_path: Path) -> None:
+    repo = repo_with_changes(tmp_path)
+    text = await handoff_text(
+        Worktree(repo, "bb/PRE-1"),
+        "Changed things.\nCHECKS: ruff check ok; ruff format ok\nCOMMIT: feat: x",
+    )
+    assert text.startswith("Changed things.\n\n**Worktree:**")
+    assert "CHECKS:" not in text and "COMMIT:" not in text
+    assert checks_of(text) == (Check("ruff check", True), Check("ruff format", True))
+    assert FileChange("kept.py", 2, 1) in changes_of(text)
+    assert "git commit -m 'feat: x'" in text
+
+
+def event(at: float, *tools: tuple[str, str]) -> str:
+    content = [{"type": "tool_use", "name": n, "input": i} for n, i in tools]
+    return json.dumps({"at": at, "type": "assistant", "content": content})
+
+
+def test_activity_is_the_latest_tool_calls_first() -> None:
+    lines = [
+        event(1.0, ("Read", "a.py")),
+        "not json",
+        json.dumps({"at": 2.0, "type": "user", "tool_results": 1}),
+        event(3.0, ("Grep", "x"), ("Edit", "b.py")),
+        json.dumps({"at": 4.0, "type": "assistant", "content": [{"type": "text"}]}),
+    ]
+    assert activity(lines, limit=2) == (
+        Activity("Edit", "b.py", 3.0),
+        Activity("Grep", "x", 3.0),
+    )
+    assert activity([]) == ()
+
+
+def write_events(root: Path, identifier: str, lines: list[str]) -> Path:
+    path = job_files.job_folder(root, identifier) / job_files.EVENTS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{line}\n" for line in lines))
+    return path
+
+
+def test_the_event_tail_drops_a_cut_line(tmp_path: Path, monkeypatch) -> None:
+    lines = [event(float(n), ("Read", f"{n}.py")) for n in range(10)]
+    write_events(tmp_path, "PRE-1", lines)
+    assert job_files.load_event_tail(tmp_path, "PRE-1") == lines
+    monkeypatch.setattr(job_files, "EVENTS_TAIL_BYTES", len(lines[-1]) * 2)
+    assert job_files.load_event_tail(tmp_path, "PRE-1") == lines[-1:]
+    assert job_files.load_event_tail(tmp_path, "PRE-2") == []
+
+
+async def test_read_jobs_adds_what_a_job_did_last(tmp_path: Path) -> None:
+    state = JobState("PRE-1", "build", "failed", 1, 0.0, error="died")
+    job_files.save_state(tmp_path, state)
+    path = write_events(tmp_path, "PRE-1", [event(5.0, ("Bash", "uv run pytest"))])
+    jobs = await jobs_module.read_jobs(tmp_path, 10)
+    assert jobs["PRE-1"].activity == (Activity("Bash", "uv run pytest", 5.0),)
+    with path.open("a") as events:
+        events.write(event(6.0, ("Edit", "a.py")) + "\n")
+    jobs = await jobs_module.read_jobs(tmp_path, 10)
+    assert jobs["PRE-1"].activity[0] == Activity("Edit", "a.py", 6.0)

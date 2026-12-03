@@ -40,7 +40,8 @@ BUILD_BRIEF = """You are the builder in a staged workflow. Implement the approve
 - Before you finish, run the checks you are allowed to run (uvx ruff check ., uvx ruff format --check .) and fix what they report.
 - Do not commit, push or switch branches. The user commits.
 - If the design is unclear, make the smallest sensible choice and say so in your summary.
-Reply with a short summary of what you changed and how you checked it. End with one last line in this form, with a real commit subject:
+Reply with a short summary of what you changed and how you checked it. End with two last lines in this form: each check you ran with ok or fail, then a real commit subject:
+CHECKS: ruff check ok; ruff format ok
 COMMIT: feat(build): run the build stage in a git worktree"""
 
 

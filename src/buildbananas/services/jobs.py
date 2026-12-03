@@ -12,13 +12,15 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
-from buildbananas.core.jobs import DIED, Job, classify
+from buildbananas.core.jobs import DIED, Activity, Job, activity, classify
 from buildbananas.core.models import Issue
 from buildbananas.state.files import WriteError
 from buildbananas.state.job_files import (
     CANCEL_FILE,
     STATE_FILE,
+    events_stamp,
     job_folder,
+    load_event_tail,
     load_state,
     load_states,
     save_state,
@@ -107,10 +109,34 @@ async def read_jobs(root: Path, stall_minutes: int) -> dict[str, Job]:
             if state:
                 states[identifier] = state
     now = time.time()
-    return {
+    jobs = {
         identifier: classify(state, alive.get(identifier, False), now, stall_minutes)
         for identifier, state in states.items()
     }
+    for identifier, job in jobs.items():
+        # A job that ended well has nothing left to show; the others show what they did last.
+        if job.status != "done":
+            calls = await asyncio.to_thread(_activity_of, root, identifier)
+            jobs[identifier] = replace(job, activity=calls)
+    return jobs
+
+
+# Events files only grow while their job runs, so each is read again only when it changed.
+_activity_cache: dict[
+    tuple[Path, str], tuple[tuple[int, int], tuple[Activity, ...]]
+] = {}
+
+
+def _activity_of(root: Path, identifier: str) -> tuple[Activity, ...]:
+    stamp = events_stamp(root, identifier)
+    if stamp is None:
+        return ()
+    cached = _activity_cache.get((root, identifier))
+    if cached and cached[0] == stamp:
+        return cached[1]
+    calls = activity(load_event_tail(root, identifier))
+    _activity_cache[(root, identifier)] = (stamp, calls)
+    return calls
 
 
 async def settle_death(root: Path, job: Job) -> Job:

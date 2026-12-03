@@ -3,6 +3,8 @@
 Pure: the files are read in `state/job_files.py` and systemd is asked in `services/jobs.py`.
 """
 
+import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -17,6 +19,7 @@ WORKING: tuple[JobStatus, ...] = ("running", "stalled")
 # Errors of jobs stopped on purpose: by the user, or by the TUI after Linear moved on.
 STOPPED = ("cancelled", "superseded")
 DIED = "died"
+ACTIVITY_LIMIT = 5
 
 
 @dataclass
@@ -44,11 +47,20 @@ class JobState:
 
 
 @dataclass(frozen=True)
+class Activity:
+    tool: str
+    summary: str
+    at: float
+
+
+@dataclass(frozen=True)
 class Job:
     state: JobState
     status: JobStatus
     error: str | None = None
     quiet_seconds: float | None = None
+    # The latest tool calls, newest first.
+    activity: tuple[Activity, ...] = ()
 
     @property
     def active(self) -> bool:
@@ -69,6 +81,29 @@ def classify(state: JobState, alive: bool, now: float, stall_minutes: int) -> Jo
     if quiet > stall_minutes * 60 or heartbeat_age > HEARTBEAT_STALE_SECONDS:
         return Job(state, "stalled", quiet_seconds=quiet)
     return Job(state, "running")
+
+
+def activity(lines: Iterable[str], limit: int = ACTIVITY_LIMIT) -> tuple[Activity, ...]:
+    """The latest tool calls in `events.jsonl` lines, newest first; bad lines are skipped."""
+    calls: list[Activity] = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "assistant":
+            continue
+        at = event.get("at")
+        for block in event.get("content") or ():
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                calls.append(
+                    Activity(
+                        str(block.get("name") or "?"),
+                        str(block.get("input") or ""),
+                        at if isinstance(at, float | int) else 0.0,
+                    )
+                )
+    return tuple(reversed(calls[-limit:]))
 
 
 def superseded(job: Job, issue: Issue | None) -> str | None:

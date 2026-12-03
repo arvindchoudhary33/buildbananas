@@ -75,7 +75,8 @@ Reply with the design only."""
 
 FINAL_BUILD = f"""Write the final build summary now: a short summary of what was changed in the worktree and how it was checked.
 Then a short ## {CHANGES_SECTION} section: what this chat changed, and why.
-Do not change any files for this reply. End with one last line in this form, with a real commit subject:
+Do not change any files for this reply. End with two last lines in this form: each check you ran with ok or fail, then a real commit subject:
+CHECKS: ruff check ok; ruff format ok
 COMMIT: feat(build): run the build stage in a git worktree"""
 
 

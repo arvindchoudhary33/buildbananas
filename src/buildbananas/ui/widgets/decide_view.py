@@ -7,10 +7,13 @@ from rich.table import Table
 from rich.text import Text
 from textual.widgets import Static
 
-from buildbananas.ui.decide import Card, Section
+from buildbananas.core.build_report import FileChange
+from buildbananas.ui.decide import MINUS, Card, Section, Step
 
 TONES = ("bright", "normal", "muted", "review", "work", "error", "accent", "faint")
 SIGNAL_GAP = "    "
+BAR_CELLS = 16
+BAR = "━"
 ACTION_GAP = "   "
 
 
@@ -98,6 +101,12 @@ class DecideView(Toned):
                 Text(signal.text, self.tone(signal.tone)) for signal in card.signals
             )
             parts += [Text(), signals]
+        if card.steps:
+            parts += [
+                Text(),
+                Text(card.steps_label, self.tone("muted")),
+                self.steps(card.steps),
+            ]
         if card.note:
             parts += [
                 Text(),
@@ -126,12 +135,54 @@ class DecideView(Toned):
                 )
         return table
 
-    def value(self, section: Section) -> Text | Chips:
+    def steps(self, steps: Sequence[Step]) -> Table:
+        table = Table.grid(padding=(0, 2, 0, 0))
+        table.add_column(no_wrap=True)
+        table.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        table.add_column(no_wrap=True, justify="right")
+        for step in steps:
+            table.add_row(
+                Text(step.tool, self.tone("bright")),
+                Text(step.summary, self.tone("normal")),
+                Text(step.ago, self.tone("muted")),
+            )
+        return table
+
+    def changes(self, changes: Sequence[FileChange]) -> Table:
+        """Each file with its lines added and deleted, and bars to compare them."""
+        table = Table.grid(padding=(0, 2, 0, 0))
+        table.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        table.add_column(no_wrap=True, justify="right")
+        table.add_column(no_wrap=True, justify="right")
+        table.add_column(no_wrap=True, width=BAR_CELLS + 1)
+        most = max((c.added or 0) + (c.deleted or 0) for c in changes) or 1
+        for change in changes:
+            added, deleted = change.added or 0, change.deleted or 0
+            bars = Text.assemble(
+                (BAR * cells(added, most), self.tone("work")),
+                (BAR * cells(deleted, most), self.tone("error")),
+            )
+            table.add_row(
+                Text(change.path, self.tone("accent")),
+                Text("bin" if change.added is None else f"+{added}", self.tone("work")),
+                Text(f"{MINUS}{deleted}" if deleted else "", self.tone("error")),
+                bars,
+            )
+        return table
+
+    def value(self, section: Section) -> Text | Chips | Table:
+        if section.changes:
+            return self.changes(section.changes)
         if section.chips:
             return Chips(section.chips, self.tone("accent"), self.tone("muted"))
         return Text(
             section.line, self.tone(section.tone), no_wrap=True, overflow="ellipsis"
         )
+
+
+def cells(lines: int, most: int) -> int:
+    """A bar's length out of BAR_CELLS; any change shows at least one cell."""
+    return max(1, round(lines / most * BAR_CELLS)) if lines else 0
 
 
 class ActionLine(Toned):

@@ -10,7 +10,7 @@ from conftest import NOW, SAMPLE, job, wait_for
 from sdk_fakes import FakeClient, result, text, tool
 from textual.widgets import Markdown
 
-from buildbananas.core.jobs import DIED
+from buildbananas.core.jobs import DIED, Activity
 from buildbananas.services import chat as chat_module
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import project_folder
@@ -54,6 +54,42 @@ def test_wide_layout(make_app, snap_compare) -> None:
 def test_decide_a_second_design_round(make_app, snap_compare) -> None:
     app = make_app()
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "j"))
+
+
+def test_decide_a_build(make_app, snap_compare) -> None:
+    issues = [
+        replace(i, status="In Review") if i.identifier == "PRE-304" else i
+        for i in SAMPLE
+    ]
+    app = make_app(issues=issues)
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "n", "n"))
+
+
+def test_decide_a_running_agent(
+    make_app, snap_compare, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    running = job("PRE-364", "running")
+    state = running.state
+    state.phase, state.tool_calls, state.cost_usd = "editing", 23, 0.84
+    state.running_at, state.last_tool, state.last_output_at = (
+        NOW - 252,
+        "Edit",
+        NOW - 12,
+    )
+    calls = (
+        Activity("Edit", "src/buildbananas/job.py", NOW - 12),
+        Activity("Bash", "uvx ruff check .", NOW - 40),
+        Activity("Read", "src/buildbananas/services/runner.py", NOW - 70),
+        Activity("Grep", "stream-json", NOW - 130),
+    )
+
+    async def read_jobs(*_):
+        return {"PRE-364": replace(running, activity=calls)}
+
+    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    app = make_app()
+    keys = ("right_curly_bracket", "j")
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
 
 
 def test_handoff_tab_in_detail(make_app, snap_compare) -> None:

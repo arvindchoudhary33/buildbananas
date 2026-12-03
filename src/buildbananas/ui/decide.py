@@ -9,6 +9,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from buildbananas.core.build_report import FileChange, changes_of, checks_of
 from buildbananas.core.jobs import DIED, Job, duration
 from buildbananas.core.models import (
     GATE_STATUS,
@@ -25,6 +26,8 @@ LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*)$")
 FILE = re.compile(r"`([^`\s]+\.[A-Za-z0-9]+)`")
 COMMIT = re.compile(r"^git commit -m (.+)$", re.M)
 STAT_TOTAL = re.compile(r"^\s*(\d+ files? changed.*)$", re.M)
+MINUS = "\N{MINUS SIGN}"
+CHECK_MARKS = {True: ("✓", "work"), False: ("✗", "error"), None: ("?", "muted")}
 NO_QUESTIONS = ("none", "no open questions", "n/a", "nothing")
 OPEN_QUESTIONS = "Open questions"
 FILES = "Files to change"
@@ -47,6 +50,16 @@ class Section:
     tone: str = "normal"
     items: tuple[str, ...] = ()
     chips: tuple[str, ...] = ()
+    changes: tuple[FileChange, ...] = ()
+
+
+@dataclass(frozen=True)
+class Step:
+    """One tool call, as the card lists it."""
+
+    tool: str
+    summary: str
+    ago: str
 
 
 @dataclass(frozen=True)
@@ -64,6 +77,8 @@ class Card:
     note: Note | None = None
     sections: tuple[Section, ...] = ()
     text: str = ""
+    steps_label: str = ""
+    steps: tuple[Step, ...] = ()
     # (command id, label): the keys come from the keymap.
     actions: tuple[tuple[str, str], ...] = ()
 
@@ -104,6 +119,8 @@ def job_card(job: Job, now: float) -> Card:
     detail = [state.phase or "starting", elapsed, f"{state.tool_calls} tool calls"]
     if state.cost_usd is not None:
         detail.append(f"${state.cost_usd:.2f}")
+    steps = steps_of(job, now)
+    label = "Activity, latest first" if steps else ""
     if job.status == "stalled":
         quiet = duration(job.quiet_seconds or 0)
         return Card(
@@ -116,6 +133,8 @@ def job_card(job: Job, now: float) -> Card:
                     "review",
                 ),
             ),
+            steps_label=label,
+            steps=steps,
             actions=actions,
         )
     signals = [Signal("● working", "work")]
@@ -126,7 +145,19 @@ def job_card(job: Job, now: float) -> Card:
             Signal(f"last output {ago(now - state.last_output_at)}", "muted")
         )
     return Card(
-        f"{role} running", "bright", " · ".join(detail), tuple(signals), actions=actions
+        f"{role} running",
+        "bright",
+        " · ".join(detail),
+        tuple(signals),
+        steps_label=label,
+        steps=steps,
+        actions=actions,
+    )
+
+
+def steps_of(job: Job, now: float) -> tuple[Step, ...]:
+    return tuple(
+        Step(call.tool, call.summary, short_age(now - call.at)) for call in job.activity
     )
 
 
@@ -140,11 +171,14 @@ def failed_card(job: Job, now: float) -> Card:
         detail.append(f"${state.cost_usd:.2f} spent")
     detail.append("no handoff")
     signals = () if died else (Signal(f"! {job.error}", "error"),)
+    steps = steps_of(job, now)
     return Card(
         f"{role} {'died' if died else 'failed'}",
         "error",
         " · ".join(detail),
         signals,
+        steps_label="What it did last" if steps else "",
+        steps=steps,
         actions=(("run", "run again"), ("chat", "chat")),
     )
 
@@ -248,10 +282,25 @@ def design_parts(handoff: str) -> tuple[tuple[Signal, ...], tuple[Section, ...]]
 
 def build_parts(handoff: str) -> tuple[tuple[Signal, ...], tuple[Section, ...]]:
     summary = handoff.split("**Worktree:**")[0].strip()
-    signals = []
-    if total := STAT_TOTAL.search(handoff):
-        signals.append(Signal(total.group(1).strip(), "bright"))
+    signals = [
+        Signal(f"{mark} {check.name}", tone)
+        for check in checks_of(handoff)
+        for mark, tone in [CHECK_MARKS[check.passed]]
+    ]
+    changes = changes_of(handoff)
     sections = [Section("Summary", one_line(summary))]
+    if changes:
+        added = sum(change.added or 0 for change in changes)
+        deleted = sum(change.deleted or 0 for change in changes)
+        signals.append(
+            Signal(
+                f"{plural(len(changes), 'file')} +{added} {MINUS}{deleted}", "bright"
+            )
+        )
+        sections.append(Section("Changes", "", changes=changes))
+    # Handoffs from before the table carry git's --stat total instead.
+    elif total := STAT_TOTAL.search(handoff):
+        signals.append(Signal(total.group(1).strip(), "bright"))
     if commit := COMMIT.search(handoff):
         try:
             message = shlex.split(commit.group(1))[0]

@@ -8,9 +8,18 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from buildbananas.core.build_report import (
+    CHECKS_LABEL,
+    CHECKS_LINE,
+    FileChange,
+    changes_table,
+)
+
 WORKTREES_DIR = ".buildbananas-worktrees"
 LOCK_FILE = ".lock"
 LOCK_POLL_SECONDS = 0.05
+# Git's own test for a binary file: a NUL byte near the start.
+BINARY_SNIFF_BYTES = 8000
 BRANCH_PREFIX = "bb/"
 COMMIT_LINE = re.compile(r"^COMMIT:\s*(.+?)\s*$", re.MULTILINE)
 
@@ -97,12 +106,13 @@ def _worktree_exists(path: Path) -> bool:
 async def handoff_text(worktree: Worktree, agent_text: str) -> str:
     commit_messages = COMMIT_LINE.findall(agent_text)
     message = commit_messages[-1] if commit_messages else "<type: summary>"
-    summary = COMMIT_LINE.sub("", agent_text).strip()
+    checks = CHECKS_LINE.findall(agent_text)
+    summary = CHECKS_LINE.sub("", COMMIT_LINE.sub("", agent_text)).strip()
 
     status = (await _git(worktree.path, "status", "--short")).rstrip()
     if not status:
         raise NoChangesError(summary)
-    stat = (await _git(worktree.path, "diff", "--stat", "HEAD")).rstrip()
+    changes = await file_changes(worktree.path)
     files = await _changed_files(worktree)
     commands = "\n".join(
         [
@@ -112,15 +122,52 @@ async def handoff_text(worktree: Worktree, agent_text: str) -> str:
             f"git commit -m {shlex.quote(message)}",
         ]
     )
-    stat_block = f"```\n{stat}\n```\n\n" if stat else ""
+    checks_line = f"{CHECKS_LABEL} {checks[-1]}\n\n" if checks else ""
+    table = f"{changes_table(changes)}\n\n" if changes else ""
     return (
         f"{summary}\n\n"
         f"**Worktree:** `{worktree.path}`\n"
         f"**Branch:** `{worktree.branch}`\n\n"
+        f"{checks_line}"
         f"```\n{status}\n```\n\n"
-        f"{stat_block}"
+        f"{table}"
         f"```fish\n{commands}\n```"
     )
+
+
+async def file_changes(path: Path) -> list[FileChange]:
+    """Lines added and deleted per file since HEAD, new untracked files included."""
+    changes = []
+    # -z keeps odd paths unquoted; a rename is "added\tdeleted\t" then old and new paths.
+    tokens = iter((await _git(path, "diff", "--numstat", "-z", "HEAD")).split("\0"))
+    for token in tokens:
+        if not token:
+            continue
+        added, deleted, name = token.split("\t", 2)
+        if not name:
+            next(tokens, "")
+            name = next(tokens, "")
+        changes.append(FileChange(name, _count(added), _count(deleted)))
+    untracked = await _git(path, "ls-files", "--others", "--exclude-standard", "-z")
+    for name in filter(None, untracked.split("\0")):
+        added = await asyncio.to_thread(_line_count, path / name)
+        changes.append(FileChange(name, added, None if added is None else 0))
+    return changes
+
+
+def _count(text: str) -> int | None:
+    return None if text == "-" else int(text)
+
+
+def _line_count(path: Path) -> int | None:
+    """Lines in a new text file; None for a binary or unreadable one."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in data[:BINARY_SNIFF_BYTES]:
+        return None
+    return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
 
 
 async def _changed_files(worktree: Worktree) -> list[str]:

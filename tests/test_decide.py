@@ -2,9 +2,17 @@ from dataclasses import replace
 
 from conftest import DISCUSSION, NOW, SAMPLE, issue, job
 
-from buildbananas.core.jobs import DIED
+from buildbananas.core.build_report import FileChange, changes_table
+from buildbananas.core.jobs import DIED, Activity
 from buildbananas.core.models import Comment
-from buildbananas.ui.decide import Note, Section, Signal, card, open_questions
+from buildbananas.ui.decide import (
+    Note,
+    Section,
+    Signal,
+    Step,
+    card,
+    open_questions,
+)
 
 REVIEW = SAMPLE[1]
 DESIGN_ROUND_TWO = DISCUSSION["PRE-371"]
@@ -184,3 +192,37 @@ def test_a_task_ready_to_start() -> None:
 def test_a_closed_task() -> None:
     shown = card(SAMPLE[5], None, None)
     assert (shown.verdict, shown.tone, shown.actions) == ("Done", "muted", ())
+
+
+def test_a_build_shows_its_checks_and_each_file() -> None:
+    build = issue(5, "Setup", "build", "In Review", "started")
+    changes = (FileChange("ui/setup.py", 148, 0), FileChange("ui/app.py", 22, 3))
+    handoff = comment(
+        "**[builder]**\n\nAdded the setup screen.\n\n"
+        "**Worktree:** `/w/PRE-5`\n**Branch:** `pre-5`\n\n"
+        "**Checks:** ruff check ok; pytest fail\n\n"
+        f"{changes_table(changes)}\n\n"
+        "```fish\ngit commit -m 'feat(setup): add a setup screen'\n```"
+    )
+    shown = card(build, None, [handoff])
+    assert shown.signals == (
+        Signal("✓ ruff check", "work"),
+        Signal("✗ pytest", "error"),
+        Signal("2 files +170 \N{MINUS SIGN}3", "bright"),
+    )
+    assert [s.name for s in shown.sections] == ["Summary", "Changes", "Commit"]
+    assert shown.sections[1].changes == changes
+
+
+def test_an_agent_lists_what_it_did_last() -> None:
+    calls = (Activity("Edit", "src/job.py", 988.0), Activity("Read", "a.py", 940.0))
+    running = replace(job("PRE-364", "running"), activity=calls)
+    shown = card(SAMPLE[2], running, None, now=1000.0)
+    assert shown.steps_label == "Activity, latest first"
+    assert shown.steps == (
+        Step("Edit", "src/job.py", "now"),
+        Step("Read", "a.py", "1m"),
+    )
+    died = replace(job("PRE-364", "failed"), error=DIED, activity=calls)
+    assert card(SAMPLE[2], died, None, now=1000.0).steps_label == "What it did last"
+    assert card(SAMPLE[2], job("PRE-364", "running"), None).steps == ()
