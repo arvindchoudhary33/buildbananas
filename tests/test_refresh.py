@@ -85,7 +85,7 @@ async def test_identical_refresh_redraws_nothing(make_app) -> None:
     app = make_app(issues=MANY)
     async with app.run_test(size=(120, 30)) as pilot:
         await settled(app, pilot)
-        await pilot.press("l", "1", "0", "j")
+        await pilot.press("L", "l", "1", "0", "j")
         body = app.detail.body
         assert body.scroll_y == 10
         renders = count_renders(app)
@@ -102,7 +102,7 @@ async def test_refresh_updates_the_task_in_place(
     app = make_app(issues=MANY)
     async with app.run_test(size=(120, 30)) as pilot:
         await settled(app, pilot)
-        await pilot.press("l", "1", "0", "j")
+        await pilot.press("L", "l", "1", "0", "j")
         edited = issue(1, "Task 1 renamed", "design", description="line\n\n" * 80)
         serve(monkeypatch, [edited, *MANY[1:]])
         await pilot.press("R")
@@ -118,7 +118,7 @@ async def test_refresh_keeps_the_comments_tab_without_reloading(make_app) -> Non
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await settled(app, pilot)
-        await pilot.press("L", "L")
+        await pilot.press("L", "L", "L")
         markdown = app.detail.query_one(Markdown)
         await wait_for(pilot, lambda: "Fire and forget" in markdown.source)
         renders = count_renders(app)
@@ -170,7 +170,7 @@ async def test_cached_comments_show_then_fresh_ones(
     async with app.run_test(size=(120, 30)) as pilot:
         markdown = app.detail.query_one(Markdown)
         await wait_for(pilot, lambda: app.board.issue is not None)
-        await pilot.press("L")
+        await pilot.press("L", "L")
         await wait_for(pilot, lambda: "Old design" in markdown.source)
         release.set()
         await wait_for(pilot, lambda: "Run each stage" in markdown.source)

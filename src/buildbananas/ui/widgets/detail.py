@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from typing import ClassVar
@@ -19,9 +20,11 @@ from buildbananas.ui.board_rows import (
     matches,
     stage_name,
 )
+from buildbananas.ui.decide import Card, card
+from buildbananas.ui.widgets.decide_view import ActionLine, DecideView
 
-TABS = ("Task", "Handoff", "Comments", "Log")
-TASK, HANDOFF, COMMENTS, LOG = range(len(TABS))
+TABS = ("Decide", "Task", "Handoff", "Comments", "Log")
+DECIDE, TASK, HANDOFF, COMMENTS, LOG = range(len(TABS))
 SEPARATOR = "\n\n---\n\n"
 AGE_TICK = 30.0
 
@@ -65,19 +68,29 @@ class Detail(Vertical):
         "detail--count",
     }
     DEFAULT_CSS = """
+    Detail > #detail-head { height: 1; padding: 0 1; color: $foreground; text-style: bold; }
     Detail > #detail-tabs { height: 1; padding: 0 1; }
     Detail > #detail-body { padding: 0 1; }
+    Detail DecideView { padding-top: 1; }
     Detail MarkdownH1 { content-align: left middle; }
     Detail > .detail--tab { color: $text-muted; }
     Detail > .detail--tab-active { color: $foreground; text-style: underline; }
     Detail > .detail--count { color: $warning; }
     """
 
-    def __init__(self, store: Store, project: str, *, id: str | None = None) -> None:
+    def __init__(
+        self,
+        store: Store,
+        project: str,
+        key_for: Callable[[str], str | None] = lambda _: None,
+        *,
+        id: str | None = None,
+    ) -> None:
         super().__init__(id=id)
         self.store = store
         self.project = project
-        self.tab = TASK
+        self.key_for = key_for
+        self.tab = DECIDE
         self.key: str | None = None
         self.problem: str | None = None
         self.bar: Text | None = None
@@ -87,13 +100,17 @@ class Detail(Vertical):
         self.scroll_target: int | None = None
 
     def compose(self) -> ComposeResult:
+        yield Static(id="detail-head", markup=False)
         yield Static(id="detail-tabs", markup=False)
         with VerticalScroll(id="detail-body"):
+            yield DecideView()
             yield Markdown()
+        yield ActionLine(self.key_for, id="detail-actions")
 
     def on_mount(self) -> None:
         self.unsubscribe = self.store.subscribe(self.on_store)
-        self.set_interval(AGE_TICK, self.show_titles)
+        # Ages and a running agent's elapsed time move on their own.
+        self.set_interval(AGE_TICK, self.sync)
         self.sync()
 
     def on_unmount(self) -> None:
@@ -162,6 +179,7 @@ class Detail(Vertical):
                 self.scroll_target = y
                 scroll_home = True
         self.show_titles()
+        self.show_card()
         bar = self.tab_bar()
         if bar != self.bar:
             self.bar = bar
@@ -200,6 +218,28 @@ class Detail(Vertical):
         comments = self.store.comments.get(issue.identifier, ()) if issue else ()
         handoff, feedback = split_discussion(comments)
         return handoff, [f"**{c.author}:** {c.body}" for c in feedback]
+
+    def card(self) -> Card | None:
+        issue = self.issue
+        if issue is None:
+            return None
+        comments = self.store.comments.get(issue.identifier)
+        return card(issue, self.store.agent(issue.identifier), comments, self.problem)
+
+    def show_card(self) -> None:
+        issue = self.issue
+        head = self.query_one("#detail-head", Static)
+        head.display = issue is not None
+        head.update(
+            Text(issue.title if issue else "", no_wrap=True, overflow="ellipsis")
+        )
+        shown = self.card()
+        decide = self.query_one(DecideView)
+        on_decide = self.tab == DECIDE and shown is not None
+        decide.display = on_decide
+        self.query_one(Markdown).display = not on_decide
+        decide.show(shown if on_decide else None)
+        self.query_one(ActionLine).show(shown.actions if shown else ())
 
     def show_titles(self) -> None:
         self.border_title, self.border_subtitle = self.titles()
@@ -244,6 +284,8 @@ class Detail(Vertical):
         issue = self.issue
         if issue is None:
             return self.summary()
+        if self.tab == DECIDE:
+            return ""
         if self.tab == TASK:
             job = self.store.agent(issue.identifier)
             return render_issue(issue, describe(job, time.time()) if job else None)

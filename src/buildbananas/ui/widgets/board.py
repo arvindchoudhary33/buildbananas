@@ -201,7 +201,7 @@ class Board(ScrollView, can_focus=True):
             index = step
         self.move_to(index)
 
-    def next_needing(self, direction: int) -> bool:
+    def next_needing(self, direction: int, from_top: bool = False) -> bool:
         """Move to the next task that needs you, wrapping around; False when none shows."""
         if NEEDS_YOU in self.folded:
             self.folded.discard(NEEDS_YOU)
@@ -215,7 +215,8 @@ class Board(ScrollView, can_focus=True):
         ]
         if not found:
             return False
-        ahead = [index for index in found if (index - self.cursor) * direction > 0]
+        cursor = -1 if from_top else self.cursor
+        ahead = [index for index in found if (index - cursor) * direction > 0]
         pool = ahead or found
         self.move_to(pool[0] if direction > 0 else pool[-1])
         return True

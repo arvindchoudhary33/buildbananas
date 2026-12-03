@@ -88,7 +88,7 @@ from buildbananas.ui.keys.engine import (
     Run,
 )
 from buildbananas.ui.keys.keymap import default_bindings, default_path, load_keymap
-from buildbananas.ui.keys.tokens import from_key
+from buildbananas.ui.keys.tokens import display, from_key
 from buildbananas.ui.theme import GRUVBOX_DARK_HARD
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.chat_dock import ChatDock
@@ -359,7 +359,7 @@ class BuildBananasApp(App):
         with Horizontal(id="panes"):
             yield Board(self.store, id=BOARD)
             with Vertical(id="right"):
-                yield Detail(self.store, self.project, id=DETAIL)
+                yield Detail(self.store, self.project, self.key_for, id=DETAIL)
                 yield self.chat_dock
         yield WhichKey()
         with Vertical(id="status"):
@@ -505,6 +505,13 @@ class BuildBananasApp(App):
         self.refresh_status_line()
         self.show_console_question()
         return not isinstance(result, PassThrough)
+
+    def key_for(self, command: str) -> str | None:
+        """The first key bound to `command`, as help shows it."""
+        for binding in self.keys.bindings:
+            if binding.command == command and binding.sequences:
+                return display(binding.sequences[0])
+        return None
 
     def context(self) -> Context:
         return self.context_for(self.highlighted_issue())
@@ -1319,21 +1326,24 @@ class BuildBananasApp(App):
         return self.store.selected_issue
 
     async def approve_issue(self, issue: Issue) -> None:
-        await self.linear_action(self.approved(issue))
+        await self.linear_action(self.approved(issue), decided=issue)
 
     async def reject_issue(self, issue: Issue, comment: str) -> None:
-        await self.linear_action(self.rejected(issue, comment))
+        await self.linear_action(self.rejected(issue, comment), decided=issue)
 
     async def comment_issue(self, issue: Issue, body: str) -> None:
         await self.linear_action(self.commented(issue, body))
 
-    async def linear_action(self, action: Awaitable[str]) -> None:
+    async def linear_action(
+        self, action: Awaitable[str], decided: Issue | None = None
+    ) -> None:
+        """`decided` moves you on to the next task that needs you once it worked."""
         try:
             done = await action
         except LinearError as error:
             self.notify(str(error), title="Linear", severity="error", timeout=10)
             return
-        self.notify(done)
+        self.notify(done + (self.after_decision(decided) if decided else ""))
 
     async def approved(self, issue: Issue) -> str:
         next_stage = await approve(self.api_key, issue)
@@ -1345,6 +1355,14 @@ class BuildBananasApp(App):
         self.reload_comments(issue, group=f"comments-{issue.identifier}")
         await self.load_issues()
         return f"{issue.identifier} sent back to {issue.stage}"
+
+    def after_decision(self, issue: Issue) -> str:
+        """Move on to the next task that needs you, unless you already moved."""
+        if self.store.selected != issue.identifier:
+            return ""
+        if self.board.next_needing(1, from_top=True):
+            return f" · next: {self.store.selected}"
+        return " · nothing else needs you"
 
     async def commented(self, issue: Issue, body: str) -> str:
         await add_comment(self.api_key, issue, body)

@@ -110,9 +110,9 @@ def describe(job: Job, now: float) -> str:
     if state.last_tool:
         parts.append(f"last tool {state.last_tool}")
     parts.append(f"{state.tool_calls} tool calls")
-    parts.append(_duration(now - (state.running_at or state.started_at)))
+    parts.append(duration(now - (state.running_at or state.started_at)))
     if job.status == "stalled" and job.quiet_seconds is not None:
-        parts.append(f"no output for {_duration(job.quiet_seconds)}")
+        parts.append(f"no output for {duration(job.quiet_seconds)}")
     return " · ".join(parts)
 
 
@@ -125,6 +125,6 @@ def _cost(cost_usd: float | None) -> str:
     return f" (${cost_usd:.2f})" if cost_usd is not None else ""
 
 
-def _duration(seconds: float) -> str:
+def duration(seconds: float) -> str:
     minutes, rest = divmod(max(0, int(seconds)), 60)
     return f"{minutes}m{rest:02d}s" if minutes else f"{rest}s"

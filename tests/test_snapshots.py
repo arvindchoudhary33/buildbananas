@@ -51,9 +51,14 @@ def test_wide_layout(make_app, snap_compare) -> None:
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app))
 
 
+def test_decide_a_second_design_round(make_app, snap_compare) -> None:
+    app = make_app()
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "j"))
+
+
 def test_handoff_tab_in_detail(make_app, snap_compare) -> None:
     app = make_app()
-    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "l", "L"))
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "l", "L", "L"))
 
 
 def test_folded_group_and_open_done(make_app, snap_compare) -> None:

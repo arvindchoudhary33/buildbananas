@@ -159,11 +159,15 @@ def badge(issue: Issue, agent: str | None, error: str | None = None) -> Badge:
 
 
 def age(updated_at: str, now: float) -> str:
-    """At most 3 characters: now, 5m, 3h, 2d, 6w, 1y; empty when unknown."""
+    """How long ago Linear's ISO time was; empty when unknown."""
     try:
-        seconds = now - datetime.fromisoformat(updated_at).timestamp()
+        return short_age(now - datetime.fromisoformat(updated_at).timestamp())
     except ValueError:
         return ""
+
+
+def short_age(seconds: float) -> str:
+    """At most 3 characters: now, 5m, 3h, 2d, 6w, 1y."""
     minutes = int(seconds // 60)
     if minutes < 1:
         return "now"

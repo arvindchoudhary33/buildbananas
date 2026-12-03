@@ -1,0 +1,339 @@
+"""What a task needs from you, as a card: a verdict, a few signals, the handoff in one line per section.
+
+No Textual here, so each state's card can be tested on its own.
+"""
+
+import re
+import shlex
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from buildbananas.core.jobs import DIED, Job, duration
+from buildbananas.core.models import (
+    GATE_STATUS,
+    STAGES,
+    Comment,
+    Issue,
+    handoff_tag,
+)
+from buildbananas.services.runner import DESIGN_SECTIONS
+from buildbananas.ui.board_rows import short_age, stage_name
+
+SECTION = re.compile(r"^##\s+(.+?)\s*$", re.M)
+LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*)$")
+FILE = re.compile(r"`([^`\s]+\.[A-Za-z0-9]+)`")
+COMMIT = re.compile(r"^git commit -m (.+)$", re.M)
+STAT_TOTAL = re.compile(r"^\s*(\d+ files? changed.*)$", re.M)
+NO_QUESTIONS = ("none", "no open questions", "n/a", "nothing")
+OPEN_QUESTIONS = "Open questions"
+FILES = "Files to change"
+# Inline code, bold and italics: the card shows plain text.
+INLINE_MARKS = re.compile(r"`|\*\*|__")
+
+
+@dataclass(frozen=True)
+class Signal:
+    text: str
+    tone: str
+
+
+@dataclass(frozen=True)
+class Section:
+    """One line of the handoff; `items` show in full under it, numbered."""
+
+    name: str
+    line: str
+    tone: str = "normal"
+    items: tuple[str, ...] = ()
+    chips: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Note:
+    label: str
+    body: str
+
+
+@dataclass(frozen=True)
+class Card:
+    verdict: str
+    tone: str = "bright"
+    detail: str = ""
+    signals: tuple[Signal, ...] = ()
+    note: Note | None = None
+    sections: tuple[Section, ...] = ()
+    text: str = ""
+    # (command id, label): the keys come from the keymap.
+    actions: tuple[tuple[str, str], ...] = ()
+
+
+def role_of(stage: str) -> str:
+    return "builder" if stage == "build" else "designer"
+
+
+def card(
+    issue: Issue,
+    job: Job | None,
+    comments: Sequence[Comment] | None,
+    problem: str | None = None,
+    now: float | None = None,
+) -> Card:
+    """`comments` is None while they load, or with `problem` when they could not."""
+    now = time.time() if now is None else now
+    if job is not None and job.active:
+        return job_card(job, now)
+    if job is not None and job.status == "failed":
+        return failed_card(job, now)
+    if issue.closed:
+        return Card(issue.status, "muted", text=first_paragraph(issue.description))
+    if issue.status == GATE_STATUS:
+        return gate_card(issue, comments, problem)
+    return ready_card(issue)
+
+
+def job_card(job: Job, now: float) -> Card:
+    state = job.state
+    role = role_of(state.stage).capitalize()
+    actions = (("cancel", "stop"),)
+    if job.status == "queued":
+        return Card(
+            f"{role} queued", detail="waiting for a free agent slot", actions=actions
+        )
+    elapsed = duration(now - (state.running_at or state.started_at))
+    detail = [state.phase or "starting", elapsed, f"{state.tool_calls} tool calls"]
+    if state.cost_usd is not None:
+        detail.append(f"${state.cost_usd:.2f}")
+    if job.status == "stalled":
+        quiet = duration(job.quiet_seconds or 0)
+        return Card(
+            f"{role} quiet for {quiet}",
+            "review",
+            " · ".join(detail),
+            (
+                Signal(
+                    f"! No output for {quiet}. The last command may be hanging.",
+                    "review",
+                ),
+            ),
+            actions=actions,
+        )
+    signals = [Signal("● working", "work")]
+    if state.last_tool:
+        signals.append(Signal(f"last tool {state.last_tool}", "muted"))
+    if state.last_output_at is not None:
+        signals.append(
+            Signal(f"last output {ago(now - state.last_output_at)}", "muted")
+        )
+    return Card(
+        f"{role} running", "bright", " · ".join(detail), tuple(signals), actions=actions
+    )
+
+
+def failed_card(job: Job, now: float) -> Card:
+    state = job.state
+    role = role_of(state.stage).capitalize()
+    died = job.error == DIED
+    ended = state.finished_at or state.heartbeat_at or state.started_at
+    detail = [ago(now - ended)]
+    if state.cost_usd is not None:
+        detail.append(f"${state.cost_usd:.2f} spent")
+    detail.append("no handoff")
+    signals = () if died else (Signal(f"! {job.error}", "error"),)
+    return Card(
+        f"{role} {'died' if died else 'failed'}",
+        "error",
+        " · ".join(detail),
+        signals,
+        actions=(("run", "run again"), ("chat", "chat")),
+    )
+
+
+def gate_card(
+    issue: Issue, comments: Sequence[Comment] | None, problem: str | None
+) -> Card:
+    stage = issue.stage
+    title = f"{stage_name(stage).capitalize()} ready for your review"
+    actions = gate_actions(stage)
+    if comments is None:
+        signal = (
+            Signal(f"! Could not load the handoff: {problem}", "error")
+            if problem
+            else Signal("Loading the handoff…", "muted")
+        )
+        return Card(title, signals=(signal,), actions=actions)
+    role = role_of(stage)
+    handoffs = [
+        i for i, c in enumerate(comments) if c.body.startswith(handoff_tag(role))
+    ]
+    if not handoffs:
+        return Card(
+            f"{stage_name(stage).capitalize()} waiting for your review",
+            signals=(Signal(f"! No {role} handoff yet", "review"),),
+            actions=actions,
+        )
+    latest = handoffs[-1]
+    rounds = len(handoffs)
+    handoff = comments[latest].body.removeprefix(handoff_tag(role)).strip()
+    note = last_note(comments, handoffs, rounds)
+    detail = f"round {rounds}" if rounds > 1 else ""
+    if role == "builder":
+        signals, sections = build_parts(handoff)
+    else:
+        signals, sections = design_parts(handoff)
+    if note and note.label.startswith("Your note on"):
+        signals = (*signals, Signal("↺ answers your note", "bright"))
+    return Card(title, "bright", detail, signals, note, sections, actions=actions)
+
+
+def gate_actions(stage: str) -> tuple[tuple[str, str], ...]:
+    actions: list[tuple[str, str]] = []
+    if stage in STAGES[:-1]:
+        actions.append(("approve", f"approve → {STAGES[STAGES.index(stage) + 1]}"))
+    actions.append(("reject", "send back with a note"))
+    if stage in ("design", "build"):
+        actions.append(("chat", "discuss in chat"))
+    return tuple(actions)
+
+
+def last_note(
+    comments: Sequence[Comment], handoffs: Sequence[int], rounds: int
+) -> Note | None:
+    """Feedback since this round, or else the note this round answers."""
+
+    def notes(start: int, end: int) -> list[Comment]:
+        return [
+            c for c in comments[start:end] if not c.is_handoff and not c.is_operator
+        ]
+
+    latest = handoffs[-1]
+    since = notes(latest + 1, len(comments))
+    if since:
+        return Note(f"Your note since round {rounds}", since[-1].body.strip())
+    previous = handoffs[-2] + 1 if len(handoffs) > 1 else 0
+    before = notes(previous, latest)
+    if before and rounds > 1:
+        return Note(f"Your note on round {rounds - 1}", before[-1].body.strip())
+    return None
+
+
+def design_parts(handoff: str) -> tuple[tuple[Signal, ...], tuple[Section, ...]]:
+    found = split_sections(handoff)
+    names = {name.lower() for name, _ in found}
+    missing = [s for s in DESIGN_SECTIONS if s.lower() not in names]
+    signals = [
+        Signal(f"! missing {', '.join(missing)}", "review")
+        if missing
+        else Signal(f"✓ all {len(DESIGN_SECTIONS)} sections", "work")
+    ]
+    sections = []
+    for name, body in found:
+        if name.lower() == OPEN_QUESTIONS.lower():
+            questions = open_questions(body)
+            signals.append(
+                Signal(f"! {plural(len(questions), 'open question')}", "review")
+                if questions
+                else Signal("✓ no open questions", "work")
+            )
+            line = f"{len(questions)} to answer" if questions else "none"
+            sections.append(
+                Section(name, line, "review" if questions else "muted", questions)
+            )
+        elif name.lower() == FILES.lower():
+            sections.append(Section(name, one_line(body), chips=file_names(body)))
+        else:
+            sections.append(Section(name, one_line(body)))
+    return tuple(signals), tuple(sections)
+
+
+def build_parts(handoff: str) -> tuple[tuple[Signal, ...], tuple[Section, ...]]:
+    summary = handoff.split("**Worktree:**")[0].strip()
+    signals = []
+    if total := STAT_TOTAL.search(handoff):
+        signals.append(Signal(total.group(1).strip(), "bright"))
+    sections = [Section("Summary", one_line(summary))]
+    if commit := COMMIT.search(handoff):
+        try:
+            message = shlex.split(commit.group(1))[0]
+        except (ValueError, IndexError):
+            message = commit.group(1)
+        sections.append(Section("Commit", message, "bright"))
+    return tuple(signals), tuple(sections)
+
+
+def ready_card(issue: Issue) -> Card:
+    stage = issue.stage
+    signals = [
+        Signal(f"! blocked by {', '.join(issue.blockers)}", "review")
+        if issue.blockers
+        else Signal("✓ nothing blocking", "work")
+    ]
+    actions: tuple[tuple[str, str], ...] = ()
+    if stage in ("design", "build"):
+        actions = (("run", f"run the {role_of(stage)}"), ("chat", "chat"))
+    else:
+        signals.append(Signal(f"! {stage_name(stage)} has no agent yet", "muted"))
+    return Card(
+        "Ready to start",
+        detail=stage_name(stage),
+        signals=tuple(signals),
+        text=first_paragraph(issue.description),
+        actions=actions,
+    )
+
+
+def split_sections(markdown: str) -> list[tuple[str, str]]:
+    heads = list(SECTION.finditer(markdown))
+    if not heads:
+        return []
+    ends = [head.start() for head in heads[1:]] + [len(markdown)]
+    return [
+        (head.group(1), markdown[head.end() : end].strip())
+        for head, end in zip(heads, ends, strict=True)
+    ]
+
+
+def plain(text: str) -> str:
+    return " ".join(INLINE_MARKS.sub("", text).split())
+
+
+def one_line(body: str) -> str:
+    for raw in body.splitlines():
+        line = raw.strip()
+        if line and not line.startswith("```"):
+            item = LIST_ITEM.match(line)
+            return plain(item.group(1) if item else line)
+    return "—"
+
+
+def open_questions(body: str) -> tuple[str, ...]:
+    items = tuple(
+        plain(match.group(1))
+        for line in body.splitlines()
+        if (match := LIST_ITEM.match(line))
+    )
+    if items:
+        return tuple(i for i in items if not is_none(i))
+    text = plain(body)
+    return () if not text or is_none(text) else (text,)
+
+
+def is_none(text: str) -> bool:
+    return text.lower().strip(" .*_").startswith(NO_QUESTIONS)
+
+
+def file_names(body: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(FILE.findall(body)))
+
+
+def first_paragraph(text: str) -> str:
+    return text.strip().split("\n\n")[0].strip()
+
+
+def plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def ago(seconds: float) -> str:
+    short = short_age(seconds)
+    return "just now" if short == "now" else f"{short} ago"

@@ -71,6 +71,36 @@ DISCUSSION = {
         ),
         Comment("arvind", "Fire and forget, max 3.", "2026-12-01T11:00:00Z"),
     ],
+    "PRE-371": [
+        Comment(
+            "bot",
+            "**[designer]**\n\n## Approach\nA chat per task.",
+            "2026-12-01T09:00:00Z",
+        ),
+        Comment(
+            "arvind",
+            "Keep the chat in the right pane, never stacked under the task.",
+            "2026-12-01T10:00:00Z",
+        ),
+        Comment(
+            "bot",
+            "**[designer]**\n\n"
+            "## Approach\n"
+            "- Swap the workspace between the task and its chat, so only one shows at a time.\n"
+            "- The chat keeps its session while hidden.\n\n"
+            "## Files to change\n"
+            "- `ui/app.py`: show_workspace\n"
+            "- `ui/widgets/chat_dock.py`\n"
+            "- `ui/widgets/detail.py`\n"
+            "- `tests/test_chat_dock.py`\n\n"
+            "## Risks\n"
+            "1. A hidden chat still streams, so its cost grows unseen.\n\n"
+            "## Open questions\n"
+            "1. Should `c` on another task close the open chat, or keep both?\n"
+            "2. Show the chat's cost in the status line?\n",
+            "2026-12-01T12:00:00Z",
+        ),
+    ],
 }
 
 

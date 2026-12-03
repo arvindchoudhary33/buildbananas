@@ -88,7 +88,7 @@ async def test_restart_opens_the_same_view(
     serve_handoff(monkeypatch)
     async with app.run_test(size=(120, 20)) as pilot:
         await wait_for(pilot, lambda: app.board.issue is not None)
-        await pilot.press("2", "6", "G", "L", "l")
+        await pilot.press("2", "6", "G", "L", "L", "l")
         markdown = app.detail.query_one(Markdown)
         await wait_for(pilot, lambda: "Step 79" in markdown.source)
         await pilot.press("1", "5", "j")

@@ -20,6 +20,7 @@ from buildbananas.ui.board_rows import DoneRow, GroupRow, TaskRow
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
+from buildbananas.ui.widgets.decide_view import ActionLine, DecideView
 from buildbananas.ui.widgets.help_screen import HelpScreen
 from buildbananas.ui.widgets.status_line import StatusLine
 from buildbananas.ui.widgets.which_key import WhichKey
@@ -154,6 +155,7 @@ async def test_detail_scrolls_with_motions(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         body = app.detail.body
+        await pilot.press("L")
         await wait_for(pilot, lambda: body.max_scroll_y > 20)
         await pilot.press("l", "3", "j")
         assert body.scroll_y == 3
@@ -446,6 +448,9 @@ async def test_detail_shows_issue(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("j")
+        head = app.detail.query_one("#detail-head", Static)
+        assert "Per-task chat in the TUI" in str(head.render())
+        await pilot.press("L")
         markdown = app.detail.query_one(Markdown)
         await wait_for(pilot, lambda: "PRE-371" in markdown.source)
 
@@ -679,11 +684,49 @@ async def test_rows_and_the_workspace_show_how_old_a_task_is(
         board = await loaded(app, pilot)
         assert board.render_line(1).text.rstrip().endswith("review  3h")
         assert app.detail.border_subtitle == "3h"
+        await pilot.press("L")
         assert "· updated 02 Dec 2025 " in app.detail.content()
         app.store.set_jobs({"PRE-336": job("PRE-336", "failed")})
         app.store.jobs["PRE-336"].state.cost_usd = 1.2
         app.detail.show_titles()
         assert app.detail.border_subtitle == "3h · $1.20"
+
+
+async def test_a_decision_moves_on_to_the_next_task_that_needs_you(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issues = list(SAMPLE)
+
+    async def approve(api_key: str, issue: Issue) -> str:
+        index = issues.index(issue)
+        issues[index] = replace(issue, status="In Progress")
+        return "build"
+
+    monkeypatch.setattr(app_module, "approve", approve)
+    app = make_app(issues=issues)
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("a", "y")
+        await wait_for(pilot, lambda: bool(notes))
+        assert notes[-1] == "PRE-336 approved, now in build · next: PRE-371"
+        assert selected(board) == "PRE-371"
+        await pilot.press("a", "y")
+        await wait_for(pilot, lambda: len(notes) == 2)
+        assert notes[-1] == "PRE-371 approved, now in build · nothing else needs you"
+        assert selected(board) == "PRE-371"
+
+
+async def test_the_action_line_shows_the_keys_you_have(make_app) -> None:
+    app = make_app('[keys]\napprove = ["<Space>a"]\n')
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        line = app.detail.query_one(ActionLine)
+        assert str(line.render()) == (
+            "<Space>a approve → build   x send back with a note   c discuss in chat"
+        )
+        await pilot.press("G")
+        assert not line.display
 
 
 async def test_za_on_a_task_folds_its_group(make_app) -> None:
@@ -704,6 +747,11 @@ async def test_detail_tabs(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         markdown = app.detail.query_one(Markdown)
+        decide = app.detail.query_one(DecideView)
+        assert decide.display and not markdown.display
+        await pilot.press("L")
+        await wait_for(pilot, lambda: markdown.source.startswith("# PRE-336"))
+        assert markdown.display and not decide.display
         await pilot.press("L")
         await wait_for(pilot, lambda: "Run each stage" in markdown.source)
         await pilot.press("g", "t")
@@ -711,7 +759,8 @@ async def test_detail_tabs(make_app) -> None:
         await pilot.press("L")
         await wait_for(pilot, lambda: "No job log yet" in markdown.source)
         await pilot.press("L")
-        await wait_for(pilot, lambda: markdown.source.startswith("# PRE-336"))
+        await wait_for(pilot, lambda: decide.display)
+        assert not markdown.display
         await pilot.press("g", "T")
         await wait_for(pilot, lambda: "No job log yet" in markdown.source)
         await pilot.press("j")
@@ -776,7 +825,7 @@ async def test_agent_state_reorders_and_keeps_the_cursor(make_app) -> None:
             "PRE-364",
         ]
         assert "1 running" in status_line(app)
-        assert "Agent: **running · starting · 0 tool calls" in app.detail.content()
+        assert app.detail.card().verdict == "Designer running"
         app.store.set_jobs({})
         assert "0 running" in status_line(app)
 
