@@ -46,6 +46,8 @@ class Context:
     final_stage: str | None = None
     # The console is open in the dock.
     console: bool = False
+    # The dock sends to the agent of the chat task's running job.
+    steering: bool = False
 
 
 def _always(_: Context) -> str | None:
@@ -102,11 +104,9 @@ def _can_chat(ctx: Context) -> str | None:
     issue = ctx.issue
     if not issue:
         return "No task selected"
+    # A task with a job running opens on its agent, to steer it.
     if issue.identifier in ctx.jobs:
-        return (
-            f"{issue.identifier} has an agent running ({ctx.jobs[issue.identifier]}): "
-            "chat once it finishes, or stop it with X"
-        )
+        return None
     if problem := _repo_problem(ctx):
         return problem
     if issue.stage not in ("design", "build"):
@@ -123,6 +123,8 @@ def _chat_open(ctx: Context) -> str | None:
 
 
 def _task_chat_open(ctx: Context) -> str | None:
+    if ctx.steering:
+        return "The agent is still working and posts its own handoff when it finishes"
     if ctx.chat:
         return None
     if ctx.console:
@@ -313,7 +315,7 @@ COMMANDS = (
         WORKSPACE,
         (BOARD, DETAIL),
         ("c",),
-        "chat with the stage agent",
+        "chat, or steer a running agent",
         ("chat",),
         available=_can_chat,
     ),

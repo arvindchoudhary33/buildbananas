@@ -9,6 +9,7 @@ from buildbananas.core.models import WORKING_STATUS, Comment, Issue, latest_hand
 from buildbananas.services.linear import LinearError, finish_stage, set_status
 from buildbananas.services.runner import (
     AgentResult,
+    Inbox,
     OnEvent,
     build_build_prompt,
     build_design_prompt,
@@ -26,12 +27,11 @@ async def run_stage(
     issue: Issue,
     load_comments: LoadComments,
     on_event: OnEvent | None = None,
+    inbox: Inbox | None = None,
 ) -> AgentResult:
     role = "builder" if issue.stage == "build" else "designer"
-    if role == "builder":
-        result = await build_stage(api_key, repo, issue, load_comments, on_event)
-    else:
-        result = await design_stage(api_key, repo, issue, load_comments, on_event)
+    stage = build_stage if role == "builder" else design_stage
+    result = await stage(api_key, repo, issue, load_comments, on_event, inbox)
     await finish_stage(api_key, issue, role, result.text)
     return result
 
@@ -42,10 +42,11 @@ async def design_stage(
     issue: Issue,
     load_comments: LoadComments,
     on_event: OnEvent | None = None,
+    inbox: Inbox | None = None,
 ) -> AgentResult:
     comments = await load_comments(issue)
     await mark_working(api_key, issue)
-    return await run_design(repo, build_design_prompt(issue, comments), on_event)
+    return await run_design(repo, build_design_prompt(issue, comments), on_event, inbox)
 
 
 async def build_stage(
@@ -54,6 +55,7 @@ async def build_stage(
     issue: Issue,
     load_comments: LoadComments,
     on_event: OnEvent | None = None,
+    inbox: Inbox | None = None,
 ) -> AgentResult:
     comments = await load_comments(issue)
     design = latest_handoff(comments, "designer")
@@ -63,7 +65,10 @@ async def build_stage(
     await mark_working(api_key, issue)
     worktree = await ensure_worktree(repo, issue.identifier)
     result = await run_build(
-        str(worktree.path), build_build_prompt(issue, feedback, design), on_event
+        str(worktree.path),
+        build_build_prompt(issue, feedback, design),
+        on_event,
+        inbox,
     )
     return AgentResult(await handoff_text(worktree, result.text), result.cost_usd)
 

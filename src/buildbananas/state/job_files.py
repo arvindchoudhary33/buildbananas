@@ -2,16 +2,21 @@
 
 `state.json` is a snapshot replaced atomically, `events.jsonl` the condensed
 stream events, `job.log` what went wrong and the final result. The TUI writes
-`cancel` with the reason just before it stops a job, and `notified.json` once it
-has told the user how the job ended.
+`cancel` with the reason just before it stops a job, `notified.json` once it
+has told the user how the job ended, and appends to `inbox.jsonl` the messages
+the user sends a running job.
 """
 
+import json
+import os
+import uuid
 from dataclasses import asdict, fields
 from pathlib import Path
+from typing import Any
 
-from buildbananas.core.jobs import JobState
+from buildbananas.core.jobs import JobState, Steer
 from buildbananas.state.cache import SAFE_NAME
-from buildbananas.state.files import read_json, write_json, xdg_folder
+from buildbananas.state.files import WriteError, read_json, write_json, xdg_folder
 
 VERSION = 1
 STATE_FILE = "state.json"
@@ -19,6 +24,7 @@ EVENTS_FILE = "events.jsonl"
 LOG_FILE = "job.log"
 CANCEL_FILE = "cancel"
 NOTIFIED_FILE = "notified.json"
+INBOX_FILE = "inbox.jsonl"
 # Enough of the end of events.jsonl for the last few tool calls.
 EVENTS_TAIL_BYTES = 64 * 1024
 
@@ -104,3 +110,65 @@ def load_notified(root: Path, identifier: str) -> float | None:
 def save_notified(root: Path, identifier: str, finished_at: float) -> None:
     path = job_folder(root, identifier) / NOTIFIED_FILE
     write_json(jobs_folder(root), path, VERSION, {"finished_at": finished_at})
+
+
+def append_steer(root: Path, identifier: str, steer: Steer) -> None:
+    """One whole line in one append, so the job never reads half a message."""
+    line = json.dumps({"id": steer.id, "text": steer.text}) + "\n"
+    path = job_folder(root, identifier) / INBOX_FILE
+    try:
+        descriptor = os.open(
+            path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600
+        )
+        try:
+            os.write(descriptor, line.encode())
+        finally:
+            os.close(descriptor)
+    except OSError as error:
+        raise WriteError(f"Could not send to {identifier}: {error}") from error
+
+
+def read_steers(root: Path, identifier: str, offset: int) -> tuple[list[Steer], int]:
+    """The whole messages after `offset`, and the offset to read from next."""
+    lines, offset = _read_lines(job_folder(root, identifier) / INBOX_FILE, offset)
+    return [steer for line in lines if (steer := _steer(line))], offset
+
+
+def read_events(
+    root: Path, identifier: str, offset: int
+) -> tuple[list[dict[str, Any]], int]:
+    """The whole events after `offset`, and the offset to read from next."""
+    lines, offset = _read_lines(job_folder(root, identifier) / EVENTS_FILE, offset)
+    events = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events, offset
+
+
+def _read_lines(path: Path, offset: int) -> tuple[list[bytes], int]:
+    # A line still being written waits for the next read.
+    try:
+        with open(path, "rb") as source:
+            source.seek(offset)
+            data = source.read()
+    except OSError:
+        return [], offset
+    end = data.rfind(b"\n") + 1
+    return data[:end].splitlines(), offset + end
+
+
+def _steer(line: bytes) -> Steer | None:
+    try:
+        data = json.loads(line)
+        uuid.UUID(data["id"])
+        text = data["text"]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return Steer(data["id"], text)

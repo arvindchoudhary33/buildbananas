@@ -47,6 +47,14 @@ class JobState:
 
 
 @dataclass(frozen=True)
+class Steer:
+    """A message the user sent to a running job; `id` is a UUID that claude echoes back."""
+
+    id: str
+    text: str
+
+
+@dataclass(frozen=True)
 class Activity:
     tool: str
     summary: str

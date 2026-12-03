@@ -19,7 +19,7 @@ from buildbananas.services.chat import (
     STOPPED,
     ChatClosed,
     ChatEvent,
-    ChatSession,
+    DockSession,
     History,
     Notice,
     TextChunk,
@@ -73,8 +73,10 @@ class ChatDock(Vertical):
         self.stage = ""
         # The console: a chat across all tasks, with no task of its own.
         self.console = False
+        # Messages go to the agent of the task's running job, not to a chat.
+        self.steering = False
         self.state: State = "closed"
-        self.session: ChatSession | None = None
+        self.session: DockSession | None = None
         # Bumped on every open and close, so events from a chat that was replaced are dropped.
         self.generation = 0
         self.cost_usd = 0.0
@@ -111,7 +113,7 @@ class ChatDock(Vertical):
     def name(self) -> str:
         return "the console" if self.console else f"the chat on {self.identifier}"
 
-    def show(self, issue: Issue | None) -> int:
+    def show(self, issue: Issue | None, steering: bool = False) -> int:
         """Open the dock on `issue`, or the console for None.
 
         Returns the generation its session must use.
@@ -120,6 +122,7 @@ class ChatDock(Vertical):
         self.identifier = issue.identifier if issue else None
         self.stage = issue.stage if issue else ""
         self.console = issue is None
+        self.steering = steering
         self.state = "opening"
         self.session = None
         self.cost_usd = 0.0
@@ -134,17 +137,18 @@ class ChatDock(Vertical):
         self.refresh_header()
         return self.generation
 
-    def hide(self) -> ChatSession | None:
+    def hide(self) -> DockSession | None:
         """Close the dock; returns the session for the caller to close."""
         session = self.session
         self.generation += 1
         self.identifier = None
         self.console = False
+        self.steering = False
         self.state = "closed"
         self.session = None
         return session
 
-    def attach(self, generation: int, session: ChatSession) -> bool:
+    def attach(self, generation: int, session: DockSession) -> bool:
         if generation != self.generation:
             return False
         self.session = session
@@ -190,6 +194,8 @@ class ChatDock(Vertical):
             return "The chat is still opening"
         if self.state == "failed":
             return "The chat did not open: close it with q and press c to try again"
+        if self.steering and self.session is not None and not self.session.open:
+            return f"The {self.role} has finished: close with q, then c chats about its output"
         if self.state == "ended" or self.session is None or not self.session.open:
             return "The chat has ended: close it with q and press c to reopen it"
         return None
@@ -280,15 +286,27 @@ class ChatDock(Vertical):
         if stream is not None:
             await stream.stop()
 
+    @property
+    def role(self) -> str:
+        return "builder" if self.stage == "build" else "designer"
+
     def refresh_header(self) -> None:
-        self.border_title = (
-            "Console · all tasks"
-            if self.console
-            else f"Chat · {self.identifier} · {self.stage}"
-        )
-        self.border_subtitle = f"{self.status()} · ${self.cost_usd:.2f}"
+        if self.console:
+            self.border_title = "Console · all tasks"
+        elif self.steering:
+            self.border_title = f"Steer · {self.identifier} · {self.role} running"
+        else:
+            self.border_title = f"Chat · {self.identifier} · {self.stage}"
+        # A job reports what it spent only when a turn ends.
+        if self.steering and not self.cost_usd:
+            self.border_subtitle = self.status()
+        else:
+            self.border_subtitle = f"{self.status()} · ${self.cost_usd:.2f}"
 
     def status(self) -> str:
+        if self.steering and self.state == "open":
+            working = self.session is not None and self.session.open
+            return "working" if working else "finished"
         if self.state != "open":
             return self.state
         if self.stopping:

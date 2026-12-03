@@ -141,6 +141,24 @@ class Client(Protocol):
 ClientFactory = Callable[[ClaudeAgentOptions], Client]
 
 
+class DockSession(Protocol):
+    """What the chat dock talks to: a chat, or a running job it steers."""
+
+    busy: bool
+
+    @property
+    def open(self) -> bool: ...
+
+    @property
+    def cost_usd(self) -> float: ...
+
+    async def send(self, text: str) -> None: ...
+
+    async def interrupt(self) -> bool: ...
+
+    async def close(self) -> None: ...
+
+
 @dataclass(frozen=True)
 class ChatSetup:
     cwd: str

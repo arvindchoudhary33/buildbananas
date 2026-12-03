@@ -122,7 +122,7 @@ def card(
 def job_card(job: Job, now: float) -> Card:
     state = job.state
     role = role_of(state.stage).capitalize()
-    actions = (("cancel", "stop"),)
+    actions = (("chat", "steer"), ("cancel", "stop"))
     if job.status == "queued":
         return Card(
             f"{role} queued", detail="waiting for a free agent slot", actions=actions

@@ -1,11 +1,14 @@
 import asyncio
 import contextlib
+import json
 import os
 import signal
-from collections.abc import Callable, Sequence
+import uuid
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from buildbananas.core.jobs import Steer
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.stream import Outcome, Progress
 
@@ -45,11 +48,19 @@ CHECKS: ruff check ok; ruff format ok
 COMMIT: feat(build): run the build stage in a git worktree"""
 
 
+# Added to each message the user sends while the agent works, because a message
+# that arrives after its last answer starts a new turn whose reply is the result.
+STEER_NOTE = """
+
+(The user sent this while you work. Take it into account. Your final reply must still be your complete output, in the form the task asks for.)"""
+
+
 class AgentError(Exception):
     pass
 
 
 OnEvent = Callable[[Progress, dict[str, Any]], None]
+Inbox = AsyncIterator[Steer]
 
 
 @dataclass(frozen=True)
@@ -90,17 +101,90 @@ def build_build_prompt(issue: Issue, comments: Sequence[Comment], design: str) -
 
 
 async def run_design(
-    repo: str, prompt: str, on_event: OnEvent | None = None
+    repo: str, prompt: str, on_event: OnEvent | None = None, inbox: Inbox | None = None
 ) -> AgentResult:
-    return await _run(repo, prompt, DESIGN_TOOLS, MAX_BUDGET_USD, (), on_event)
+    return await _run(repo, prompt, DESIGN_TOOLS, MAX_BUDGET_USD, (), on_event, inbox)
 
 
 async def run_build(
-    worktree: str, prompt: str, on_event: OnEvent | None = None
+    worktree: str,
+    prompt: str,
+    on_event: OnEvent | None = None,
+    inbox: Inbox | None = None,
 ) -> AgentResult:
     return await _run(
-        worktree, prompt, BUILD_TOOLS, BUILD_BUDGET_USD, BUILD_ALLOWED, on_event
+        worktree, prompt, BUILD_TOOLS, BUILD_BUDGET_USD, BUILD_ALLOWED, on_event, inbox
     )
+
+
+class Conversation:
+    """claude's stdin: the prompt, then the user's messages, until all are answered.
+
+    claude reads a message sent mid-turn after the running tool call and answers it
+    in the same turn; one sent as a turn ends starts another. So stdin closes, which
+    ends claude, only once a result has answered every message sent.
+    """
+
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        progress: Progress,
+        on_event: OnEvent | None,
+    ) -> None:
+        assert process.stdin
+        self.stdin = process.stdin
+        self.progress = progress
+        self.on_event = on_event
+        self.unanswered: set[str] = set()
+        self.closed = False
+
+    async def send(self, text: str, message_id: str) -> bool:
+        if self.closed:
+            return False
+        message = {
+            "type": "user",
+            "message": {"role": "user", "content": text},
+            "parent_tool_use_id": None,
+            "uuid": message_id,
+        }
+        self.unanswered.add(message_id)
+        try:
+            self.stdin.write((json.dumps(message) + "\n").encode())
+            await self.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close()
+            return False
+        return True
+
+    async def forward(self, inbox: Inbox) -> None:
+        async for steer in inbox:
+            if self.closed:
+                return
+            # Before claude can echo it, so the echo always follows the message.
+            if self.on_event:
+                self.on_event(
+                    self.progress, {"type": "steer", "id": steer.id, "text": steer.text}
+                )
+            if not await self.send(steer.text + STEER_NOTE, steer.id):
+                return
+
+    def answered(self, result: dict[str, Any]) -> None:
+        ids = result.get("answered")
+        if isinstance(ids, list):
+            self.unanswered.difference_update(ids)
+        # A failed turn would only fail again on what still waits, and a claude that
+        # does not list what it answered ends after its first result, as before.
+        if (
+            result.get("subtype") != "success"
+            or not isinstance(ids, list)
+            or not self.unanswered
+        ):
+            self.close()
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            self.stdin.close()
 
 
 async def _run(
@@ -110,26 +194,36 @@ async def _run(
     budget: str,
     allowed: tuple[str, ...],
     on_event: OnEvent | None,
+    inbox: Inbox | None = None,
 ) -> AgentResult:
     try:
-        process = await _start(cwd, prompt, tools, budget, allowed)
+        process = await _start(cwd, tools, budget, allowed)
     except OSError as error:
         raise AgentError(f"Could not start claude in {cwd}: {error}") from error
     assert process.stderr
     progress = Progress()
+    conversation = Conversation(process, progress, on_event)
     stderr = asyncio.create_task(process.stderr.read())
+    forward: asyncio.Task[None] | None = None
     try:
-        await _read_stream(process, progress, on_event)
+        await conversation.send(prompt, str(uuid.uuid4()))
+        if inbox is not None:
+            forward = asyncio.create_task(conversation.forward(inbox))
+        await _read_stream(process, progress, on_event, conversation)
         exit_code = await process.wait()
         errors = (await stderr).decode(errors="replace")
     except asyncio.CancelledError:
+        await _stop_forwarding(forward)
+        conversation.close()
         await _interrupt(process, progress, on_event)
         stderr.cancel()
         raise
     except BaseException:
+        await _stop_forwarding(forward)
         await _kill(process)
         stderr.cancel()
         raise
+    await _stop_forwarding(forward)
 
     outcome = progress.outcome(exit_code, errors)
     if not outcome.ok or outcome.text is None:
@@ -137,8 +231,18 @@ async def _run(
     return AgentResult(text=outcome.text, cost_usd=outcome.cost_usd or 0.0)
 
 
+async def _stop_forwarding(forward: asyncio.Task[None] | None) -> None:
+    if forward is not None:
+        forward.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await forward
+
+
 async def _read_stream(
-    process: asyncio.subprocess.Process, progress: Progress, on_event: OnEvent | None
+    process: asyncio.subprocess.Process,
+    progress: Progress,
+    on_event: OnEvent | None,
+    conversation: Conversation | None = None,
 ) -> None:
     assert process.stdout
     # Read to EOF: messages can follow the result line.
@@ -153,6 +257,8 @@ async def _read_stream(
             event = progress.feed(line.decode(errors="replace"))
         if on_event:
             on_event(progress, event)
+        if conversation and event.get("type") == "result":
+            conversation.answered(event)
 
 
 async def _interrupt(
@@ -188,12 +294,14 @@ def _failure(outcome: Outcome) -> str:
 
 
 async def _start(
-    cwd: str, prompt: str, tools: str, budget: str, allowed: tuple[str, ...]
+    cwd: str, tools: str, budget: str, allowed: tuple[str, ...]
 ) -> asyncio.subprocess.Process:
     return await asyncio.create_subprocess_exec(
         "claude",
         "-p",
-        prompt,
+        "--input-format",
+        "stream-json",
+        "--replay-user-messages",
         "--restricted",
         "--tools",
         tools,
@@ -210,7 +318,7 @@ async def _start(
         cwd=cwd,
         # Otherwise `-p` can wait at exit for background work the agent started.
         env={**os.environ, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
-        stdin=asyncio.subprocess.DEVNULL,
+        stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         limit=LINE_LIMIT,

@@ -163,9 +163,8 @@ def test_chat_availability(tmp_path) -> None:
     assert chat(Context(issue(), repo)) is None
     assert chat(Context(issue(status="In Review", stage="build"), repo)) is None
     assert chat(Context(issue(), repo, chat="PRE-1")) is None
-    assert "has an agent running (running)" in (
-        chat(Context(issue(), repo, {"PRE-1": "running"})) or ""
-    )
+    # On a running job, c opens on its agent to steer it.
+    assert chat(Context(issue(), repo, {"PRE-1": "running"})) is None
     assert "BUILDBANANAS_REPO" in (chat(Context(issue(), None)) or "")
     assert "have a chat" in (chat(Context(issue(stage="verify"), repo)) or "")
     done = Issue("PRE-1", "Task", "Done", "completed", "me", ("stage: build",), "", "u")

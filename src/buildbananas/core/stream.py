@@ -154,7 +154,8 @@ class Progress:
                 )
             elif block_type == "text":
                 self.phase = "writing"
-                content.append({"type": "text", "chars": len(block.get("text") or "")})
+                text = block.get("text") or ""
+                content.append({"type": "text", "chars": len(text), "text": text})
             else:
                 content.append({"type": block_type})
         return {
@@ -165,6 +166,9 @@ class Progress:
         }
 
     def _user(self, message: dict[str, Any]) -> dict[str, Any]:
+        # `--replay-user-messages` echoes each message sent on stdin as claude reads it.
+        if message.get("isReplay"):
+            return {"type": "replay", "uuid": message.get("uuid")}
         content = (message.get("message") or {}).get("content")
         blocks = content if isinstance(content, list) else ()
         results = [b for b in blocks if b.get("type") == "tool_result"]
@@ -204,6 +208,7 @@ class Progress:
             "total_cost_usd": self.cost_usd,
             "duration_ms": message.get("duration_ms"),
             "terminal_reason": message.get("terminal_reason"),
+            "answered": message.get("user_message_uuids"),
         }
 
 

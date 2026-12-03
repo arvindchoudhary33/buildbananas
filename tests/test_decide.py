@@ -153,7 +153,7 @@ def test_a_running_agent() -> None:
     shown = card(SAMPLE[2], running, None, now=252.0)
     assert shown.verdict == "Designer running"
     assert shown.detail == "editing · 4m12s · 23 tool calls · $0.84"
-    assert shown.actions == (("cancel", "stop"),)
+    assert shown.actions == (("chat", "steer"), ("cancel", "stop"))
     shown = card(SAMPLE[2], running, None, now=NOW)
     assert shown.signals[1:] == (
         Signal("last tool Edit", "muted"),

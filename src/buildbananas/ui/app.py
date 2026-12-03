@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -38,7 +38,7 @@ from buildbananas.core.models import CONSOLE_TAG, GATE_STATUS, Comment, Issue
 from buildbananas.core.settings import DEFAULT_STALL_MINUTES
 from buildbananas.services.chat import (
     ChatError,
-    ChatSession,
+    DockSession,
     final_problem,
     final_prompt,
     open_console,
@@ -66,6 +66,7 @@ from buildbananas.services.linear import (
     record_stop,
     reject,
 )
+from buildbananas.services.steer import JobSteer
 from buildbananas.services.worktree import (
     NoChangesError,
     WorktreeError,
@@ -578,6 +579,7 @@ class BuildBananasApp(App):
             dock.identifier,
             dock.stage if dock.final else None,
             dock.console,
+            dock.steering,
         )
 
     def dispatch(
@@ -991,6 +993,7 @@ class BuildBananasApp(App):
                 await read_jobs(self.jobs_root, self.stall_minutes)
             )
             self.store.set_jobs(jobs)
+            await self.end_steering(jobs)
             self.stopping &= {i for i, job in jobs.items() if job.active}
             await self.reconcile(jobs)
             await self.announce(jobs)
@@ -1092,12 +1095,12 @@ class BuildBananasApp(App):
             )
             return
         self.close_chat()
-        generation = dock.show(issue)
+        steering = issue.identifier in self.store.busy
+        generation = dock.show(issue, steering)
         self.focus_pane(CHAT)
         self.enter_insert()
-        self.run_worker(
-            self.start_chat(issue, generation), group="chat", exit_on_error=False
-        )
+        start = self.start_steering if steering else self.start_chat
+        self.run_worker(start(issue, generation), group="chat", exit_on_error=False)
 
     def open_console(self, arg: str | None) -> None:
         if arg not in (None, "new"):
@@ -1209,6 +1212,26 @@ class BuildBananasApp(App):
         if not dock.attach(generation, session):
             await session.close()
 
+    async def start_steering(self, issue: Issue, generation: int) -> None:
+        dock = self.chat_dock
+        session = JobSteer(
+            self.jobs_root,
+            issue.identifier,
+            issue.stage,
+            partial(dock.deliver, generation),
+        )
+        if dock.attach(generation, session):
+            await session.start()
+
+    async def end_steering(self, jobs: Mapping[str, Job]) -> None:
+        dock = self.chat_dock
+        session = dock.session
+        if isinstance(session, JobSteer) and dock.identifier:
+            job = jobs.get(dock.identifier)
+            if job is None or not job.active:
+                await session.finish(job)
+                dock.refresh_header()
+
     def close_chat(self) -> None:
         dock = self.chat_dock
         if not dock.is_open:
@@ -1226,7 +1249,7 @@ class BuildBananasApp(App):
             self.run_worker(self.end_session(session), exit_on_error=False)
         self.refresh_status_line()
 
-    async def end_session(self, session: ChatSession) -> None:
+    async def end_session(self, session: DockSession) -> None:
         busy = session.busy
         await session.close()
         if busy:
@@ -1261,7 +1284,7 @@ class BuildBananasApp(App):
             exit_on_error=False,
         )
 
-    async def send_message(self, session: ChatSession, text: str) -> None:
+    async def send_message(self, session: DockSession, text: str) -> None:
         dock, field = self.chat_dock, self.chat_input
         try:
             await session.send(text)
@@ -1280,7 +1303,7 @@ class BuildBananasApp(App):
         self.chat_dock.stop_requested()
         self.run_worker(self.stop_reply(session), exit_on_error=False)
 
-    async def stop_reply(self, session: ChatSession) -> None:
+    async def stop_reply(self, session: DockSession) -> None:
         try:
             await session.interrupt()
         except ChatError as error:
@@ -1309,7 +1332,7 @@ class BuildBananasApp(App):
             exit_on_error=False,
         )
 
-    async def ask_for_final(self, session: ChatSession, prompt: str) -> None:
+    async def ask_for_final(self, session: DockSession, prompt: str) -> None:
         try:
             await session.send(prompt)
         except ChatError as error:

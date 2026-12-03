@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import dataclasses
+import json
 import subprocess
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from buildbananas.core.models import Comment, Issue
 from buildbananas.services import chat as chat_module
 from buildbananas.services.chat import ChatError, final_prompt
 from buildbananas.services.console import DENIED
+from buildbananas.services.steer import READ
 from buildbananas.services.worktree import NoChangesError, Worktree
 from buildbananas.state.chat_files import (
     ChatRecord,
@@ -26,6 +28,7 @@ from buildbananas.state.chat_files import (
     save_chat,
     save_record,
 )
+from buildbananas.state.job_files import EVENTS_FILE, job_folder, read_steers
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 from buildbananas.ui.keys.engine import Mode
@@ -268,7 +271,9 @@ async def test_ctrl_w_q_closes_the_chat(chat_app, chats: Chats) -> None:
         assert not dock.display
 
 
-async def test_s_and_c_refuse_each_other(chat_app, chats: Chats) -> None:
+async def test_s_is_refused_on_a_chat_or_a_running_agent(
+    chat_app, chats: Chats
+) -> None:
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         await opened(app, pilot)
@@ -277,9 +282,8 @@ async def test_s_and_c_refuse_each_other(chat_app, chats: Chats) -> None:
         assert notes[-1] == "PRE-336 has a chat open: close it first (q in the chat)"
         await pilot.press("ctrl+w", "j", "q", "ctrl+w", "h", "j")
         app.store.set_jobs({"PRE-371": job("PRE-371", "running")})
-        await pilot.press("c")
-        assert "PRE-371 has an agent running (running)" in notes[-1]
-        assert not app.chat_dock.display
+        await pilot.press("s")
+        assert notes[-1].startswith("PRE-371 already has an agent")
 
 
 async def test_c_on_another_task_moves_the_chat(chat_app, chats: Chats) -> None:
@@ -1079,3 +1083,101 @@ async def test_console_tool_lines_drop_the_server_prefix(
         )
         await wait_for(pilot, lambda: not dock.busy)
         assert "chat--tool:show_task PRE-336" in transcript(dock)
+
+
+def add_events(app: BuildBananasApp, identifier: str, *events: dict) -> None:
+    folder = job_folder(app.jobs_root, identifier)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / EVENTS_FILE, "a", encoding="utf-8") as file:
+        for event in events:
+            file.write(json.dumps(event) + "\n")
+
+
+def said(text: str) -> dict:
+    return {"type": "assistant", "content": [{"type": "text", "text": text}]}
+
+
+async def test_c_on_a_running_task_steers_its_agent(
+    chat_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = {"PRE-364": job("PRE-364", "running")}
+
+    async def read_jobs(*_):
+        return dict(jobs)
+
+    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    app = chat_app()
+    add_events(
+        app,
+        "PRE-364",
+        said("Reading the runner first."),
+        {
+            "type": "assistant",
+            "content": [{"type": "tool_use", "name": "Read", "input": "runner.py"}],
+        },
+    )
+    async with app.run_test(size=(120, 36)) as pilot:
+        await loaded(app, pilot)
+        notes = notes_of(app)
+        await pilot.press("right_curly_bracket", "j", "c")
+        dock = app.chat_dock
+        await wait_for(pilot, lambda: dock.state == "open")
+        await wait_for(pilot, lambda: len(transcript(dock)) == 3)
+        assert dock.steering
+        assert dock.border_title == "Steer · PRE-364 · designer running"
+        assert transcript(dock) == [
+            "md:Reading the runner first.",
+            "chat--tool:Read runner.py",
+            "chat--notice:The designer reads a message after its current step. X stops it.",
+        ]
+        await press_text(pilot, "use the cache too")
+        await pilot.press("escape", "enter")
+        await wait_for(pilot, lambda: read_steers(app.jobs_root, "PRE-364", 0)[0] != [])
+        (steer,), _ = read_steers(app.jobs_root, "PRE-364", 0)
+        assert steer.text == "use the cache too"
+        add_events(
+            app,
+            "PRE-364",
+            {"type": "steer", "id": steer.id, "text": steer.text},
+            {"type": "replay", "uuid": steer.id},
+            said("Using the cache."),
+        )
+        await wait_for(
+            pilot,
+            lambda: (
+                transcript(dock)[3:]
+                == [
+                    "chat--user:use the cache too",
+                    f"chat--notice:{READ}",
+                    "md:Using the cache.",
+                ]
+            ),
+        )
+        await pilot.press("ctrl+s")
+        assert notes[-1] == (
+            "The agent is still working and posts its own handoff when it finishes"
+        )
+        # One the job never forwards, as the agent had already given its last answer.
+        await pilot.press("i")
+        await press_text(pilot, "one more thing")
+        await pilot.press("escape", "enter")
+        await wait_for(
+            pilot, lambda: len(read_steers(app.jobs_root, "PRE-364", 0)[0]) == 2
+        )
+        add_events(app, "PRE-364", {"type": "result", "total_cost_usd": 0.42})
+        jobs["PRE-364"] = job("PRE-364", "done")
+        app.poll_jobs()
+        await wait_for(pilot, lambda: dock.status() == "finished")
+        await wait_for(pilot, lambda: len(transcript(dock)) == 9)
+        assert transcript(dock)[7:] == [
+            "chat--notice:Not delivered, the designer had already finished: one more thing",
+            "chat--notice:The designer finished and posted its handoff. "
+            "Close with q, then c chats about it.",
+        ]
+        assert dock.border_subtitle == "finished · $0.42"
+        await pilot.press("i")
+        await press_text(pilot, "hello?")
+        await pilot.press("escape", "enter")
+        assert notes[-1] == (
+            "The designer has finished: close with q, then c chats about its output"
+        )

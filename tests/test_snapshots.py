@@ -1,6 +1,7 @@
 """Screenshots of the layout; update with `uv run pytest --snapshot-update` after checking them."""
 
 import asyncio
+import json
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +15,7 @@ from buildbananas.core.jobs import DIED, Activity
 from buildbananas.services import chat as chat_module
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import project_folder
+from buildbananas.state.job_files import EVENTS_FILE, job_folder
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 
@@ -229,3 +231,34 @@ def test_chat_dock(
     assert snap_compare(
         app, terminal_size=size, run_before=chat_with_a_reply(app, monkeypatch)
     )
+
+
+def test_steer_a_running_agent(
+    make_app, snap_compare, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def read_jobs(*_):
+        return {"PRE-364": job("PRE-364", "running")}
+
+    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    app = make_app()
+    app.repo = str(tmp_path)
+    folder = job_folder(app.jobs_root, "PRE-364")
+    folder.mkdir(parents=True)
+    steer = "Keep the guard in the runner, not in job.py"
+    events = [
+        {"type": "assistant", "content": [{"type": "text", "text": "I'll start with how the runner reads usage."}]},
+        {"type": "assistant", "content": [{"type": "tool_use", "name": "Read", "input": "src/buildbananas/services/runner.py"}]},
+        {"type": "assistant", "content": [{"type": "tool_use", "name": "Grep", "input": "input_tokens"}]},
+        {"type": "steer", "id": "2b0e8f0e-6b8a-4d1e-9d0e-3f1c2a4b5c6d", "text": steer},
+        {"type": "replay", "uuid": "2b0e8f0e-6b8a-4d1e-9d0e-3f1c2a4b5c6d"},
+        {"type": "assistant", "content": [{"type": "text", "text": "Understood: the guard goes in `runner.py`, next to the budget check."}]},
+    ]  # fmt: skip
+    (folder / EVENTS_FILE).write_text("".join(json.dumps(e) + "\n" for e in events))
+    dock = app.chat_dock
+
+    async def run_before(pilot) -> None:
+        await settled(app, "right_curly_bracket", "j", "c")(pilot)
+        await wait_for(pilot, lambda: len(dock.log.children) == 7)
+        await pilot.pause(0.3)
+
+    assert snap_compare(app, terminal_size=WIDE, run_before=run_before)

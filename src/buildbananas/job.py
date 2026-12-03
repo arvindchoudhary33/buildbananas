@@ -12,11 +12,12 @@ import signal
 import sys
 import time
 import traceback
+from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from buildbananas.core.jobs import JobState, stop_note
+from buildbananas.core.jobs import JobState, Steer, stop_note
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.settings import SettingsError, read_settings
 from buildbananas.core.stream import Progress
@@ -34,9 +35,11 @@ from buildbananas.state.cache import SAFE_NAME
 from buildbananas.state.job_files import (
     CANCEL_FILE,
     EVENTS_FILE,
+    INBOX_FILE,
     LOG_FILE,
     default_root,
     job_folder,
+    read_steers,
     save_state,
     slots_folder,
 )
@@ -45,6 +48,7 @@ STAGES = ("design", "build")
 HEARTBEAT_SECONDS = 10
 SLOT_POLL_SECONDS = 1
 RECORD_SECONDS = 20
+INBOX_POLL_SECONDS = 1
 
 
 class JobError(Exception):
@@ -64,8 +68,10 @@ class Job:
         )
         self.slot: int | None = None
         self.cancelled = False
-        self.save()
         folder = job_folder(root, identifier)
+        # Before the state is saved: once the TUI sees this job it may send to it.
+        (folder / INBOX_FILE).unlink(missing_ok=True)
+        self.save()
         (folder / CANCEL_FILE).unlink(missing_ok=True)
         self.events: TextIO = open(folder / EVENTS_FILE, "w", encoding="utf-8")  # noqa: SIM115
         self.log: TextIO = open(folder / LOG_FILE, "w", encoding="utf-8")  # noqa: SIM115
@@ -136,8 +142,24 @@ class Job:
             return await fetch_comments(settings.api_key, issue)
 
         return await run_stage(
-            settings.api_key, settings.repo, issue, load_comments, self.on_event
+            settings.api_key,
+            settings.repo,
+            issue,
+            load_comments,
+            self.on_event,
+            self.inbox(),
         )
+
+    async def inbox(self) -> AsyncIterator[Steer]:
+        offset = 0
+        while True:
+            steers, offset = await asyncio.to_thread(
+                read_steers, self.root, self.state.identifier, offset
+            )
+            for steer in steers:
+                self.write_log(f"message from the user: {steer.text}")
+                yield steer
+            await asyncio.sleep(INBOX_POLL_SECONDS)
 
     async def take_slot(self, max_agents: int) -> None:
         folder = slots_folder(self.root)
