@@ -25,18 +25,25 @@ class ToastBar(Horizontal):
         dock: bottom;
         layer: overlay;
         height: auto;
-        margin: 0 1 1 0;
+        margin-bottom: 2;
+        padding-right: 2;
         align-horizontal: right;
         display: none;
+        /* Only the toast paints, so the panes show on either side of it. */
+        visibility: hidden;
     }
     ToastBar > Static {
         width: auto;
         max-width: 80%;
-        height: 1;
-        padding: 0 2;
+        height: 3;
+        visibility: visible;
+        padding: 1 2;
         background: $panel;
         color: $foreground;
+        border-left: outer $success;
     }
+    ToastBar.-warning > Static { border-left: outer $warning; }
+    ToastBar.-error > Static { border-left: outer $error; }
     ToastBar > .toast--information { color: $success; }
     ToastBar > .toast--warning { color: $warning; }
     ToastBar > .toast--error { color: $error; }
@@ -57,6 +64,8 @@ class ToastBar(Horizontal):
         line = Text.assemble(("● ", dot), " ".join(message.split()))
         line.no_wrap, line.overflow = True, "ellipsis"
         self.query_one(Static).update(line)
+        self.set_class(severity == "warning", "-warning")
+        self.set_class(severity == "error", "-error")
         self.display = True
         if self.timer:
             self.timer.stop()

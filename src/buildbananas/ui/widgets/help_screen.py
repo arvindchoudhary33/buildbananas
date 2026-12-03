@@ -7,16 +7,17 @@ from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widget import Widget
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 from buildbananas.core.commands import GLOBAL, PANE_NAMES, PANES, SEARCH, Command
 from buildbananas.ui.keys.engine import KeyBinding
 from buildbananas.ui.keys.tokens import display
 
-CLOSE_HINT = "j/k scroll · q, Esc or ? closes"
+CLOSE_HINT = "/ search · j/k scroll · q, Esc or ? closes"
+NO_MATCH = "No key matches. Esc clears the search."
 KEYS_MAX_WIDTH = 22
 KEYS_MIN_WIDTH = 12
 COLUMN_GAP = 2
@@ -70,6 +71,21 @@ def _where(scopes: tuple[str, ...]) -> str:
     return ", ".join(
         PANE_NAMES.get(s, "while filtering" if s == SEARCH else s) for s in scopes
     )
+
+
+def search_sections(sections: Sequence[HelpSection], text: str) -> list[HelpSection]:
+    """The rows that hold every word of `text` in their keys, description or names."""
+    words = text.lower().split()
+
+    def found(row: HelpRow) -> bool:
+        haystack = f"{row.keys} {row.description} {row.names} {row.where}".lower()
+        return all(word in haystack for word in words)
+
+    kept = (
+        HelpSection(section.title, tuple(filter(found, section.rows)))
+        for section in sections
+    )
+    return [section for section in kept if section.rows]
 
 
 def prefixes(bindings: Sequence[KeyBinding]) -> list[str]:
@@ -152,11 +168,18 @@ class HelpTable(Widget):
         super().__init__()
         self.sections = sections
 
-    def render(self) -> Table:
+    def show(self, sections: Sequence[HelpSection]) -> None:
+        self.sections = sections
+        self.refresh(layout=True)
+
+    def render(self) -> Table | Text:
+        if not self.sections:
+            return Text(NO_MATCH, style="dim")
         return render_sections(self.sections, self.size.width)
 
 
 class HelpScreen(ModalScreen[None]):
+    AUTO_FOCUS = "#help-body"
     DEFAULT_CSS = """
     HelpScreen { align: center middle; }
     #help-box {
@@ -170,6 +193,9 @@ class HelpScreen(ModalScreen[None]):
         background: $surface;
     }
     #help-body { height: 1fr; }
+    #help-search { height: 1; margin-bottom: 1; display: none; }
+    #help-search > Static { width: 1; color: $accent; }
+    #help-search > Input { width: 1fr; }
     #help-footer { height: auto; margin-top: 1; color: $text-muted; }
     """
     BINDINGS: ClassVar = [
@@ -179,7 +205,9 @@ class HelpScreen(ModalScreen[None]):
         Binding("ctrl+u", "half_page(-1)", show=False),
         Binding("g,home", "top", show=False),
         Binding("G,end", "bottom", show=False),
-        Binding("q,escape,question_mark", "close", show=False),
+        Binding("slash", "search", show=False),
+        Binding("escape", "back", show=False),
+        Binding("q,question_mark", "close", show=False),
     ]
 
     def __init__(self, sections: Sequence[HelpSection], footer: str) -> None:
@@ -191,6 +219,9 @@ class HelpScreen(ModalScreen[None]):
         with Vertical(id="help-box") as help_box:
             help_box.border_title = "Help"
             help_box.border_subtitle = CLOSE_HINT
+            with Horizontal(id="help-search"):
+                yield Static("/", markup=False)
+                yield Input(compact=True, select_on_focus=False)
             with VerticalScroll(id="help-body"):
                 yield HelpTable(self.sections)
             yield Static(self.footer, id="help-footer", markup=False)
@@ -198,6 +229,41 @@ class HelpScreen(ModalScreen[None]):
     @property
     def body(self) -> VerticalScroll:
         return self.query_one("#help-body", VerticalScroll)
+
+    @property
+    def search(self) -> Input:
+        return self.query_one("#help-search Input", Input)
+
+    @property
+    def query_text(self) -> str:
+        return self.search.value.strip()
+
+    def action_search(self) -> None:
+        self.query_one("#help-search").display = True
+        self.search.focus()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        self.query_one(HelpTable).show(search_sections(self.sections, event.value))
+        self.body.scroll_home(animate=False)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if not self.query_text:
+            self.end_search()
+            return
+        # Keeps the rows found, and j/k scroll them again.
+        self.set_focus(None)
+
+    def end_search(self) -> None:
+        self.search.value = ""
+        self.query_one("#help-search").display = False
+        self.set_focus(None)
+
+    def action_back(self) -> None:
+        """Esc clears the search first, then closes."""
+        if self.search.has_focus or self.query_text:
+            self.end_search()
+        else:
+            self.dismiss(None)
 
     def action_scroll(self, lines: int) -> None:
         self.body.scroll_relative(y=lines, animate=False)

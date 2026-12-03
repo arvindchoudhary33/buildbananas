@@ -277,7 +277,12 @@ COMMANDS = (
     Command("next_pane", WINDOWS, (GLOBAL,), ("<Tab>",), "next pane"),
     Command("prev_pane", WINDOWS, (GLOBAL,), ("<S-Tab>",), "previous pane"),
     Command(
-        "zoom", WINDOWS, (GLOBAL,), ("<C-w>o", "<Space>wo"), "zoom pane", ("zoom",)
+        "zoom",
+        WINDOWS,
+        (GLOBAL,),
+        ("f", "<C-w>o", "<Space>wo"),
+        "zoom pane, or unzoom",
+        ("zoom",),
     ),
     Command("escape", WINDOWS, (GLOBAL,), ("<Esc>",), "unzoom, back, clear filter"),
     Command(

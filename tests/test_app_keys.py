@@ -22,7 +22,7 @@ from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.decide_view import ActionLine, DecideView
 from buildbananas.ui.widgets.detail import DECIDE, LOG, TASK
-from buildbananas.ui.widgets.help_screen import HelpScreen
+from buildbananas.ui.widgets.help_screen import NO_MATCH, HelpScreen, HelpTable
 from buildbananas.ui.widgets.question_line import QuestionLine
 from buildbananas.ui.widgets.status_line import StatusLine
 from buildbananas.ui.widgets.toast import ToastBar
@@ -460,6 +460,43 @@ async def test_help_scrolls(make_app) -> None:
         assert body.scroll_y > 1
 
 
+def help_rows(screen: HelpScreen) -> list[str]:
+    return [
+        row.description
+        for section in screen.query_one(HelpTable).sections
+        for row in section.rows
+    ]
+
+
+async def test_help_search(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("question_mark", "slash", *"zoom")
+        screen = help_screen(app)
+        assert screen is not None
+        assert help_rows(screen) == [
+            "zoom pane, or unzoom",
+            "unzoom, back, clear filter",
+        ]
+        # Letters that close the help or scroll it are typed while searching.
+        await pilot.press("backspace", *"m q", "enter")
+        assert help_rows(screen) == []
+        assert screen.query_one(HelpTable).render().plain == NO_MATCH
+        # / goes back to the search and keeps what was typed.
+        await pilot.press("slash", "backspace", "backspace")
+        assert screen.search.value == "zoom"
+        await pilot.press("enter", "j")
+        assert screen.search.value == "zoom"
+        assert len(help_rows(screen)) == 2
+        await pilot.press("escape")
+        assert len(help_rows(screen)) > 2
+        assert not screen.query_one("#help-search").display
+        await pilot.press("escape")
+        assert help_screen(app) is None
+        assert app.focused_pane() == "board"
+
+
 async def test_every_command_has_a_handler(make_app) -> None:
     app = make_app()
     assert set(app.handlers) == {command.id for command in COMMANDS}
@@ -803,6 +840,21 @@ async def test_zoom_and_escape(make_app) -> None:
         assert app.focused_pane() == "board"
         await pilot.press("escape")
         assert app.focused_pane() == "board"
+
+
+async def test_f_toggles_zoom(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("f")
+        assert app.screen.maximized is app.board
+        await pilot.press("l")
+        assert app.screen.maximized is None
+        await pilot.press("f")
+        assert app.screen.maximized is app.detail
+        await pilot.press("f")
+        assert app.screen.maximized is None
+        assert app.focused_pane() == "detail"
 
 
 async def test_changing_pane_ends_zoom(make_app) -> None:

@@ -10,6 +10,7 @@ from buildbananas.ui.widgets.help_screen import (
     footer,
     help_sections,
     render_sections,
+    search_sections,
     wrap_keys,
 )
 
@@ -94,3 +95,17 @@ def test_footer_lists_the_prefixes_from_the_keymap(tmp_path: Path) -> None:
     assert "Pause after g, <C-w>, <Space>, z, y, d, c or <F5> to see" in footer(
         bindings, path
     )
+
+
+def test_search_keeps_rows_with_every_word() -> None:
+    sections = help_sections(COMMANDS, default_bindings(COMMANDS))
+    found = search_sections(sections, "Next TAB")
+    assert [(s.title, [r.description for r in s.rows]) for s in found] == [
+        ("Panes", ["next pane"]),
+        ("Workspace", ["next tab"]),
+    ]
+    assert [r.keys for s in search_sections(sections, "<c-w>o") for r in s.rows] == [
+        "f / <C-w>o / <Space>wo"
+    ]
+    assert search_sections(sections, "nothing like this") == []
+    assert search_sections(sections, "  ") == sections
