@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 
 import httpx
 
@@ -30,14 +31,18 @@ ISSUE_FIELDS = """
   }
 """
 
+# Paged by createdAt, which never changes: with updatedAt, an issue edited while
+# the pages load moves behind the cursor and is missed.
 ISSUES_QUERY = f"""
-query Issues($project: String!) {{
+query Issues($project: String!, $after: String) {{
   issues(
     first: 100
-    orderBy: updatedAt
+    after: $after
+    orderBy: createdAt
     filter: {{ project: {{ name: {{ eq: $project }} }} }}
   ) {{
-    nodes {{ {ISSUE_FIELDS} }}
+    nodes {{ updatedAt {ISSUE_FIELDS} }}
+    pageInfo {{ hasNextPage endCursor }}
   }}
 }}
 """
@@ -66,9 +71,12 @@ mutation Update($issue: String!, $input: IssueUpdateInput!) {
 """
 
 COMMENTS_QUERY = """
-query Comments($issue: String!) {
+query Comments($issue: String!, $after: String) {
   issue(id: $issue) {
-    comments(first: 50) { nodes { body createdAt user { name } } }
+    comments(first: 100, after: $after) {
+      nodes { body createdAt user { name } }
+      pageInfo { hasNextPage endCursor }
+    }
   }
 }
 """
@@ -124,9 +132,30 @@ async def graphql(api_key: str, query: str, variables: dict) -> dict:
     return body["data"]
 
 
+async def _all_nodes(
+    api_key: str,
+    query: str,
+    variables: dict,
+    connection: Callable[[dict], dict],
+) -> list[dict]:
+    nodes: list[dict] = []
+    after = None
+    while True:
+        data = await graphql(api_key, query, {**variables, "after": after})
+        page = connection(data)
+        nodes.extend(page["nodes"])
+        if not page["pageInfo"]["hasNextPage"]:
+            return nodes
+        after = page["pageInfo"]["endCursor"]
+
+
 async def fetch_issues(api_key: str, project: str) -> list[Issue]:
-    data = await graphql(api_key, ISSUES_QUERY, {"project": project})
-    return [_issue(node) for node in data["issues"]["nodes"]]
+    """Most recently updated first."""
+    nodes = await _all_nodes(
+        api_key, ISSUES_QUERY, {"project": project}, lambda data: data["issues"]
+    )
+    nodes.sort(key=lambda node: node["updatedAt"], reverse=True)
+    return [_issue(node) for node in nodes]
 
 
 async def fetch_issue(api_key: str, identifier: str) -> Issue:
@@ -224,8 +253,13 @@ async def reject(api_key: str, issue: Issue, comment: str) -> None:
 
 async def fetch_comments(api_key: str, issue: Issue) -> list[Comment]:
     """Oldest first."""
-    data = await graphql(api_key, COMMENTS_QUERY, {"issue": issue.identifier})
-    nodes = sorted(data["issue"]["comments"]["nodes"], key=lambda n: n["createdAt"])
+    nodes = await _all_nodes(
+        api_key,
+        COMMENTS_QUERY,
+        {"issue": issue.identifier},
+        lambda data: data["issue"]["comments"],
+    )
+    nodes.sort(key=lambda n: n["createdAt"])
     return [
         Comment(
             author=(node["user"] or {}).get("name", "bot"),
