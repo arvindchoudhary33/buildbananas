@@ -295,7 +295,7 @@ COMMANDS = (
         WORKSPACE,
         (BOARD, DETAIL),
         ("za",),
-        "fold or unfold the group or section",
+        "fold or unfold",
         ("fold",),
     ),
     Command("section", WORKSPACE, (DETAIL,), ("<CR>",), "fold or unfold the section"),

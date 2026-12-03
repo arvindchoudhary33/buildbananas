@@ -17,9 +17,11 @@ from buildbananas.ui.keys.engine import KeyBinding
 from buildbananas.ui.keys.tokens import display
 
 CLOSE_HINT = "j/k scroll · q, Esc or ? closes"
-# Below this the descriptions get too narrow to read with four columns.
-WHERE_MIN_WIDTH = 76
 KEYS_MAX_WIDTH = 22
+KEYS_MIN_WIDTH = 12
+COLUMN_GAP = 2
+KEYS_SEPARATOR = " / "
+KEYS_BREAK = " /"
 
 
 @dataclass(frozen=True)
@@ -45,7 +47,8 @@ def help_sections(
     for command in commands:
         groups.setdefault(command.group, []).append(
             HelpRow(
-                keys=" / ".join(display(s) for s in keys.get(command.id, ())) or "-",
+                keys=KEYS_SEPARATOR.join(display(s) for s in keys.get(command.id, ()))
+                or "-",
                 description=command.description,
                 names=_names(command),
                 where=_where(command.scopes),
@@ -92,12 +95,38 @@ def _short(path: Path) -> str:
         return str(path)
 
 
-def render_sections(sections: Sequence[HelpSection], where: bool = True) -> Table:
+def wrap_keys(keys: str, width: int) -> str:
+    """Break between key sequences, each line but the last ending in " /"."""
+    parts = keys.split(KEYS_SEPARATOR)
+    lines: list[str] = []
+    for index, part in enumerate(parts):
+        joined = f"{lines[-1]}{KEYS_SEPARATOR}{part}" if lines else ""
+        trailing = len(KEYS_BREAK) if index < len(parts) - 1 else 0
+        if lines and len(joined) + trailing <= width:
+            lines[-1] = joined
+        else:
+            lines.append(part)
+    return f"{KEYS_BREAK}\n".join(lines)
+
+
+def render_sections(sections: Sequence[HelpSection], width: int) -> Table:
     # One table so the columns line up across sections. Cells are Text because
     # Rich reads a plain string as markup and would drop "[count]".
-    table = Table(box=None, show_header=False, pad_edge=False, padding=(0, 2, 0, 0))
-    # Long key lists wrap at " / " rather than squeezing the descriptions.
-    table.add_column(max_width=KEYS_MAX_WIDTH)
+    table = Table(
+        box=None, show_header=False, pad_edge=False, padding=(0, COLUMN_GAP, 0, 0)
+    )
+    rows = [row for section in sections for row in section.rows]
+    # Long key lists wrap at " / " into what is left, so the other columns stay whole.
+    left = width - sum(
+        max(len(text) for text in column) + COLUMN_GAP
+        for column in ([r.description for r in rows], [r.names for r in rows])
+    )
+    where_width = max(len(row.where) for row in rows) + COLUMN_GAP
+    where = left - where_width >= KEYS_MIN_WIDTH
+    if where:
+        left -= where_width
+    keys_width = max(KEYS_MIN_WIDTH, min(KEYS_MAX_WIDTH, left))
+    table.add_column(max_width=keys_width)
     table.add_column()
     table.add_column(no_wrap=True)
     if where:
@@ -108,7 +137,7 @@ def render_sections(sections: Sequence[HelpSection], where: bool = True) -> Tabl
         table.add_row(Text(section.title, style="bold underline"))
         for row in section.rows:
             cells = [
-                Text(row.keys, style="bold"),
+                Text(wrap_keys(row.keys, keys_width), style="bold"),
                 Text(row.description),
                 Text(row.names),
             ]
@@ -124,7 +153,7 @@ class HelpTable(Widget):
         self.sections = sections
 
     def render(self) -> Table:
-        return render_sections(self.sections, where=self.size.width >= WHERE_MIN_WIDTH)
+        return render_sections(self.sections, self.size.width)
 
 
 class HelpScreen(ModalScreen[None]):

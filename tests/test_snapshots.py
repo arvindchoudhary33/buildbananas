@@ -143,6 +143,11 @@ def test_zoomed_board(make_app, snap_compare) -> None:
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "ctrl+w", "o"))
 
 
+def test_narrow_window_shows_the_task_list_alone(make_app, snap_compare) -> None:
+    app = make_app()
+    assert snap_compare(app, terminal_size=NARROW, run_before=settled(app))
+
+
 def test_narrow_window_shows_the_detail_alone(make_app, snap_compare) -> None:
     app = make_app()
     assert snap_compare(app, terminal_size=NARROW, run_before=settled(app, "l"))

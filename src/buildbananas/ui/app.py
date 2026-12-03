@@ -425,7 +425,7 @@ class BuildBananasApp(App):
             self.notify(error, severity="warning")
         self.narrow = self.size.width < NARROW_WIDTH
         self.restore_view()
-        self.refresh_status_line()
+        self.apply_zoom()
         self.load_cache()
         self.action_refresh()
         # On a widget, not the app: an app timer outlives the widgets at shutdown.
@@ -440,6 +440,8 @@ class BuildBananasApp(App):
     def restore_view(self) -> None:
         view = load_view(self.view_folder)
         self.saved_view = view
+        # Focus lands later, and a key pressed first can take it, so the layout cannot wait for it.
+        self._pane = BOARD
         if view is None:
             self.board.focus()
             return
@@ -448,7 +450,9 @@ class BuildBananasApp(App):
             view.selected, view.board_line, view.folded, DONE in view.open_closed
         )
         self.detail.restore(view.selected, view.tab, view.detail_scroll)
-        self.focus_pane(view.pane if view.pane in (BOARD, DETAIL) else BOARD)
+        if view.pane == DETAIL:
+            self._pane = DETAIL
+        self.focus_pane(self._pane)
 
     def current_view(self) -> View:
         board, detail = self.board, self.detail
