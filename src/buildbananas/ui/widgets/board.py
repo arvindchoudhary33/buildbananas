@@ -54,7 +54,7 @@ class Board(ScrollView, can_focus=True):
     Board > .board--cursor { background: $panel; }
     Board > .board--cursor-blurred { background: $surface; }
     Board > .board--bar { color: $primary; }
-    Board > .board--stage { color: $text-muted; text-style: bold; }
+    Board > .board--stage { color: $text-muted; }
     Board > .board--muted { color: $text-muted; }
     Board > .board--review { color: $warning; }
     Board > .board--work { color: $success; }

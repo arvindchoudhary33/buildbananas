@@ -50,7 +50,7 @@ class Detail(Vertical):
     Detail > #detail-body { padding: 0 1; }
     Detail MarkdownH1 { content-align: left middle; }
     Detail > .detail--tab { color: $text-muted; }
-    Detail > .detail--tab-active { color: $foreground; text-style: bold underline; }
+    Detail > .detail--tab-active { color: $foreground; text-style: underline; }
     Detail > .detail--count { color: $warning; }
     """
 
@@ -141,6 +141,7 @@ class Detail(Vertical):
                 self.restoring = None
                 self.scroll_target = y
                 scroll_home = True
+        self.border_title, self.border_subtitle = self.titles()
         bar = self.tab_bar()
         if bar != self.bar:
             self.bar = bar
@@ -179,6 +180,18 @@ class Detail(Vertical):
         comments = self.store.comments.get(issue.identifier, ()) if issue else ()
         handoff, feedback = split_discussion(comments)
         return handoff, [f"**{c.author}:** {c.body}" for c in feedback]
+
+    def titles(self) -> tuple[str, str]:
+        issue = self.issue
+        if issue is None:
+            stage = stage_of_key(self.key) if self.key else None
+            return (stage_name(stage) if stage else ""), ""
+        job = self.store.agent(issue.identifier)
+        cost = job.state.cost_usd if job else None
+        return (
+            f"{issue.identifier} · {stage_name(issue.stage)}",
+            f"${cost:.2f}" if cost is not None else "",
+        )
 
     def tab_bar(self) -> Text:
         bar = Text(no_wrap=True, end="")

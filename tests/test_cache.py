@@ -8,7 +8,7 @@ from conftest import DISCUSSION, SAMPLE
 from buildbananas.state.cache import VERSION, Cache
 from buildbananas.state.files import WriteError, project_folder
 from buildbananas.state.store import Sync
-from buildbananas.ui.widgets.top_bar import sync_label
+from buildbananas.ui.widgets.status_line import sync_label
 
 
 @pytest.fixture
@@ -82,11 +82,16 @@ def test_write_failure_is_a_cache_error(tmp_path: Path) -> None:
 def test_sync_label() -> None:
     now = time.time()
     assert sync_label(Sync(), now) == ""
-    assert sync_label(Sync(refreshing=True), now) == "refreshing"
-    assert sync_label(Sync("live", now, error="offline"), now) == "offline"
+    assert sync_label(Sync(refreshing=True), now) == "↻ refreshing"
+    assert sync_label(Sync("live", now - 30), now) == "synced just now"
+    assert sync_label(Sync("live", now - 300), now) == "synced 5m ago"
+    assert sync_label(Sync("live", now - 7200), now) == "synced 2h ago"
+    assert sync_label(Sync("live", now, refreshing=True), now) == "↻ refreshing"
+    offline = sync_label(Sync("live", now - 300, error="offline"), now)
+    assert offline == "synced 5m ago · offline"
     cached = sync_label(Sync("cached", now, refreshing=True), now)
     assert (
-        cached == f"cached {time.strftime('%H:%M', time.localtime(now))} · refreshing"
+        cached == f"cached {time.strftime('%H:%M', time.localtime(now))} · ↻ refreshing"
     )
     older = sync_label(Sync("cached", now - 3 * 86400), now)
     assert older.startswith("cached ") and len(older.split()) == 4

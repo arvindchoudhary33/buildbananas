@@ -1,4 +1,4 @@
-"""The docked chat under the detail pane: transcript, header and message box.
+"""The chat in the workspace, shown instead of the task: transcript, header and message box.
 
 Everything that changes the transcript goes through this widget's message queue,
 so text, tool lines and the user's messages land in the order they happened.
@@ -129,7 +129,6 @@ class ChatDock(Vertical):
         self.final = None
         self._reply = []
         self.input.clear()
-        self.display = True
         self.post_message(self.Update(self.generation, None))
         self.log.anchor()
         self.refresh_header()
@@ -143,7 +142,6 @@ class ChatDock(Vertical):
         self.console = False
         self.state = "closed"
         self.session = None
-        self.display = False
         return session
 
     def attach(self, generation: int, session: ChatSession) -> bool:
@@ -284,7 +282,9 @@ class ChatDock(Vertical):
 
     def refresh_header(self) -> None:
         self.border_title = (
-            "Console" if self.console else f"Chat {self.identifier} · {self.stage}"
+            "Console · all tasks"
+            if self.console
+            else f"Chat · {self.identifier} · {self.stage}"
         )
         self.border_subtitle = f"{self.status()} · ${self.cost_usd:.2f}"
 

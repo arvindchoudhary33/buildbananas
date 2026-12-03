@@ -60,6 +60,13 @@ def rank(issue: Issue, agents: Mapping[str, str]) -> int:
     return 4
 
 
+def needs_you(issue: Issue, agent: str | None) -> bool:
+    """Waiting for review, or an agent that stalled or failed and wants a decision."""
+    return agent in ("stalled", "failed") or (
+        agent is None and issue.status == GATE_STATUS
+    )
+
+
 def stages_of(issues: Collection[Issue]) -> tuple[str, ...]:
     extra = sorted({issue.stage for issue in issues} - set(STAGES))
     return (*STAGES, *extra)

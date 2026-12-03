@@ -18,6 +18,7 @@ GRUVBOX_DARK_HARD = Theme(
         "border": "#83a598",
         "border-blurred": "#504945",
         "text-muted": "#a89984",
+        "text-normal": "#d5c4a1",
         "block-cursor-foreground": "#ebdbb2",
         "input-selection-background": "#83a59840",
     },

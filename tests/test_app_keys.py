@@ -21,8 +21,7 @@ from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
 from buildbananas.ui.widgets.help_screen import HelpScreen
-from buildbananas.ui.widgets.mode_line import ModeLine
-from buildbananas.ui.widgets.top_bar import TopBar
+from buildbananas.ui.widgets.status_line import StatusLine
 from buildbananas.ui.widgets.which_key import WhichKey
 
 MANY = [
@@ -45,8 +44,8 @@ async def loaded(app: BuildBananasApp, pilot) -> Board:
     return board
 
 
-def mode_line(app: BuildBananasApp) -> str:
-    return str(app.query_one(ModeLine).render())
+def status_line(app: BuildBananasApp) -> str:
+    return str(app.query_one(StatusLine).render()).strip()
 
 
 def selected(board: Board) -> str:
@@ -175,7 +174,7 @@ async def test_which_key_waits_for_its_delay(
         await loaded(app, pilot)
         await pilot.press("ctrl+w")
         assert not app.query_one(WhichKey).display
-        assert "<C-w>" in mode_line(app)
+        assert "<C-w>" in status_line(app)
 
 
 async def test_which_key_shows_then_pending_times_out(make_app) -> None:
@@ -191,7 +190,7 @@ async def test_which_key_shows_then_pending_times_out(make_app) -> None:
         await wait_for(pilot, lambda: not which_key.display)
         assert time.monotonic() - started >= PENDING_TIMEOUT
         assert app.keys.pending == ""
-        assert "<C-w>" not in mode_line(app)
+        assert "<C-w>" not in status_line(app)
 
 
 async def test_escape_cancels_prefix(make_app) -> None:
@@ -206,16 +205,17 @@ async def test_escape_cancels_prefix(make_app) -> None:
         assert app.focused_pane() == "detail"
 
 
-async def test_mode_line_tracks_state(make_app) -> None:
+async def test_status_line_tracks_state(make_app) -> None:
     app = make_app(issues=MANY)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("j")
-        line = mode_line(app)
-        assert line.startswith("NORMAL │ board │ PRE-2")
-        assert "last: j" in line
-        await pilot.press("ctrl+w", "l")
-        assert "detail" in mode_line(app)
+        assert status_line(app).split()[:2] == ["NORMAL", "PRE-2"]
+        await pilot.press("ctrl+w", "l", "space")
+        line = status_line(app)
+        assert line.split()[:2] == ["NORMAL", "PRE-2"]
+        assert "<Space>" in line
+        assert line.endswith("? help")
 
 
 async def test_reject_asks_for_a_note_in_a_dialog(
@@ -268,10 +268,10 @@ async def test_approve_asks_and_only_y_allows(
             assert question(app) == (
                 "Approve PRE-336: design → build, status In Progress?"
             )
-            assert mode_line(app).startswith("CONFIRM")
+            assert status_line(app).startswith("CONFIRM")
             await pilot.press(answer)
             assert dialog(app) is None
-            assert mode_line(app).startswith("NORMAL │ board │ PRE-336")
+            assert status_line(app).split()[:2] == ["NORMAL", "PRE-336"]
             assert notes[-1] == CANCELLED
         await pilot.pause()
         assert approved == []
@@ -383,12 +383,12 @@ async def test_help_opens_and_closes(make_app, close: str) -> None:
         board = await loaded(app, pilot)
         await pilot.press("ctrl+w", "l", "question_mark")
         assert help_screen(app) is not None
-        assert mode_line(app).startswith("HELP")
+        assert status_line(app).startswith("HELP")
         await pilot.press("j", "G", "x")
         assert selected(board) == "PRE-336"
         await pilot.press(close)
         assert help_screen(app) is None
-        assert mode_line(app).startswith("NORMAL")
+        assert status_line(app).startswith("NORMAL")
         assert app.focused_pane() == "detail"
         await pilot.press("j")
         assert selected(board) == "PRE-336"
@@ -447,14 +447,14 @@ async def test_command_line_takes_keys_and_escape_restores_focus(make_app) -> No
         await pilot.press("ctrl+w", "l", "colon")
         command_line = app.query_one(CommandLine)
         assert command_line.is_open
-        assert mode_line(app).startswith("COMMAND")
+        assert status_line(app).startswith("COMMAND")
         await pilot.press("j", "k", "G")
         assert command_line.query_one(Input).value == "jkG"
         assert selected(board) == "PRE-336"
         await pilot.press("escape")
         assert not command_line.is_open
         assert app.focused_pane() == "detail"
-        assert mode_line(app).startswith("NORMAL")
+        assert status_line(app).startswith("NORMAL")
 
 
 async def test_command_line_runs_a_command_with_its_argument(
@@ -505,7 +505,7 @@ async def test_clicking_away_closes_the_command_line(make_app) -> None:
         await pilot.click("#detail-body")
         assert not app.query_one(CommandLine).is_open
         assert app.focused_pane() == "detail"
-        assert mode_line(app).startswith("NORMAL │ detail")
+        assert status_line(app).startswith("NORMAL")
 
 
 async def test_clicking_a_row_selects_it(make_app) -> None:
@@ -636,7 +636,6 @@ async def test_zoom_and_escape(make_app) -> None:
         await loaded(app, pilot)
         await pilot.press("l", "ctrl+w", "o")
         assert app.screen.maximized is app.detail
-        assert "│ zoom" in mode_line(app)
         await pilot.press("escape")
         assert app.screen.maximized is None
         assert app.focused_pane() == "detail"
@@ -662,7 +661,6 @@ async def test_narrow_window_shows_one_pane(make_app) -> None:
     async with app.run_test(size=(80, 24)) as pilot:
         await loaded(app, pilot)
         await wait_for(pilot, lambda: app.screen.maximized is app.board)
-        assert "│ 1 pane" in mode_line(app)
         # Focus moves on Textual's next callback, so wait for it rather than assume it.
         await pilot.press("l")
         await wait_for(pilot, lambda: app.screen.maximized is app.detail)
@@ -684,10 +682,10 @@ async def test_agent_state_reorders_and_keeps_the_cursor(make_app) -> None:
         app.store.set_jobs({"PRE-364": job("PRE-364", "running")})
         assert selected(board) == "PRE-364"
         assert [row.key for row in board.rows][1:4] == ["PRE-336", "PRE-371", "PRE-364"]
-        assert "1 running" in str(app.query_one(TopBar).render())
+        assert "1 running" in status_line(app)
         assert "Agent: **running · starting · 0 tool calls" in app.detail.content()
         app.store.set_jobs({})
-        assert "0 running" in str(app.query_one(TopBar).render())
+        assert "0 running" in status_line(app)
 
 
 async def test_refresh_keeps_the_selected_task(make_app) -> None:
@@ -701,13 +699,17 @@ async def test_refresh_keeps_the_selected_task(make_app) -> None:
         assert selected(board) == "PRE-304"
 
 
-async def test_top_bar_counts_waiting_tasks(make_app) -> None:
+async def test_status_line_counts_what_needs_you(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        bar = str(app.query_one(TopBar).render())
-        assert "Agent Workflow Harness" in bar
-        assert "● 2 waiting" in bar
+        assert app.board.border_title == "Agent Workflow Harness"
+        assert "● 2 need you" in status_line(app)
+        app.store.set_jobs(
+            {"PRE-364": job("PRE-364", "stalled"), "PRE-391": job("PRE-391", "running")}
+        )
+        assert "● 3 need you" in status_line(app)
+        assert "◐ 1 running" in status_line(app)
 
 
 async def test_empty_project(make_app) -> None:
@@ -772,7 +774,7 @@ async def test_a_click_on_a_toast_that_just_went_away_is_ignored(make_app) -> No
 
 
 def chip(app: BuildBananasApp) -> str:
-    return str(app.query_one(TopBar).render())
+    return status_line(app)
 
 
 def board_keys(board: Board) -> list[str]:
@@ -787,7 +789,7 @@ async def test_search_filters_as_you_type_and_enter_keeps_it(make_app) -> None:
         command_line = app.query_one(CommandLine)
         assert command_line.is_open
         assert str(command_line.query_one(Static).render()) == "/"
-        assert mode_line(app).startswith("SEARCH")
+        assert status_line(app).startswith("SEARCH")
         await pilot.press(*"tui")
         await wait_for(pilot, lambda: app.store.filter == Filter("tui"))
         assert board_keys(board) == [
@@ -802,9 +804,9 @@ async def test_search_filters_as_you_type_and_enter_keeps_it(make_app) -> None:
         await pilot.press("enter")
         assert not command_line.is_open
         assert app.focused_pane() == "board"
-        assert mode_line(app).startswith("NORMAL")
+        assert status_line(app).startswith("NORMAL")
         assert app.store.filter == Filter("tui in review")
-        assert "/ tui in review · 2/8" in chip(app)
+        assert "/tui in review · 2/8" in chip(app)
 
 
 async def test_escape_while_searching_puts_back_the_filter_before(make_app) -> None:
@@ -843,7 +845,7 @@ async def test_space_f_shows_one_stage(make_app) -> None:
         board = await loaded(app, pilot)
         await pilot.press("space", "f", "v")
         assert board_keys(board) == ["stage:verify", "PRE-390"]
-        assert "verify · 1/8" in chip(app)
+        assert "stage: verify · 1/8" in chip(app)
         await pilot.press("space", "f", "b")
         assert board_keys(board) == ["stage:build", "PRE-304", "closed:build"]
         await pilot.press("space", "f", "a")
@@ -896,7 +898,7 @@ async def test_ctrl_n_and_ctrl_p_move_between_matches_while_typing(make_app) -> 
         assert selected(board) == "PRE-371"
         field = app.query_one(CommandLine).query_one(Input)
         assert field.value == "tui"
-        assert mode_line(app).startswith("SEARCH")
+        assert status_line(app).startswith("SEARCH")
         await pilot.press(*" per")
         await wait_for(pilot, lambda: app.store.filter == Filter("tui per"))
         assert selected(board) == "PRE-371"

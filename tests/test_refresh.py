@@ -12,7 +12,7 @@ from buildbananas.state.files import project_folder
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 from buildbananas.ui.widgets.detail import Detail
-from buildbananas.ui.widgets.top_bar import TopBar
+from buildbananas.ui.widgets.status_line import StatusLine
 
 PROJECT = "Agent Workflow Harness"
 MANY = [
@@ -32,8 +32,8 @@ def serve(monkeypatch: pytest.MonkeyPatch, issues: list[Issue]) -> None:
     monkeypatch.setattr(app_module, "fetch_issues", fetch_issues)
 
 
-def top_bar(app: BuildBananasApp) -> str:
-    return str(app.query_one(TopBar).render())
+def status_line(app: BuildBananasApp) -> str:
+    return str(app.query_one(StatusLine).render())
 
 
 def count_renders(app: BuildBananasApp) -> list[str]:
@@ -144,11 +144,11 @@ async def test_cached_issues_show_while_linear_is_slow(
     async with app.run_test(size=(120, 30)) as pilot:
         await wait_for(pilot, lambda: app.board.issue is not None)
         assert len(app.store.issues) == 3
-        assert "cached" in top_bar(app) and "refreshing" in top_bar(app)
+        assert "cached" in status_line(app) and "refreshing" in status_line(app)
         release.set()
         await wait_for(pilot, lambda: len(app.store.issues) == len(SAMPLE))
         await pilot.pause()
-        assert "cached" not in top_bar(app) and "refreshing" not in top_bar(app)
+        assert "cached" not in status_line(app) and "refreshing" not in status_line(app)
         assert app.board.row.key == "PRE-336"
     assert cache_for(tmp_path).load_issues()[0] == SAMPLE
 
@@ -188,8 +188,8 @@ async def test_failed_refresh_keeps_cached_tasks(
 
     monkeypatch.setattr(app_module, "fetch_issues", offline)
     async with app.run_test(size=(120, 30)) as pilot:
-        await wait_for(pilot, lambda: "offline" in top_bar(app))
-        assert "cached" in top_bar(app)
+        await wait_for(pilot, lambda: "offline" in status_line(app))
+        assert "cached" in status_line(app)
         assert app.board.row.key == "PRE-336"
 
 

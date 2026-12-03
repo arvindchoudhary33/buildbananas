@@ -129,7 +129,7 @@ async def test_c_opens_the_dock_ready_to_type(chat_app, chats: Chats) -> None:
         assert app.focused_pane() == "chat"
         assert app.keys.mode is Mode.INSERT
         assert not dock.input.read_only
-        assert dock.border_title == "Chat PRE-336 · design"
+        assert dock.border_title == "Chat · PRE-336 · design"
         assert dock.border_subtitle == "ready · $0.00"
         # The stage's comments seed a chat that starts fresh.
         assert chats.opened == [("PRE-336", 2)]
@@ -214,6 +214,30 @@ async def test_esc_in_normal_stops_a_running_reply(chat_app, chats: Chats) -> No
         await pilot.pause()
         assert transcript(dock)[-1] == "chat--notice:Stopped."
         assert app.chat_dock.display
+
+
+async def test_the_workspace_shows_the_task_or_the_chat(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        assert not app.detail.display
+        await pilot.press("escape", "ctrl+w", "l")
+        assert app.focused_pane() == "detail"
+        assert app.detail.display and not dock.display
+        assert dock.is_open
+        await pilot.press("ctrl+w", "h")
+        assert app.detail.display
+        await pilot.press("c")
+        assert app.focused_pane() == "chat"
+        assert dock.display and not app.detail.display
+        await pilot.press("tab")
+        assert app.focused_pane() == "board"
+        assert dock.display
+        await pilot.press("tab")
+        assert app.detail.display and not dock.display
+        await pilot.press("tab", "q")
+        await wait_for(pilot, lambda: chats.client.disconnected)
+        assert app.detail.display and not dock.display
 
 
 async def test_q_closes_the_chat_and_its_session(chat_app, chats: Chats) -> None:
@@ -467,7 +491,8 @@ async def test_normal_mode_keys_leave_the_chat(
         assert app.focused_pane() == pane
         assert app.keys.mode is Mode.NORMAL
         assert chats.client.interrupts == 0
-        assert app.chat_dock.display
+        assert app.chat_dock.is_open
+        assert app.chat_dock.display == (pane == "board")
 
 
 async def test_esc_from_a_zoomed_chat_unzooms_first(chat_app, chats: Chats) -> None:
@@ -868,7 +893,7 @@ async def test_capital_c_opens_the_console(chat_app, chats: Chats) -> None:
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await console_opened(app, pilot)
         assert dock.console
-        assert dock.border_title == "Console"
+        assert dock.border_title == "Console · all tasks"
         assert app.keys.mode is Mode.INSERT
         options = chats.client.options
         assert options.cwd == app.repo

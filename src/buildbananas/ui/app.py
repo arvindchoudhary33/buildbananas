@@ -97,8 +97,7 @@ from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
 from buildbananas.ui.widgets.detail import Detail
 from buildbananas.ui.widgets.help_screen import HelpScreen, help_sections
-from buildbananas.ui.widgets.mode_line import ModeLine
-from buildbananas.ui.widgets.top_bar import TopBar
+from buildbananas.ui.widgets.status_line import StatusLine
 from buildbananas.ui.widgets.which_key import WhichKey
 
 WHICH_KEY_DELAY = 0.35
@@ -194,17 +193,16 @@ class ConsoleHost:
 
 class BuildBananasApp(App):
     TITLE = "buildbananas"
-    ALLOW_IN_MAXIMIZED_VIEW: ClassVar[str] = "TopBar, #status, WhichKey"
+    ALLOW_IN_MAXIMIZED_VIEW: ClassVar[str] = "#status, WhichKey"
     ESCAPE_TO_MINIMIZE: ClassVar[bool] = False
     CSS = """
-    Screen { layers: base overlay; }
-    #board { width: 2fr; }
-    #right { width: 3fr; }
+    Screen { layers: base overlay; color: $text-normal; }
+    #board { width: 36%; }
+    #right { width: 1fr; }
     #chat { display: none; }
     #board, #detail, #chat {
         border: round $border-blurred;
         border-title-color: $text-muted;
-        border-title-style: bold;
         border-subtitle-color: $text-muted;
     }
     #board:focus, #detail:focus-within, #chat:focus-within {
@@ -356,7 +354,6 @@ class BuildBananasApp(App):
         self.narrow = False
 
     def compose(self) -> ComposeResult:
-        yield TopBar(self.store, self.project)
         with Horizontal(id="panes"):
             yield Board(self.store, id=BOARD)
             with Vertical(id="right"):
@@ -364,7 +361,7 @@ class BuildBananasApp(App):
                 yield self.chat_dock
         yield WhichKey()
         with Vertical(id="status"):
-            yield ModeLine()
+            yield StatusLine(self.store)
             yield CommandLine()
 
     @property
@@ -386,14 +383,13 @@ class BuildBananasApp(App):
         await close_client()
 
     def on_mount(self) -> None:
-        self.board.border_title = "Board"
-        self.detail.border_title = "Detail"
+        self.board.border_title = self.project
         self.store.subscribe(self.on_store)
         for error in self.keymap_errors:
             self.notify(error, title="Keymap", severity="warning", timeout=15)
         self.narrow = self.size.width < NARROW_WIDTH
         self.restore_view()
-        self.refresh_mode_line()
+        self.refresh_status_line()
         self.load_cache()
         self.action_refresh()
         self.set_interval(VIEW_SAVE_INTERVAL, self.save_view)
@@ -503,7 +499,7 @@ class BuildBananasApp(App):
             )
         if isinstance(result, Run):
             self.dispatch(self.commands[result.command], result.count)
-        self.refresh_mode_line()
+        self.refresh_status_line()
         self.show_console_question()
         return not isinstance(result, PassThrough)
 
@@ -551,12 +547,12 @@ class BuildBananasApp(App):
             wants_note,
         )
         self.keys.enter(Mode.CONFIRM)
-        self.refresh_mode_line()
+        self.refresh_status_line()
         self.push_screen(dialog, partial(self.answered, question))
 
     def answered(self, question: Question, reply: str | None) -> None:
         self.keys.enter(Mode.NORMAL)
-        self.refresh_mode_line()
+        self.refresh_status_line()
         self.call_later(self.show_console_question)
         if reply is None:
             self.notify(CANCELLED)
@@ -575,7 +571,7 @@ class BuildBananasApp(App):
 
     def open_help(self) -> None:
         self.keys.enter(Mode.HELP)
-        self.refresh_mode_line()
+        self.refresh_status_line()
         screen = HelpScreen(
             help_sections(COMMANDS, self.keys.bindings), self.keymap_path
         )
@@ -583,7 +579,7 @@ class BuildBananasApp(App):
 
     def closed_help(self) -> None:
         self.keys.enter(Mode.NORMAL)
-        self.refresh_mode_line()
+        self.refresh_status_line()
         self.call_later(self.show_console_question)
 
     def show_which_key(self) -> None:
@@ -602,6 +598,7 @@ class BuildBananasApp(App):
     def open_command_line(self) -> None:
         self._return_pane = self.focused_pane() or BOARD
         self.keys.enter(Mode.COMMAND)
+        self.query_one(StatusLine).display = False
         self.query_one(CommandLine).open()
 
     def close_command_line(self, restore_focus: bool = True) -> None:
@@ -609,15 +606,17 @@ class BuildBananasApp(App):
         if not command_line.is_open:
             return
         command_line.close()
+        self.query_one(StatusLine).display = True
         self.keys.enter(Mode.NORMAL)
         if restore_focus:
             self.focus_pane(self._return_pane)
-        self.refresh_mode_line()
+        self.refresh_status_line()
 
     def open_search(self) -> None:
         self._return_pane = self.focused_pane() or BOARD
         self._filter_before = self.store.filter
         self.keys.enter(Mode.SEARCH)
+        self.query_one(StatusLine).display = False
         self.query_one(CommandLine).open("/", self.store.filter.text)
 
     @on(Input.Changed, "CommandLine Input")
@@ -653,23 +652,22 @@ class BuildBananasApp(App):
         self.stop_key_timers()
         self.keys.reset()
         self.query_one(WhichKey).hide()
-        self.refresh_mode_line()
+        self.refresh_status_line()
 
     def stop_key_timers(self) -> None:
         for timer in self._key_timers:
             timer.stop()
         self._key_timers.clear()
 
-    def refresh_mode_line(self) -> None:
-        issue = self.highlighted_issue()
-        tags = ["1 pane"] if self.narrow else ["zoom"] if self.zoomed else []
-        self.query_one(ModeLine).show_state(
-            self.keys.mode.value,
-            self.focused_pane() or "",
-            issue.identifier if issue else "",
-            self.keys.pending,
-            self.keys.last,
-            tags,
+    def refresh_status_line(self) -> None:
+        dock = self.chat_dock
+        if self.focused_pane() == CHAT and dock.is_open:
+            subject = "console" if dock.console else dock.identifier or ""
+        else:
+            issue = self.highlighted_issue()
+            subject = issue.identifier if issue else ""
+        self.query_one(StatusLine).show_state(
+            self.keys.mode.value, subject, self.keys.pending
         )
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
@@ -683,7 +681,7 @@ class BuildBananasApp(App):
             self._pane = pane
             self.zoomed = False
             self.apply_zoom()
-        self.refresh_mode_line()
+        self.refresh_status_line()
 
     def focused_pane(self) -> str | None:
         node = self.focused
@@ -697,7 +695,15 @@ class BuildBananasApp(App):
         return self.query_one(PANE_TARGETS[pane])
 
     def focus_pane(self, pane: str) -> None:
+        if pane != BOARD:
+            self.show_workspace(pane)
         self.pane_target(pane).focus()
+
+    def show_workspace(self, pane: str) -> None:
+        """The right side shows the task or the open chat, never both."""
+        chat = pane == CHAT and self.chat_dock.is_open
+        self.detail.display = not chat
+        self.chat_dock.display = chat
 
     def open_panes(self) -> tuple[str, ...]:
         return PANES if self.chat_dock.is_open else (BOARD, DETAIL)
@@ -721,7 +727,7 @@ class BuildBananasApp(App):
             self.screen.maximize(self.query_one(f"#{pane}"), container=False)
         else:
             self.screen.minimize()
-        self.refresh_mode_line()
+        self.refresh_status_line()
 
     def escape(self) -> None:
         board_filter = self.store.filter
@@ -1034,7 +1040,7 @@ class BuildBananasApp(App):
             return False
         title, question, answer = self.console_questions.popleft()
         self.keys.enter(Mode.CONFIRM)
-        self.refresh_mode_line()
+        self.refresh_status_line()
         self.push_screen(
             ConfirmDialog(title, question, False),
             partial(self.console_answered, answer),
@@ -1043,7 +1049,7 @@ class BuildBananasApp(App):
 
     def console_answered(self, answer: asyncio.Future[bool], reply: str | None) -> None:
         self.keys.enter(Mode.NORMAL)
-        self.refresh_mode_line()
+        self.refresh_status_line()
         if not answer.done():
             answer.set_result(reply is not None)
         if reply is None:
@@ -1092,9 +1098,10 @@ class BuildBananasApp(App):
         if dock.console:
             self.drop_console_questions()
         session = dock.hide()
+        self.show_workspace(DETAIL)
         if session:
             self.run_worker(self.end_session(session), exit_on_error=False)
-        self.refresh_mode_line()
+        self.refresh_status_line()
 
     async def end_session(self, session: ChatSession) -> None:
         busy = session.busy
@@ -1107,12 +1114,12 @@ class BuildBananasApp(App):
             edit()
         self.keys.enter(Mode.INSERT)
         self.chat_input.set_insert(True)
-        self.refresh_mode_line()
+        self.refresh_status_line()
 
     def leave_insert(self) -> None:
         self.keys.enter(Mode.NORMAL)
         self.chat_input.set_insert(False)
-        self.refresh_mode_line()
+        self.refresh_status_line()
 
     def send_chat(self) -> None:
         dock, field = self.chat_dock, self.chat_input
@@ -1385,7 +1392,7 @@ class BuildBananasApp(App):
 
     def on_store(self, event: Event) -> None:
         if isinstance(event, SelectionChanged):
-            self.refresh_mode_line()
+            self.refresh_status_line()
             issue = self.highlighted_issue()
             if issue:
                 self.reload_comments(issue)
