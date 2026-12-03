@@ -878,3 +878,28 @@ async def test_filter_command_sets_and_clears_the_search(make_app) -> None:
         assert selected(app.board) == "PRE-391"
         await pilot.press("colon", *"filter", "enter")
         assert app.store.filter == Filter()
+
+
+async def test_ctrl_n_and_ctrl_p_move_between_matches_while_typing(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("slash", *"tui")
+        await wait_for(pilot, lambda: app.store.filter == Filter("tui"))
+        assert selected(board) == "PRE-336"
+        await pilot.press("ctrl+n", "ctrl+n")
+        assert selected(board) == "PRE-304"
+        assert app.store.selected == "PRE-304"
+        await pilot.press("ctrl+n")
+        assert selected(board) == "PRE-304"
+        await pilot.press("ctrl+p")
+        assert selected(board) == "PRE-371"
+        field = app.query_one(CommandLine).query_one(Input)
+        assert field.value == "tui"
+        assert mode_line(app).startswith("SEARCH")
+        await pilot.press(*" per")
+        await wait_for(pilot, lambda: app.store.filter == Filter("tui per"))
+        assert selected(board) == "PRE-371"
+        await pilot.press("enter")
+        assert selected(board) == "PRE-371"
+        assert app.focused_pane() == "board"

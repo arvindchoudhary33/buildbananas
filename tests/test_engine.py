@@ -1,6 +1,6 @@
 import pytest
 
-from buildbananas.core.commands import COMMANDS, GLOBAL
+from buildbananas.core.commands import COMMANDS, GLOBAL, SEARCH
 from buildbananas.ui.keys.engine import (
     Consumed,
     KeyBinding,
@@ -130,6 +130,27 @@ def test_other_modes_pass_keys_until_escape(engine: KeyEngine, mode: Mode) -> No
     assert feed(engine, "<Esc>") == [Consumed()]
     assert engine.mode is Mode.NORMAL
     assert feed(engine, "j") == [Run("down", None)]
+
+
+def test_search_runs_only_its_own_keys() -> None:
+    engine = KeyEngine(
+        [
+            bind("quit", GLOBAL, "q"),
+            bind("down", "board", "j"),
+            bind("search_down", SEARCH, "<C-n>"),
+        ]
+    )
+    engine.enter(Mode.SEARCH)
+    assert feed(engine, "qj<C-n>") == [
+        PassThrough(),
+        PassThrough(),
+        Run("search_down", None),
+    ]
+    assert engine.mode is Mode.SEARCH
+    engine.enter(Mode.COMMAND)
+    assert feed(engine, "<C-n>") == [PassThrough()]
+    engine.enter(Mode.NORMAL)
+    assert feed(engine, "<C-n>") == [PassThrough()]
 
 
 def test_scope_binding_shadows_global_for_same_keys() -> None:

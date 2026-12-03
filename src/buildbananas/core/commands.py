@@ -20,6 +20,8 @@ BOARD = "board"
 DETAIL = "detail"
 CHAT = "chat"
 PANES = (BOARD, DETAIL, CHAT)
+# Keys that act while the `/` line has the keyboard; every other key is typed.
+SEARCH = "search"
 
 MOVE = "move"
 WINDOWS = "panes"
@@ -321,6 +323,8 @@ COMMANDS = (
         confirm=_confirm_comment,
     ),
     Command("search", FILTER, (BOARD, DETAIL), ("/",), "filter the board as you type"),
+    Command("search_down", FILTER, (SEARCH,), ("<C-n>",), "next task while typing"),
+    Command("search_up", FILTER, (SEARCH,), ("<C-p>",), "previous task while typing"),
     Command(
         "filter",
         FILTER,

@@ -286,6 +286,8 @@ class BuildBananasApp(App):
             "console": lambda _, arg: self.open_console(arg),
             "comment": lambda _, text: self.action_comment(text or ""),
             "search": lambda *_: self.open_search(),
+            "search_down": lambda *_: self.board.move_task(1),
+            "search_up": lambda *_: self.board.move_task(-1),
             "filter": lambda _, text: self.set_filter_text(text or ""),
             "stage_design": lambda *_: self.set_filter_stage("design"),
             "stage_build": lambda *_: self.set_filter_stage("build"),

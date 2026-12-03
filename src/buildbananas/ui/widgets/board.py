@@ -159,6 +159,14 @@ class Board(ScrollView, can_focus=True):
     def move(self, delta: int) -> None:
         self.move_to(self.cursor + delta)
 
+    def move_task(self, direction: int) -> None:
+        step = self.cursor + direction
+        while 0 <= step < len(self.rows):
+            if isinstance(self.rows[step], TaskRow):
+                self.move_to(step)
+                return
+            step += direction
+
     def hop(self, direction: int, count: int = 1) -> None:
         index = self.cursor
         for _ in range(count):
