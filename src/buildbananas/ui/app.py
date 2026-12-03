@@ -78,7 +78,7 @@ from buildbananas.state.files import WriteError, project_folder
 from buildbananas.state.store import Event, Filter, SelectionChanged, Store
 from buildbananas.state.view import View, load_view, save_view
 from buildbananas.ui import vim
-from buildbananas.ui.board_rows import TaskRow
+from buildbananas.ui.board_rows import DONE, TaskRow
 from buildbananas.ui.keys.engine import (
     KeyEngine,
     Mode,
@@ -268,6 +268,8 @@ class BuildBananasApp(App):
             "next_group": lambda count, _: self.board.hop(1, count or 1),
             "open": lambda *_: self.open_row(),
             "fold": lambda *_: self.board.toggle_fold(),
+            "next_decision": lambda *_: self.next_decision(1),
+            "prev_decision": lambda *_: self.next_decision(-1),
             "back": lambda *_: self.focus_pane(BOARD),
             "prev_tab": lambda count, _: self.detail.switch_tab(-(count or 1)),
             "next_tab": lambda count, _: self.detail.switch_tab(count or 1),
@@ -408,7 +410,7 @@ class BuildBananasApp(App):
             return
         self.store.set_filter(Filter(stage=view.stage_filter))
         self.board.restore(
-            view.selected, view.board_line, view.folded, view.open_closed
+            view.selected, view.board_line, view.folded, DONE in view.open_closed
         )
         self.detail.restore(view.selected, view.tab, view.detail_scroll)
         self.focus_pane(view.pane if view.pane in (BOARD, DETAIL) else BOARD)
@@ -419,7 +421,7 @@ class BuildBananasApp(App):
             selected=self.store.selected,
             board_line=board.cursor - round(board.scroll_y),
             folded=tuple(sorted(board.folded)),
-            open_closed=tuple(sorted(board.open_closed)),
+            open_closed=(DONE,) if board.done_open else (),
             tab=detail.tab,
             detail_scroll=detail.scroll_position,
             pane=self.focused_pane() or BOARD,
@@ -488,14 +490,15 @@ class BuildBananasApp(App):
             if which_key.display:
                 self.show_which_key()
             else:
+                # On the widget, not the app: an app timer outlives the widgets at shutdown.
                 self._key_timers.append(
-                    self.set_timer(WHICH_KEY_DELAY, self.show_which_key)
+                    which_key.set_timer(WHICH_KEY_DELAY, self.show_which_key)
                 )
         else:
             which_key.hide()
         if self.keys.pending:
             self._key_timers.append(
-                self.set_timer(PENDING_TIMEOUT, self.cancel_pending_keys)
+                which_key.set_timer(PENDING_TIMEOUT, self.cancel_pending_keys)
             )
         if isinstance(result, Run):
             self.dispatch(self.commands[result.command], result.count)
@@ -746,6 +749,14 @@ class BuildBananasApp(App):
             self.focus_pane(DETAIL)
         else:
             self.board.toggle_fold()
+
+    def next_decision(self, direction: int) -> None:
+        if self.board.next_needing(direction):
+            self.focus_pane(DETAIL)
+        elif self.store.filter.active:
+            self.notify("Nothing that matches the filter needs you")
+        else:
+            self.notify("Nothing needs you right now")
 
     def scroller(self, pane: str) -> Widget:
         if pane == CHAT:

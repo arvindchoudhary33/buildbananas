@@ -1,4 +1,5 @@
 import time
+from datetime import datetime
 from functools import partial
 from typing import ClassVar
 
@@ -7,14 +8,22 @@ from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.widgets import Markdown, Static
 
-from buildbananas.core.jobs import WORKING, describe
-from buildbananas.core.models import GATE_STATUS, Issue, split_discussion
+from buildbananas.core.jobs import describe
+from buildbananas.core.models import Issue, split_discussion
 from buildbananas.state.store import Event, Store
-from buildbananas.ui.board_rows import stage_name, stage_of_key
+from buildbananas.ui.board_rows import (
+    age,
+    group_name,
+    group_of,
+    group_of_key,
+    matches,
+    stage_name,
+)
 
 TABS = ("Task", "Handoff", "Comments", "Log")
 TASK, HANDOFF, COMMENTS, LOG = range(len(TABS))
 SEPARATOR = "\n\n---\n\n"
+AGE_TICK = 30.0
 
 
 def render_issue(issue: Issue, agent: str | None) -> str:
@@ -23,14 +32,24 @@ def render_issue(issue: Issue, agent: str | None) -> str:
     blocked_line = (
         f"Blocked by **{', '.join(issue.blockers)}**\n\n" if issue.blockers else ""
     )
+    updated = local_time(issue.updated_at)
+    updated_part = f" · updated {updated}" if updated else ""
     return (
         f"# {issue.identifier} {issue.title}\n\n"
-        f"**{issue.status}** · {issue.assignee} · {labels}\n\n"
+        f"**{issue.status}** · {issue.assignee} · {labels}{updated_part}\n\n"
         f"{agent_line}"
         f"{blocked_line}"
         f"{issue.description or '_No description._'}\n\n"
         f"{issue.url}"
     )
+
+
+def local_time(iso: str) -> str:
+    try:
+        moment = datetime.fromisoformat(iso).astimezone()
+    except ValueError:
+        return ""
+    return moment.strftime("%d %b %Y %H:%M")
 
 
 class Detail(Vertical):
@@ -74,6 +93,7 @@ class Detail(Vertical):
 
     def on_mount(self) -> None:
         self.unsubscribe = self.store.subscribe(self.on_store)
+        self.set_interval(AGE_TICK, self.show_titles)
         self.sync()
 
     def on_unmount(self) -> None:
@@ -141,7 +161,7 @@ class Detail(Vertical):
                 self.restoring = None
                 self.scroll_target = y
                 scroll_home = True
-        self.border_title, self.border_subtitle = self.titles()
+        self.show_titles()
         bar = self.tab_bar()
         if bar != self.bar:
             self.bar = bar
@@ -181,16 +201,22 @@ class Detail(Vertical):
         handoff, feedback = split_discussion(comments)
         return handoff, [f"**{c.author}:** {c.body}" for c in feedback]
 
+    def show_titles(self) -> None:
+        self.border_title, self.border_subtitle = self.titles()
+
     def titles(self) -> tuple[str, str]:
         issue = self.issue
         if issue is None:
-            stage = stage_of_key(self.key) if self.key else None
-            return (stage_name(stage) if stage else ""), ""
+            group = group_of_key(self.key) if self.key else None
+            return (group_name(group) if group else ""), ""
         job = self.store.agent(issue.identifier)
         cost = job.state.cost_usd if job else None
+        meta = [age(issue.updated_at, time.time())]
+        if cost is not None:
+            meta.append(f"${cost:.2f}")
         return (
             f"{issue.identifier} · {stage_name(issue.stage)}",
-            f"${cost:.2f}" if cost is not None else "",
+            " · ".join(part for part in meta if part),
         )
 
     def tab_bar(self) -> Text:
@@ -233,15 +259,16 @@ class Detail(Vertical):
         return SEPARATOR.join(feedback) or "_No comments._"
 
     def summary(self) -> str:
-        stage = stage_of_key(self.key) if self.key else None
-        if stage is not None:
-            group = [i for i in self.store.issues.values() if i.stage == stage]
-            waiting = sum(i.status == GATE_STATUS for i in group)
-            busy = self.store.busy
-            running = sum(busy.get(i.identifier) in WORKING for i in group)
+        group = group_of_key(self.key) if self.key else None
+        if group is not None:
+            agents, board_filter = self.store.agents, self.store.filter
+            count = sum(
+                group_of(issue, agents.get(issue.identifier)) == group
+                for issue in self.store.issues.values()
+                if matches(issue, board_filter)
+            )
             return (
-                f"# {stage_name(stage)}\n\n"
-                f"{len(group)} tasks · {waiting} waiting for you · {running} running"
+                f"# {group_name(group)}\n\n{count} {'task' if count == 1 else 'tasks'}"
             )
         sync = self.store.sync
         if sync.source == "none":

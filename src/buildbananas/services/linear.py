@@ -22,6 +22,7 @@ API_URL = "https://api.linear.app/graphql"
 # "A blocked by B" is stored once, as "B blocks A", so A finds it in inverseRelations.
 ISSUE_FIELDS = """
   identifier
+  updatedAt
   title
   description
   url
@@ -43,7 +44,7 @@ query Issues($project: String!, $after: String) {{
     orderBy: createdAt
     filter: {{ project: {{ name: {{ eq: $project }} }} }}
   ) {{
-    nodes {{ updatedAt {ISSUE_FIELDS} }}
+    nodes {{ {ISSUE_FIELDS} }}
     pageInfo {{ hasNextPage endCursor }}
   }}
 }}
@@ -182,6 +183,7 @@ def _issue(node: dict) -> Issue:
             and relation["issue"]
             and relation["issue"]["state"]["type"] not in CLOSED_STATUS_TYPES
         ),
+        updated_at=node["updatedAt"],
     )
 
 

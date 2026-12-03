@@ -10,6 +10,8 @@ from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 
 WAIT_LIMIT = 10
+# 2025-12-02 10:06:40 UTC: the clock the sample ages are read against.
+NOW = 1_764_670_000.0
 
 
 def job(identifier: str, status: JobStatus, stage: str = "design") -> Job:
@@ -25,6 +27,7 @@ def issue(
     status: str = "Todo",
     status_type: str = "unstarted",
     description: str = "",
+    updated_at: str = "",
 ) -> Issue:
     return Issue(
         identifier=f"PRE-{number}",
@@ -35,20 +38,28 @@ def issue(
         labels=(f"stage: {stage}", "Feature"),
         description=description,
         url=f"https://linear.app/x/PRE-{number}",
+        updated_at=updated_at,
     )
 
 
 SAMPLE = [
     issue(336, "Background runner so agents survive closing the TUI", "design",
-          "In Review", "started", "Move agent runs out of the TUI process."),
+          "In Review", "started", "Move agent runs out of the TUI process.",
+          "2025-12-02T07:06:40.000Z"),
     issue(371, "Per-task chat in the TUI to refine a stage output", "design",
-          "In Review", "started"),
-    issue(364, "Session token guard: hand off to a new session", "design"),
-    issue(391, "Linear webhooks instead of polling", "design", "In Progress", "started"),
-    issue(304, "Per-project setup flow in the TUI", "build", "In Progress", "started"),
-    issue(337, "Small fixes: reject guard and .gitignore", "build", "Done", "completed"),
-    issue(335, "Build stage with a git worktree per task", "build", "Done", "completed"),
-    issue(390, "Verify stage: run the checks in the task worktree", "verify"),
+          "In Review", "started", updated_at="2025-12-02T09:55:12.000Z"),
+    issue(364, "Session token guard: hand off to a new session", "design",
+          updated_at="2025-12-01T08:00:00.000Z"),
+    issue(391, "Linear webhooks instead of polling", "design", "In Progress", "started",
+          updated_at="2025-12-02T09:01:00.000Z"),
+    issue(304, "Per-project setup flow in the TUI", "build", "In Progress", "started",
+          updated_at="2025-12-02T10:02:30.000Z"),
+    issue(337, "Small fixes: reject guard and .gitignore", "build", "Done", "completed",
+          updated_at="2025-11-28T16:20:00.000Z"),
+    issue(335, "Build stage with a git worktree per task", "build", "Done", "completed",
+          updated_at="2025-11-20T12:00:00.000Z"),
+    issue(390, "Verify stage: run the checks in the task worktree", "verify",
+          updated_at="2025-11-30T18:45:00.000Z"),
 ]  # fmt: skip
 
 DISCUSSION = {

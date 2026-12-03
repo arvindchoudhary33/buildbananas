@@ -2,7 +2,7 @@ import time
 from dataclasses import replace
 
 import pytest
-from conftest import SAMPLE, issue, job, wait_for
+from conftest import NOW, SAMPLE, issue, job, wait_for
 from textual import events
 from textual.widgets import Input, Markdown, Static
 
@@ -16,7 +16,7 @@ from buildbananas.ui.app import (
     WHICH_KEY_DELAY,
     BuildBananasApp,
 )
-from buildbananas.ui.board_rows import ClosedRow, StageRow, TaskRow
+from buildbananas.ui.board_rows import DoneRow, GroupRow, TaskRow
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.confirm_dialog import ConfirmDialog
@@ -93,9 +93,9 @@ async def test_vim_motions_move_the_board(make_app) -> None:
         board = await loaded(app, pilot)
         assert board.cursor == 1
         await pilot.press("j", "j")
-        assert board.cursor == 3
-        await pilot.press("k")
-        assert board.cursor == 2
+        assert board.cursor == 4
+        await pilot.press("k", "k")
+        assert board.cursor == 1
         await pilot.press("G")
         assert board.cursor == LAST_ROW
         await pilot.press("g", "g")
@@ -205,11 +205,21 @@ async def test_escape_cancels_prefix(make_app) -> None:
         assert app.focused_pane() == "detail"
 
 
+async def test_key_timers_end_with_the_widgets(make_app) -> None:
+    # Shutdown removes the widgets before the app's own timers stop.
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("space")
+        await app.query_one(WhichKey).remove()
+        await pilot.pause(WHICH_KEY_DELAY + 0.2)
+
+
 async def test_status_line_tracks_state(make_app) -> None:
     app = make_app(issues=MANY)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        await pilot.press("j")
+        await pilot.press("j", "j")
         assert status_line(app).split()[:2] == ["NORMAL", "PRE-2"]
         await pilot.press("ctrl+w", "l", "space")
         line = status_line(app)
@@ -349,7 +359,7 @@ async def test_run_asks_before_starting_an_agent(make_app, tmp_path) -> None:
     app.repo = str(tmp_path)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        await pilot.press("j", "j", "j", "s")
+        await pilot.press("j", "j", "j", "j", "j", "s")
         assert question(app) == "Run the designer on PRE-364? Sets In Progress."
         await pilot.press("n")
         await pilot.pause()
@@ -523,7 +533,7 @@ async def test_unavailable_command_shows_why(make_app) -> None:
         await loaded(app, pilot)
         await pilot.press("s")
         assert "BUILDBANANAS_REPO" in notes[-1]
-        await pilot.press("j", "j", "x")
+        await pilot.press("j", "j", "j", "j", "x")
         assert notes[-1] == "PRE-391 is not waiting at a gate (In Progress)"
         assert app.screen is app.screen_stack[0]
 
@@ -547,62 +557,141 @@ async def test_which_key_dims_unavailable_commands(make_app) -> None:
         assert approve_style() == "dim"
 
 
-async def test_board_groups_by_stage_in_gate_order(make_app) -> None:
+async def test_board_groups_by_what_you_do_next(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         assert [row.key for row in board.rows] == [
-            "stage:design",
+            "group:needs you",
             "PRE-336",
             "PRE-371",
+            "gap:todo",
+            "group:todo",
+            "PRE-304",
             "PRE-391",
             "PRE-364",
-            "stage:build",
-            "PRE-304",
-            "closed:build",
-            "stage:verify",
             "PRE-390",
+            "gap:done",
+            "done",
         ]
 
 
-async def test_stage_jumps_and_summary(make_app) -> None:
+async def test_the_cursor_steps_over_the_gap_between_groups(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("j")
+        assert selected(board) == "PRE-371"
+        await pilot.press("j")
+        assert selected(board) == "group:todo"
+        await pilot.press("k")
+        assert selected(board) == "PRE-371"
+        await pilot.press("3", "j")
+        assert selected(board) == "PRE-304"
+        await pilot.click("#board", offset=(5, 4))
+        assert selected(board) == "PRE-304"
+
+
+async def test_group_jumps_and_summary(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         markdown = app.detail.query_one(Markdown)
         await pilot.press("right_curly_bracket")
-        assert selected(board) == "stage:build"
-        await wait_for(pilot, lambda: "3 tasks" in markdown.source)
+        assert selected(board) == "group:todo"
+        await wait_for(pilot, lambda: markdown.source == "# Todo\n\n4 tasks")
+        assert app.detail.border_title == "Todo"
         await pilot.press("2", "right_curly_bracket")
-        assert selected(board) == "stage:verify"
+        assert selected(board) == "done"
         await pilot.press("left_curly_bracket")
-        assert selected(board) == "stage:build"
+        assert selected(board) == "group:todo"
         assert app.highlighted_issue() is None
 
 
-async def test_enter_folds_a_stage_and_opens_closed_tasks(make_app) -> None:
+async def test_enter_folds_a_group_and_opens_done(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         await pilot.press("right_curly_bracket", "enter")
-        assert selected(board) == "stage:build"
-        assert isinstance(board.row, StageRow) and board.row.folded
+        assert selected(board) == "group:todo"
+        assert isinstance(board.row, GroupRow) and board.row.folded
         assert "PRE-304" not in [row.key for row in board.rows]
         assert app.focused_pane() == "board"
-        await pilot.press("l", "j", "j")
-        assert isinstance(board.row, ClosedRow)
+        await pilot.press("l", "right_curly_bracket")
+        assert isinstance(board.row, DoneRow)
         await pilot.press("enter")
         keys = [row.key for row in board.rows]
-        assert keys.index("PRE-337") > keys.index("closed:build")
-        assert selected(board) == "closed:build"
+        assert keys[-3:] == ["done", "PRE-337", "PRE-335"]
+        assert selected(board) == "done"
+        await pilot.press("j", "z", "a")
+        assert selected(board) == "done"
+        assert "PRE-337" not in [row.key for row in board.rows]
 
 
-async def test_za_on_a_task_folds_its_stage(make_app) -> None:
+async def test_n_and_shift_n_open_the_tasks_that_need_you(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("G", "n")
+        assert selected(board) == "PRE-336"
+        assert app.focused_pane() == "detail"
+        await pilot.press("n")
+        assert selected(board) == "PRE-371"
+        await pilot.press("n")
+        assert selected(board) == "PRE-336"
+        await pilot.press("N")
+        assert selected(board) == "PRE-371"
+        app.store.set_jobs({"PRE-390": job("PRE-390", "stalled", "verify")})
+        await pilot.press("n")
+        assert selected(board) == "PRE-390"
+
+
+async def test_n_opens_a_folded_group(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("g", "g", "z", "a")
+        assert "PRE-336" not in [row.key for row in board.rows]
+        await pilot.press("n")
+        assert selected(board) == "PRE-336"
+
+
+async def test_n_says_when_nothing_needs_you(make_app) -> None:
+    app = make_app(issues=SAMPLE[2:])
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("n")
+        assert notes == ["Nothing needs you right now"]
+        assert app.focused_pane() == "board"
+        app.store.set_issues(SAMPLE, "live", time.time())
+        await pilot.press("colon", *"filter setup", "enter", "n")
+        assert notes[-1] == "Nothing that matches the filter needs you"
+        assert selected(board) == "PRE-304"
+
+
+async def test_rows_and_the_workspace_show_how_old_a_task_is(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        assert board.render_line(1).text.rstrip().endswith("review  3h")
+        assert app.detail.border_subtitle == "3h"
+        assert "· updated 02 Dec 2025 " in app.detail.content()
+        app.store.set_jobs({"PRE-336": job("PRE-336", "failed")})
+        app.store.jobs["PRE-336"].state.cost_usd = 1.2
+        app.detail.show_titles()
+        assert app.detail.border_subtitle == "3h · $1.20"
+
+
+async def test_za_on_a_task_folds_its_group(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         await pilot.press("j", "z", "a")
-        assert selected(board) == "stage:design"
+        assert selected(board) == "group:needs you"
         assert not any(
             isinstance(row, TaskRow) and row.key == "PRE-371" for row in board.rows
         )
@@ -677,11 +766,15 @@ async def test_agent_state_reorders_and_keeps_the_cursor(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
-        await pilot.press("j", "j", "j")
+        await pilot.press("j", "j", "j", "j", "j")
         assert selected(board) == "PRE-364"
         app.store.set_jobs({"PRE-364": job("PRE-364", "running")})
         assert selected(board) == "PRE-364"
-        assert [row.key for row in board.rows][1:4] == ["PRE-336", "PRE-371", "PRE-364"]
+        assert [row.key for row in board.rows][3:6] == [
+            "gap:running",
+            "group:running",
+            "PRE-364",
+        ]
         assert "1 running" in status_line(app)
         assert "Agent: **running · starting · 0 tool calls" in app.detail.content()
         app.store.set_jobs({})
@@ -793,10 +886,11 @@ async def test_search_filters_as_you_type_and_enter_keeps_it(make_app) -> None:
         await pilot.press(*"tui")
         await wait_for(pilot, lambda: app.store.filter == Filter("tui"))
         assert board_keys(board) == [
-            "stage:design",
+            "group:needs you",
             "PRE-336",
             "PRE-371",
-            "stage:build",
+            "gap:todo",
+            "group:todo",
             "PRE-304",
         ]
         await pilot.press(*" in review")
@@ -836,7 +930,7 @@ async def test_escape_on_the_board_clears_the_search_then_the_stage(make_app) ->
         await pilot.press("escape")
         assert app.store.filter == Filter()
         assert "/" not in chip(app)
-        assert len(board.rows) == 10
+        assert len(board.rows) == 11
 
 
 async def test_space_f_shows_one_stage(make_app) -> None:
@@ -844,13 +938,13 @@ async def test_space_f_shows_one_stage(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         await pilot.press("space", "f", "v")
-        assert board_keys(board) == ["stage:verify", "PRE-390"]
+        assert board_keys(board) == ["group:todo", "PRE-390"]
         assert "stage: verify · 1/8" in chip(app)
         await pilot.press("space", "f", "b")
-        assert board_keys(board) == ["stage:build", "PRE-304", "closed:build"]
+        assert board_keys(board) == ["group:todo", "PRE-304", "gap:done", "done"]
         await pilot.press("space", "f", "a")
         assert app.store.filter == Filter()
-        assert len(board.rows) == 10
+        assert len(board.rows) == 11
 
 
 async def test_the_cursor_stays_on_a_match_or_moves_to_the_first(make_app) -> None:

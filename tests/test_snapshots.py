@@ -2,13 +2,15 @@
 
 import asyncio
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import SAMPLE, wait_for
+from conftest import NOW, SAMPLE, job, wait_for
 from sdk_fakes import FakeClient, result, text, tool
 from textual.widgets import Markdown
 
+from buildbananas.core.jobs import DIED
 from buildbananas.services import chat as chat_module
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import project_folder
@@ -17,6 +19,17 @@ from buildbananas.ui.app import BuildBananasApp
 
 WIDE = (120, 30)
 NARROW = (80, 24)
+
+
+@pytest.fixture(autouse=True)
+def fixed_clock(monkeypatch: pytest.MonkeyPatch):
+    """Ages and sync times read the same clock in every run, in UTC."""
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    yield
+    monkeypatch.undo()
+    time.tzset()
 
 
 def settled(app: BuildBananasApp, *keys: str):
@@ -43,10 +56,28 @@ def test_handoff_tab_in_detail(make_app, snap_compare) -> None:
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "l", "L"))
 
 
-def test_folded_stage_and_open_closed_tasks(make_app, snap_compare) -> None:
+def test_folded_group_and_open_done(make_app, snap_compare) -> None:
     app = make_app()
-    keys = ("z", "a", "right_curly_bracket", "j", "j", "enter")
+    keys = ("z", "a", "right_curly_bracket", "right_curly_bracket", "enter")
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
+
+
+def test_agents_in_every_group(
+    make_app, snap_compare, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = {
+        "PRE-364": job("PRE-364", "running"),
+        "PRE-390": job("PRE-390", "stalled", "verify"),
+        "PRE-391": replace(job("PRE-391", "failed"), error=DIED),
+        "PRE-304": job("PRE-304", "queued", "build"),
+    }
+
+    async def read_jobs(*_):
+        return dict(jobs)
+
+    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    app = make_app()
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app))
 
 
 def test_filtered_board(make_app, snap_compare) -> None:
@@ -75,22 +106,15 @@ def test_help_screen(make_app, snap_compare, size: tuple[int, int]) -> None:
 def test_cached_tasks_while_refreshing(
     make_app, snap_compare, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("TZ", "UTC")
-    time.tzset()
-    monkeypatch.setattr(time, "time", lambda: 1_764_670_000.0)
     cache = Cache(project_folder(tmp_path / "cache", "Agent Workflow Harness"))
-    cache.save_issues(SAMPLE, 1_764_669_100.0)
+    cache.save_issues(SAMPLE, NOW - 900)
     app = make_app()
 
     async def never(api_key: str, project: str):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(app_module, "fetch_issues", never)
-    try:
-        assert snap_compare(app, terminal_size=WIDE, run_before=settled(app))
-    finally:
-        monkeypatch.undo()
-        time.tzset()
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app))
 
 
 def chat_with_a_reply(app: BuildBananasApp, monkeypatch: pytest.MonkeyPatch):

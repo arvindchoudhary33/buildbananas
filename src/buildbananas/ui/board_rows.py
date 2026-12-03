@@ -1,28 +1,56 @@
-"""The board as rows: stage headers, tasks and a fold row for closed tasks.
+"""The board as rows: a header for each group of what you do next, its tasks, and a fold for done.
 
 No Textual here, so the grouping and order can be tested on their own.
 """
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 
-from buildbananas.core.models import GATE_STATUS, STAGES, WORKING_STATUS, Issue
+from buildbananas.core.jobs import DIED
+from buildbananas.core.models import GATE_STATUS, Issue
 from buildbananas.state.store import Filter
 
 NO_STAGE = "-"
 NO_FILTER = Filter()
 
+NEEDS_YOU = "needs you"
+RUNNING = "running"
+TODO = "todo"
+GROUPS = (NEEDS_YOU, RUNNING, TODO)
+DONE = "done"
+
 
 @dataclass(frozen=True)
-class StageRow:
-    stage: str
+class GroupRow:
+    group: str
     count: int
-    waiting: int
     folded: bool
 
     @property
     def key(self) -> str:
-        return f"stage:{self.stage}"
+        return f"group:{self.group}"
+
+
+@dataclass(frozen=True)
+class DoneRow:
+    count: int
+    open: bool
+
+    @property
+    def key(self) -> str:
+        return DONE
+
+
+@dataclass(frozen=True)
+class GapRow:
+    """The blank line above a group; the cursor never stops on it."""
+
+    before: str
+
+    @property
+    def key(self) -> str:
+        return f"gap:{self.before}"
 
 
 @dataclass(frozen=True)
@@ -34,42 +62,26 @@ class TaskRow:
         return self.issue.identifier
 
 
-@dataclass(frozen=True)
-class ClosedRow:
-    stage: str
-    count: int
-    open: bool
-
-    @property
-    def key(self) -> str:
-        return f"closed:{self.stage}"
-
-
-Row = StageRow | TaskRow | ClosedRow
-
-
-def rank(issue: Issue, agents: Mapping[str, str]) -> int:
-    if issue.status == GATE_STATUS:
-        return 0
-    if issue.identifier in agents:
-        return 1
-    if issue.status == WORKING_STATUS:
-        return 2
-    if issue.status_type == "unstarted":
-        return 3
-    return 4
+Row = GroupRow | DoneRow | GapRow | TaskRow
 
 
 def needs_you(issue: Issue, agent: str | None) -> bool:
     """Waiting for review, or an agent that stalled or failed and wants a decision."""
+    if issue.closed:
+        return False
     return agent in ("stalled", "failed") or (
         agent is None and issue.status == GATE_STATUS
     )
 
 
-def stages_of(issues: Collection[Issue]) -> tuple[str, ...]:
-    extra = sorted({issue.stage for issue in issues} - set(STAGES))
-    return (*STAGES, *extra)
+def group_of(issue: Issue, agent: str | None) -> str:
+    if issue.closed:
+        return DONE
+    if needs_you(issue, agent):
+        return NEEDS_YOU
+    if agent in ("queued", "running"):
+        return RUNNING
+    return TODO
 
 
 def matches(issue: Issue, board_filter: Filter) -> bool:
@@ -83,37 +95,39 @@ def build_rows(
     issues: Collection[Issue],
     agents: Mapping[str, str],
     folded: Collection[str] = (),
-    open_closed: Collection[str] = (),
+    done_open: bool = False,
     board_filter: Filter = NO_FILTER,
 ) -> list[Row]:
-    rows: list[Row] = []
-    issues = [issue for issue in issues if matches(issue, board_filter)]
-    if not issues:
-        return rows
-    stages = stages_of(issues)
-    if board_filter.active:
-        stages = tuple(s for s in stages if any(i.stage == s for i in issues))
+    members: dict[str, list[Issue]] = {group: [] for group in (*GROUPS, DONE)}
+    for issue in issues:
+        if matches(issue, board_filter):
+            members[group_of(issue, agents.get(issue.identifier))].append(issue)
     # A search shows every match, so it opens what the folds would hide.
     if board_filter.words:
-        folded, open_closed = (), stages
-    for stage in stages:
-        group = [issue for issue in issues if issue.stage == stage]
-        is_folded = stage in folded
-        waiting = sum(issue.status == GATE_STATUS for issue in group)
-        rows.append(StageRow(stage, len(group), waiting, is_folded))
-        if is_folded:
-            continue
-        active = sorted(
-            (issue for issue in group if not issue.closed),
-            key=lambda issue: rank(issue, agents),
+        folded, done_open = (), True
+    rows: list[Row] = []
+    for group in GROUPS:
+        # What needs you waits longest at the top; the rest show the latest first.
+        tasks = sorted(
+            members[group],
+            key=lambda issue: issue.updated_at,
+            reverse=group != NEEDS_YOU,
         )
-        rows.extend(TaskRow(issue) for issue in active)
-        closed = [issue for issue in group if issue.closed]
-        if closed:
-            is_open = stage in open_closed
-            rows.append(ClosedRow(stage, len(closed), is_open))
-            if is_open:
-                rows.extend(TaskRow(issue) for issue in closed)
+        if not tasks:
+            continue
+        if rows:
+            rows.append(GapRow(group))
+        is_folded = group in folded
+        rows.append(GroupRow(group, len(tasks), is_folded))
+        if not is_folded:
+            rows.extend(TaskRow(issue) for issue in tasks)
+    done = sorted(members[DONE], key=lambda issue: issue.updated_at, reverse=True)
+    if done:
+        if rows:
+            rows.append(GapRow(DONE))
+        rows.append(DoneRow(len(done), done_open))
+        if done_open:
+            rows.extend(TaskRow(issue) for issue in done)
     return rows
 
 
@@ -121,36 +135,55 @@ def build_rows(
 class Badge:
     glyph: str
     tone: str
-    label: str
+    tag: str
+    tag_tone: str = "muted"
 
 
-SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-
-
-def badge(issue: Issue, agent: str | None, frame: int = 0) -> Badge:
+def badge(issue: Issue, agent: str | None, error: str | None = None) -> Badge:
+    stage = stage_name(issue.stage)
     if agent == "running":
-        return Badge(SPINNER[frame % len(SPINNER)], "work", "working")
+        return Badge("◐", "work", stage)
+    if agent == "queued":
+        return Badge("…", "muted", "queued")
     if agent == "stalled":
-        return Badge("!", "review", "stalled")
+        return Badge("◐", "review", "stalled", "review")
     if agent == "failed":
-        return Badge("✗", "review", "agent failed")
-    if agent:
-        return Badge("…", "muted", agent)
-    if issue.status == GATE_STATUS:
+        return Badge("✕", "error", "died" if error == DIED else "failed", "error")
+    if issue.status == GATE_STATUS and not issue.closed:
         return Badge("●", "review", "review")
     if issue.status_type == "completed":
-        return Badge("✓", "muted", issue.status.lower())
+        return Badge("✓", "muted", stage)
     if issue.status_type == "canceled":
-        return Badge("⊘", "muted", issue.status.lower())
-    if issue.status_type == "started":
-        return Badge("◐", "work", issue.status.lower())
-    return Badge("○", "todo", issue.status.lower())
+        return Badge("⊘", "muted", stage)
+    return Badge("○", "muted", stage)
 
 
-def stage_of_key(key: str) -> str | None:
-    """The stage of a stage or closed row's key; None for a task."""
-    kind, _, stage = key.partition(":")
-    return stage if kind in ("stage", "closed") and stage else None
+def age(updated_at: str, now: float) -> str:
+    """At most 3 characters: now, 5m, 3h, 2d, 6w, 1y; empty when unknown."""
+    try:
+        seconds = now - datetime.fromisoformat(updated_at).timestamp()
+    except ValueError:
+        return ""
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return "now"
+    for unit, size in (("m", 60), ("h", 24), ("d", 7), ("w", 52)):
+        if minutes < size:
+            return f"{minutes}{unit}"
+        minutes //= size
+    return f"{minutes}y"
+
+
+def group_of_key(key: str) -> str | None:
+    """The group of a group or done row's key; None for a task."""
+    if key == DONE:
+        return DONE
+    kind, _, group = key.partition(":")
+    return group if kind == "group" and group in GROUPS else None
+
+
+def group_name(group: str) -> str:
+    return group.capitalize()
 
 
 def stage_name(stage: str) -> str:

@@ -30,7 +30,7 @@ def test_row_columns() -> None:
     assert found["send back with a note"].names == ":reject <note>"
     assert found["send back with a note"].where == "everywhere"
     assert found["quit"].names == ":quit, :q"
-    assert found["previous stage"].where == "board"
+    assert found["previous group"].where == "board"
 
 
 def test_shows_keymap_overrides(tmp_path: Path) -> None:

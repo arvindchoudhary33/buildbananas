@@ -1,3 +1,4 @@
+import time
 from collections.abc import Iterable
 from typing import ClassVar
 
@@ -17,21 +18,28 @@ from buildbananas.state.store import (
     Store,
 )
 from buildbananas.ui.board_rows import (
-    ClosedRow,
+    DONE,
+    NEEDS_YOU,
+    TODO,
+    Badge,
+    DoneRow,
+    GapRow,
+    GroupRow,
     Row,
-    StageRow,
     TaskRow,
+    age,
     badge,
     build_rows,
-    stage_name,
+    group_of,
 )
 
-SPINNER_INTERVAL = 0.1
+AGE_TICK = 30.0
 CURSOR_BAR = "▌"
+AGE_WIDTH = 3
 
 
 class Board(ScrollView, can_focus=True):
-    """Tasks grouped by stage, drawn from the store.
+    """Tasks grouped by what you do next, drawn from the store.
 
     The cursor follows its row by key across rebuilds and stays on the same screen line.
     """
@@ -40,11 +48,12 @@ class Board(ScrollView, can_focus=True):
         "board--cursor",
         "board--cursor-blurred",
         "board--bar",
-        "board--stage",
         "board--muted",
+        "board--normal",
+        "board--bright",
         "board--review",
         "board--work",
-        "board--todo",
+        "board--error",
     }
     DEFAULT_CSS = """
     Board {
@@ -54,11 +63,12 @@ class Board(ScrollView, can_focus=True):
     Board > .board--cursor { background: $panel; }
     Board > .board--cursor-blurred { background: $surface; }
     Board > .board--bar { color: $primary; }
-    Board > .board--stage { color: $text-muted; }
     Board > .board--muted { color: $text-muted; }
+    Board > .board--normal { color: $text-normal; }
+    Board > .board--bright { color: $foreground; }
     Board > .board--review { color: $warning; }
     Board > .board--work { color: $success; }
-    Board > .board--todo { color: $foreground; }
+    Board > .board--error { color: $error; }
     """
 
     def __init__(self, store: Store, *, id: str | None = None) -> None:
@@ -67,12 +77,12 @@ class Board(ScrollView, can_focus=True):
         self.rows: list[Row] = []
         self.cursor = 0
         self.folded: set[str] = set()
-        self.open_closed: set[str] = set()
-        self.frame = 0
+        self.done_open = False
         self.restoring: tuple[str, int] | None = None
+        self.tag_width = 0
 
     def on_mount(self) -> None:
-        self.set_interval(SPINNER_INTERVAL, self.spin)
+        self.set_interval(AGE_TICK, self.refresh)
         self.unsubscribe = self.store.subscribe(self.on_store)
         self.rebuild()
 
@@ -95,14 +105,10 @@ class Board(ScrollView, can_focus=True):
         return row.issue if isinstance(row, TaskRow) else None
 
     def restore(
-        self,
-        key: str | None,
-        line: int,
-        folded: Iterable[str],
-        open_closed: Iterable[str],
+        self, key: str | None, line: int, folded: Iterable[str], done_open: bool
     ) -> None:
         """Start on `key` at screen `line` once rows arrive; call before the first issues."""
-        self.folded, self.open_closed = set(folded), set(open_closed)
+        self.folded, self.done_open = set(folded), done_open
         self.restoring = (key, line) if key else None
         self.rebuild()
 
@@ -114,10 +120,19 @@ class Board(ScrollView, can_focus=True):
             self.store.issues.values(),
             self.store.agents,
             self.folded,
-            self.open_closed,
+            self.done_open,
             self.store.filter,
         )
         self.virtual_size = Size(0, len(self.rows))
+        # One tag column for every row, so the titles end in line.
+        self.tag_width = max(
+            (
+                len(self.badge_of(row.issue).tag)
+                for row in self.rows
+                if isinstance(row, TaskRow)
+            ),
+            default=0,
+        )
         keys = [row.key for row in self.rows]
         if current is None and self.rows and self.restoring:
             key, line = self.restoring
@@ -132,10 +147,16 @@ class Board(ScrollView, can_focus=True):
                 (i for i, row in enumerate(self.rows) if isinstance(row, TaskRow)), 0
             )
         else:
-            self.cursor = max(0, min(self.cursor, len(self.rows) - 1))
+            self.cursor = self.stop(max(0, min(self.cursor, len(self.rows) - 1)), 1)
         self.refresh()
         self.call_after_refresh(self.place_cursor, line if anchored else None)
         self.publish()
+
+    def stop(self, index: int, direction: int) -> int:
+        """The row the cursor lands on at `index`: a gap passes it on, in `direction`."""
+        if self.rows and isinstance(self.rows[index], GapRow):
+            return index + direction
+        return index
 
     def place_cursor(self, line: int | None) -> None:
         if line is not None:
@@ -145,10 +166,10 @@ class Board(ScrollView, can_focus=True):
     def publish(self) -> None:
         self.store.select(self.row.key if self.row else None)
 
-    def move_to(self, index: int) -> None:
+    def move_to(self, index: int, direction: int = 1) -> None:
         if not self.rows:
             return
-        index = max(0, min(index, len(self.rows) - 1))
+        index = self.stop(max(0, min(index, len(self.rows) - 1)), direction)
         if index == self.cursor:
             return
         self.cursor = index
@@ -157,7 +178,7 @@ class Board(ScrollView, can_focus=True):
         self.publish()
 
     def move(self, delta: int) -> None:
-        self.move_to(self.cursor + delta)
+        self.move_to(self.cursor + delta, 1 if delta > 0 else -1)
 
     def move_task(self, direction: int) -> None:
         step = self.cursor + direction
@@ -172,7 +193,7 @@ class Board(ScrollView, can_focus=True):
         for _ in range(count):
             step = index + direction
             while 0 <= step < len(self.rows) and not isinstance(
-                self.rows[step], StageRow
+                self.rows[step], GroupRow | DoneRow
             ):
                 step += direction
             if not 0 <= step < len(self.rows):
@@ -180,17 +201,41 @@ class Board(ScrollView, can_focus=True):
             index = step
         self.move_to(index)
 
+    def next_needing(self, direction: int) -> bool:
+        """Move to the next task that needs you, wrapping around; False when none shows."""
+        if NEEDS_YOU in self.folded:
+            self.folded.discard(NEEDS_YOU)
+            self.rebuild()
+        agents = self.store.agents
+        found = [
+            index
+            for index, row in enumerate(self.rows)
+            if isinstance(row, TaskRow)
+            and group_of(row.issue, agents.get(row.key)) == NEEDS_YOU
+        ]
+        if not found:
+            return False
+        ahead = [index for index in found if (index - self.cursor) * direction > 0]
+        pool = ahead or found
+        self.move_to(pool[0] if direction > 0 else pool[-1])
+        return True
+
     def toggle_fold(self) -> None:
         row = self.row
-        if isinstance(row, StageRow):
-            self.folded ^= {row.stage}
+        if isinstance(row, GroupRow):
+            self.folded ^= {row.group}
             key = row.key
-        elif isinstance(row, ClosedRow):
-            self.open_closed ^= {row.stage}
+        elif isinstance(row, DoneRow):
+            self.done_open = not self.done_open
             key = row.key
         elif isinstance(row, TaskRow):
-            self.folded.add(row.issue.stage)
-            key = f"stage:{row.issue.stage}"
+            group = group_of(row.issue, self.store.agents.get(row.key))
+            if group == DONE:
+                self.done_open = False
+                key = DONE
+            else:
+                self.folded.add(group)
+                key = f"group:{group}"
         else:
             return
         self.rebuild(key)
@@ -201,15 +246,13 @@ class Board(ScrollView, can_focus=True):
                 Region(0, self.cursor, 1, 1), animate=False, immediate=True
             )
 
-    def spin(self) -> None:
-        if "running" in self.store.busy.values():
-            self.frame += 1
-            self.refresh()
-
     def on_click(self, event: events.Click) -> None:
         offset = event.get_content_offset(self)
-        if offset is not None:
-            self.move_to(offset.y + round(self.scroll_y))
+        if offset is None:
+            return
+        index = offset.y + round(self.scroll_y)
+        if 0 <= index < len(self.rows) and not isinstance(self.rows[index], GapRow):
+            self.move_to(index)
 
     def render_line(self, y: int) -> Strip:
         width = self.scrollable_content_region.width
@@ -229,44 +272,49 @@ class Board(ScrollView, can_focus=True):
         line = Text(style=base, no_wrap=True, end="")
         bar = CURSOR_BAR if selected and self.has_focus else " "
         line.append(bar, self.style_of("bar"))
-        self.render_row(self.rows[index], line, width - 1)
+        line.append_text(self.render_row(self.rows[index], width - 2))
         line.truncate(width, overflow="ellipsis", pad=True)
         return Strip(line.render(self.app.console), width)
 
     def style_of(self, tone: str) -> Style:
         return self.get_component_rich_style(f"board--{tone}", partial=True)
 
-    def render_row(self, row: Row, line: Text, width: int) -> None:
-        if isinstance(row, StageRow):
-            line.append("▸ " if row.folded else "▾ ", self.style_of("muted"))
-            line.append(stage_name(row.stage).upper(), self.style_of("stage"))
-            line.append(f"  {row.count}", self.style_of("muted"))
-            if row.waiting:
-                line.append(" · ", self.style_of("muted"))
-                line.append(f"{row.waiting} waiting", self.style_of("review"))
-        elif isinstance(row, ClosedRow):
-            line.append("  ▾ " if row.open else "  ▸ ", self.style_of("muted"))
-            line.append(f"{row.count} closed", self.style_of("muted"))
-        else:
-            issue = row.issue
-            job = self.store.agent(issue.identifier)
-            mark = badge(issue, job.status if job else None, self.frame)
-            tone = self.style_of(mark.tone)
+    def badge_of(self, issue: Issue) -> Badge:
+        job = self.store.agent(issue.identifier)
+        return badge(issue, job.status if job else None, job.error if job else None)
+
+    def render_row(self, row: Row, width: int) -> Text:
+        """One row, `width` cells wide, with its right edge on the age column."""
+        muted = self.style_of("muted")
+        if isinstance(row, GapRow):
+            return Text()
+        if isinstance(row, GroupRow):
             head = Text.assemble(
-                (f"{mark.glyph} ", tone),
-                (f"{issue.identifier}  ", self.style_of("muted")),
+                ("▸ " if row.folded else "", muted), (row.group.upper(), muted)
             )
-            blocked = (
-                f"  blocked by {', '.join(issue.blockers)}"
-                if issue.blockers and not issue.closed
-                else ""
-            )
-            chip = Text.assemble(
-                (blocked, self.style_of("muted")), (f"  {mark.label} ", tone)
-            )
-            room = max(0, width - head.cell_len - chip.cell_len)
-            title = Text(issue.title, no_wrap=True)
-            title.truncate(room, overflow="ellipsis", pad=True)
-            line.append_text(head)
-            line.append_text(title)
-            line.append_text(chip)
+            return self.spread(head, Text(str(row.count), muted), width)
+        if isinstance(row, DoneRow):
+            return Text(f"{'▾' if row.open else '▸'} {row.count} {DONE}", muted)
+        issue = row.issue
+        job = self.store.agent(issue.identifier)
+        mark = badge(issue, job.status if job else None, job.error if job else None)
+        group = group_of(issue, job.status if job else None)
+        title_tone = {DONE: "muted", TODO: "normal"}.get(group, "bright")
+        head = Text.assemble(
+            (mark.glyph, self.style_of(mark.tone)),
+            " ",
+            (issue.title, self.style_of(title_tone)),
+        )
+        tail = Text.assemble(
+            (mark.tag.rjust(self.tag_width), self.style_of(mark.tag_tone)),
+            " ",
+            (age(issue.updated_at, time.time()).rjust(AGE_WIDTH), muted),
+        )
+        return self.spread(head, tail, width)
+
+    @staticmethod
+    def spread(head: Text, tail: Text, width: int) -> Text:
+        """`head` on the left, cut short to keep two cells before `tail` on the right."""
+        room = max(0, width - tail.cell_len - 2)
+        head.truncate(room, overflow="ellipsis", pad=True)
+        return Text.assemble(head, "  ", tail)

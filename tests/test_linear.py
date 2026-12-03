@@ -77,6 +77,7 @@ async def test_fetch_issues_follows_every_page(monkeypatch: pytest.MonkeyPatch) 
     assert all(v["project"] == "Agent Workflow Harness" for v in sent)
     assert [task.identifier for task in issues] == ["PRE-4", "PRE-2", "PRE-1", "PRE-3"]
     assert all(isinstance(task, Issue) for task in issues)
+    assert issues[0].updated_at == "2026-12-02T10:00:00Z"
 
 
 async def test_fetch_comments_follows_every_page(

@@ -28,6 +28,8 @@ class Issue:
     url: str
     # Only the blocking tasks that are not done or canceled yet.
     blockers: tuple[str, ...] = ()
+    # Linear's ISO time; empty when unknown.
+    updated_at: str = ""
 
     @property
     def closed(self) -> bool:
