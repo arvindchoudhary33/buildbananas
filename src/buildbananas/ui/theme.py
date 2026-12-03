@@ -1,25 +1,26 @@
 from textual.theme import Theme
 
-# Colours from morhetz/gruvbox colors/gruvbox.vim, dark mode with hard contrast.
-GRUVBOX_DARK_HARD = Theme(
-    name="gruvbox-dark-hard",
-    primary="#83a598",
-    secondary="#d3869b",
-    accent="#fe8019",
-    warning="#fabd2f",
-    error="#fb4934",
-    success="#b8bb26",
-    foreground="#ebdbb2",
-    background="#1d2021",
-    surface="#282828",
-    panel="#3c3836",
+# Colours from rose-pine/neovim lua/rose-pine/palette.lua, the main (dark) variant;
+# roles follow rosepinetheme.com/palette.
+ROSE_PINE = Theme(
+    name="rose-pine",
+    primary="#c4a7e7",
+    secondary="#31748f",
+    accent="#ebbcba",
+    warning="#f6c177",
+    error="#eb6f92",
+    success="#9ccfd8",
+    foreground="#e0def4",
+    background="#191724",
+    surface="#1f1d2e",
+    panel="#26233a",
     dark=True,
     variables={
-        "border": "#83a598",
-        "border-blurred": "#504945",
-        "text-muted": "#a89984",
-        "text-normal": "#d5c4a1",
-        "block-cursor-foreground": "#ebdbb2",
-        "input-selection-background": "#83a59840",
+        "border": "#c4a7e7",
+        "border-blurred": "#524f67",
+        "text-muted": "#6e6a86",
+        "text-normal": "#908caa",
+        "block-cursor-foreground": "#e0def4",
+        "input-selection-background": "#403d52",
     },
 )

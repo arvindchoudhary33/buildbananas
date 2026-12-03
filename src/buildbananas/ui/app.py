@@ -92,7 +92,7 @@ from buildbananas.ui.keys.engine import (
 )
 from buildbananas.ui.keys.keymap import default_bindings, default_path, load_keymap
 from buildbananas.ui.keys.tokens import display, from_key
-from buildbananas.ui.theme import GRUVBOX_DARK_HARD
+from buildbananas.ui.theme import ROSE_PINE
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.chat_dock import ChatDock
 from buildbananas.ui.widgets.chat_input import ChatInput
@@ -236,8 +236,8 @@ class BuildBananasApp(App):
         chat_budget_usd: float | None = None,
     ) -> None:
         super().__init__()
-        self.register_theme(GRUVBOX_DARK_HARD)
-        self.theme = GRUVBOX_DARK_HARD.name
+        self.register_theme(ROSE_PINE)
+        self.theme = ROSE_PINE.name
         self.api_key = api_key
         self.project = project
         self.repo = repo

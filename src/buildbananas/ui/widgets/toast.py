@@ -32,13 +32,11 @@ class ToastBar(Horizontal):
     ToastBar > Static {
         width: auto;
         max-width: 80%;
-        height: 3;
-        padding: 0 1;
-        border: round $border-blurred;
+        height: 1;
+        padding: 0 2;
         background: $panel;
         color: $foreground;
     }
-    ToastBar.-error > Static { border: round $error; }
     ToastBar > .toast--information { color: $success; }
     ToastBar > .toast--warning { color: $warning; }
     ToastBar > .toast--error { color: $error; }
@@ -59,7 +57,6 @@ class ToastBar(Horizontal):
         line = Text.assemble(("● ", dot), " ".join(message.split()))
         line.no_wrap, line.overflow = True, "ellipsis"
         self.query_one(Static).update(line)
-        self.set_class(severity == "error", "-error")
         self.display = True
         if self.timer:
             self.timer.stop()
