@@ -12,6 +12,7 @@ from buildbananas.ui.decide import (
     Step,
     card,
     open_questions,
+    rest,
 )
 
 REVIEW = SAMPLE[1]
@@ -38,7 +39,9 @@ def test_a_design_round_shows_what_to_decide() -> None:
     assert approach == Section(
         "Approach",
         "Swap the workspace between the task and its chat, so only one shows at a time.",
+        more="• The chat keeps its session while hidden.",
     )
+    assert approach.foldable and not approach.starts_open
     assert files.chips == (
         "ui/app.py",
         "ui/widgets/chat_dock.py",
@@ -55,6 +58,7 @@ def test_a_design_round_shows_what_to_decide() -> None:
             "Show the chat's cost in the status line?",
         ),
     )
+    assert questions.starts_open
     assert [command for command, _ in shown.actions] == ["approve", "reject", "chat"]
     assert shown.actions[0] == ("approve", "approve → build")
 
@@ -84,6 +88,13 @@ def test_a_handoff_without_sections() -> None:
         "! missing Approach, Files to change, Risks, Open questions", "review"
     )
     assert shown.sections == ()
+
+
+def test_the_rest_of_a_section_shows_once_unfolded() -> None:
+    body = "First line\nwraps on.\n\nA paragraph\nin two lines.\n- one\n- `two`\n\n```\n  code\n```"
+    assert rest(body) == "wraps on.\nA paragraph in two lines.\n• one\n• two\n  code"
+    assert rest("Only a line.") == ""
+    assert not Section("Commit", "feat: x").foldable
 
 
 def test_open_questions_as_a_list_or_prose() -> None:
@@ -120,7 +131,7 @@ def test_a_build_round_shows_its_summary_stat_and_commit() -> None:
         Signal("1 file changed, 3 insertions(+), 1 deletion(-)", "bright"),
     )
     assert shown.sections == (
-        Section("Summary", "Added the setup screen."),
+        Section("Summary", "Added the setup screen.", more="Checked with ruff."),
         Section("Commit", "feat(setup): add a setup screen", "bright"),
     )
     assert shown.actions[0] == ("approve", "approve → verify")

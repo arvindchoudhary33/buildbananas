@@ -19,6 +19,7 @@ from buildbananas.state.store import (
 )
 from buildbananas.ui.board_rows import (
     DONE,
+    GROUPS,
     NEEDS_YOU,
     TODO,
     Badge,
@@ -240,6 +241,17 @@ class Board(ScrollView, can_focus=True):
         else:
             return
         self.rebuild(key)
+
+    def fold_all(self, fold: bool) -> None:
+        """zM folds every group and done; zR opens them all."""
+        self.folded = set(GROUPS) if fold else set()
+        self.done_open = not fold
+        row = self.row
+        if fold and isinstance(row, TaskRow):
+            group = group_of(row.issue, self.store.agents.get(row.key))
+            self.rebuild(DONE if group == DONE else f"group:{group}")
+        else:
+            self.rebuild()
 
     def scroll_to_cursor(self) -> None:
         if self.rows:

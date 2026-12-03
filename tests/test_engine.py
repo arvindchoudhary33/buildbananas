@@ -11,6 +11,7 @@ from buildbananas.ui.keys.engine import (
     PassThrough,
     Pending,
     Run,
+    Unbound,
     find_conflicts,
 )
 from buildbananas.ui.keys.keymap import default_bindings
@@ -72,7 +73,7 @@ def test_count_prefix(engine: KeyEngine) -> None:
 
 
 def test_zero_only_continues_a_count(engine: KeyEngine) -> None:
-    assert feed(engine, "0") == [PassThrough()]
+    assert feed(engine, "0") == [Unbound("0", ())]
     assert feed(engine, "10j")[-1] == Run("down", 10)
 
 
@@ -81,16 +82,28 @@ def test_count_with_sequence(engine: KeyEngine) -> None:
 
 
 def test_digit_inside_a_sequence_cancels(engine: KeyEngine) -> None:
-    assert feed(engine, "g5") == [Pending((Option("g", "top", "top"),)), Consumed()]
+    assert feed(engine, "g5") == [
+        Pending((Option("g", "top", "top"),)),
+        Unbound("g5", ()),
+    ]
     assert engine.pending == ""
 
 
-def test_unbound_key_passes_through(engine: KeyEngine) -> None:
+def test_unbound_special_key_passes_through(engine: KeyEngine) -> None:
     assert feed(engine, "<Down>") == [PassThrough()]
 
 
+def test_unbound_typed_key_says_it_does_nothing(engine: KeyEngine) -> None:
+    assert feed(engine, "Q") == [Unbound("Q", ())]
+
+
+def test_key_bound_in_another_pane_says_where(engine: KeyEngine) -> None:
+    assert feed(engine, "g", "detail") == [Unbound("g", ("board",))]
+    assert engine.pending == ""
+
+
 def test_wrong_key_after_prefix_is_dropped(engine: KeyEngine) -> None:
-    assert feed(engine, "<C-w>x")[-1] == Consumed()
+    assert feed(engine, "<C-w>x")[-1] == Unbound("<C-w>x", ())
     assert engine.pending == ""
     assert feed(engine, "j") == [Run("down", None)]
 
@@ -106,20 +119,20 @@ def test_escape_without_pending_passes_through(engine: KeyEngine) -> None:
 
 def test_scope_selects_bindings(engine: KeyEngine) -> None:
     assert feed(engine, "j", "detail") == [Run("detail_down", None)]
-    assert feed(engine, "j", None) == [PassThrough()]
+    assert feed(engine, "j", None) == [Unbound("j", ("board", "detail"))]
     assert feed(engine, "R", "detail") == [Run("refresh", None)]
 
 
 def test_unknown_scope_falls_back_to_global(engine: KeyEngine) -> None:
     assert feed(engine, "R", "chat") == [Run("refresh", None)]
-    assert feed(engine, "j", "chat") == [PassThrough()]
+    assert feed(engine, "j", "chat") == [Unbound("j", ("board", "detail"))]
 
 
 def test_reset_clears_pending(engine: KeyEngine) -> None:
     feed(engine, "4<C-w>")
     engine.reset()
     assert engine.pending == ""
-    assert feed(engine, "h")[-1] == PassThrough()
+    assert feed(engine, "h")[-1] == Unbound("h", ())
 
 
 @pytest.mark.parametrize("mode", [Mode.INSERT, Mode.COMMAND])
@@ -151,6 +164,7 @@ def test_search_runs_only_its_own_keys() -> None:
     assert feed(engine, "<C-n>") == [PassThrough()]
     engine.enter(Mode.NORMAL)
     assert feed(engine, "<C-n>") == [PassThrough()]
+    assert feed(engine, "j", "detail") == [Unbound("j", ("board",))]
 
 
 def test_scope_binding_shadows_global_for_same_keys() -> None:

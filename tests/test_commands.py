@@ -42,6 +42,8 @@ def test_registry_is_valid() -> None:
             ":go is also a",
         ),
         ((Command("a", "app", (GLOBAL,), (), "a", ("two words",)),), "bad name"),
+        ((Command("a", "app", (GLOBAL,), (), "a"),), "a: has no : name"),
+        ((Command("down", "move", (GLOBAL,), (), "a", ("d",)),), "is key only"),
     ],
 )
 def test_registry_problems(commands: tuple[Command, ...], message: str) -> None:

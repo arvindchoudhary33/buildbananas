@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import NamedTuple
 
-from buildbananas.core.commands import GLOBAL, SEARCH
+from buildbananas.core.commands import GLOBAL, PANES, SEARCH
 from buildbananas.ui.keys.tokens import display
 
 COUNT_START = frozenset("123456789")
@@ -53,7 +53,15 @@ class PassThrough:
     pass
 
 
-Result = Run | Pending | Consumed | PassThrough
+@dataclass(frozen=True)
+class Unbound:
+    """Keys that do nothing in this pane; `panes` are where they do something."""
+
+    keys: str
+    panes: tuple[str, ...]
+
+
+Result = Run | Pending | Consumed | PassThrough | Unbound
 
 
 class KeymapConflict(ValueError):
@@ -148,9 +156,20 @@ class KeyEngine:
             self._pending = sequence
             return Pending(options)
 
-        had_pending = bool(self.pending)
+        had_prefix = bool(self._pending)
         self.reset()
-        return Consumed() if had_pending else PassThrough()
+        panes = tuple(
+            pane
+            for pane in PANES
+            if any(
+                bound[: len(sequence)] == sequence
+                for bound in self._tables.get(pane, self._tables[GLOBAL])
+            )
+        )
+        # Other keys, such as arrows and Ctrl keys, may still mean something to the widget.
+        if had_prefix or panes or len(token) == 1:
+            return Unbound(display(sequence), panes)
+        return PassThrough()
 
 
 def _tables(

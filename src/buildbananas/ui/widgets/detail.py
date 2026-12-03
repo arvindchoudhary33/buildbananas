@@ -72,6 +72,7 @@ class Detail(Vertical):
     Detail > #detail-tabs { height: 1; padding: 0 1; }
     Detail > #detail-body { padding: 0 1; }
     Detail DecideView { padding-top: 1; }
+    Detail:focus-within SectionRow.-cursor { background: $panel; }
     Detail MarkdownH1 { content-align: left middle; }
     Detail > .detail--tab { color: $text-muted; }
     Detail > .detail--tab-active { color: $foreground; text-style: underline; }
@@ -161,8 +162,35 @@ class Detail(Vertical):
             self.sync()
 
     def switch_tab(self, step: int) -> None:
-        self.tab = (self.tab + step) % len(TABS)
+        self.show_tab(self.tab + step)
+
+    def show_tab(self, tab: int) -> None:
+        self.tab = tab % len(TABS)
         self.sync(scroll_home=True)
+
+    @property
+    def decide(self) -> DecideView:
+        return self.query_one(DecideView)
+
+    @property
+    def has_sections(self) -> bool:
+        """The cursor moves between sections, rather than the body scrolling."""
+        return self.tab == DECIDE and bool(self.decide.rows)
+
+    def fold_problem(self) -> str | None:
+        if self.issue is None:
+            return "No task selected"
+        if self.tab != DECIDE:
+            return (
+                f"Nothing to fold on the {TABS[self.tab]} tab: sections fold on Decide"
+            )
+        return None
+
+    def toggle_section(self) -> str | None:
+        return self.fold_problem() or self.decide.toggle()
+
+    def fold_all(self, open_: bool) -> str | None:
+        return self.fold_problem() or self.decide.set_all(open_)
 
     def sync(self, scroll_home: bool = False) -> None:
         if self.store.selected != self.key:
@@ -238,7 +266,7 @@ class Detail(Vertical):
         on_decide = self.tab == DECIDE and shown is not None
         decide.display = on_decide
         self.query_one(Markdown).display = not on_decide
-        decide.show(shown if on_decide else None)
+        decide.show(shown if on_decide else None, self.key)
         self.query_one(ActionLine).show(shown.actions if shown else ())
 
     def show_titles(self) -> None:

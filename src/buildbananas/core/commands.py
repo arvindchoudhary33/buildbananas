@@ -24,12 +24,15 @@ PANES = (BOARD, DETAIL, CHAT)
 # Keys that act while the `/` line has the keyboard; every other key is typed.
 SEARCH = "search"
 
+PANE_NAMES = {BOARD: "task list", DETAIL: "workspace", CHAT: "chat"}
+
 MOVE = "move"
 WINDOWS = "panes"
-TASK = "task"
-FILTER = "filter"
-INPUT = "chat input"
-APP = "app"
+WORKSPACE = "workspace"
+TASK = "act"
+INPUT = "chat"
+FILTER = "find"
+APP = "other"
 
 
 @dataclass(frozen=True)
@@ -228,35 +231,97 @@ COMMANDS = (
     Command("half_page_up", MOVE, PANES, ("<C-u>",), "half page up"),
     Command("prev_group", MOVE, (BOARD,), ("{",), "previous group"),
     Command("next_group", MOVE, (BOARD,), ("}",), "next group"),
-    Command("next_decision", MOVE, (GLOBAL,), ("n",), "next task that needs you"),
-    Command("prev_decision", MOVE, (GLOBAL,), ("N",), "previous task that needs you"),
-    Command("open", MOVE, (BOARD,), ("l", "<CR>"), "open task, or fold"),
-    Command("fold", MOVE, (BOARD,), ("za",), "fold the group"),
-    Command("back", MOVE, (DETAIL,), ("h",), "back to board"),
-    Command("prev_tab", MOVE, (GLOBAL,), ("H", "gT"), "previous detail tab"),
-    Command("next_tab", MOVE, (GLOBAL,), ("L", "gt"), "next detail tab"),
-    Command("focus_board", WINDOWS, (GLOBAL,), ("<C-w>h", "<Space>wh"), "board pane"),
+    Command(
+        "next_decision",
+        MOVE,
+        (GLOBAL,),
+        ("n",),
+        "next task that needs you",
+        ("next",),
+    ),
+    Command(
+        "prev_decision",
+        MOVE,
+        (GLOBAL,),
+        ("N",),
+        "previous task that needs you",
+        ("prev",),
+    ),
+    Command("open", MOVE, (BOARD,), ("l", "<CR>"), "open task, or fold", ("open",)),
+    Command(
+        "focus_board",
+        WINDOWS,
+        (GLOBAL,),
+        ("<C-w>h", "<Space>wh"),
+        "task list",
+        ("tasks",),
+    ),
     Command(
         "focus_detail",
         WINDOWS,
         (GLOBAL,),
         ("<C-w>l", "<C-w>k", "<Space>wl", "<Space>wk"),
-        "detail pane",
+        "workspace",
+        ("workspace",),
     ),
     Command(
         "focus_chat",
         WINDOWS,
         (GLOBAL,),
         ("<C-w>j", "<Space>wj"),
-        "chat pane",
+        "chat",
+        ("chat-pane",),
         available=_chat_open,
     ),
+    Command("back", WINDOWS, (DETAIL,), ("h",), "back to the task list"),
     Command("next_pane", WINDOWS, (GLOBAL,), ("<Tab>",), "next pane"),
     Command("prev_pane", WINDOWS, (GLOBAL,), ("<S-Tab>",), "previous pane"),
     Command(
         "zoom", WINDOWS, (GLOBAL,), ("<C-w>o", "<Space>wo"), "zoom pane", ("zoom",)
     ),
     Command("escape", WINDOWS, (GLOBAL,), ("<Esc>",), "unzoom, back, clear filter"),
+    Command(
+        "prev_tab",
+        WORKSPACE,
+        (GLOBAL,),
+        ("H", "gT"),
+        "previous tab",
+        ("tabprev",),
+    ),
+    Command("next_tab", WORKSPACE, (GLOBAL,), ("L", "gt"), "next tab", ("tabnext",)),
+    Command("log_tab", WORKSPACE, (GLOBAL,), ("gl",), "log tab", ("log",)),
+    Command(
+        "fold",
+        WORKSPACE,
+        (BOARD, DETAIL),
+        ("za",),
+        "fold or unfold the group or section",
+        ("fold",),
+    ),
+    Command("section", WORKSPACE, (DETAIL,), ("<CR>",), "fold or unfold the section"),
+    Command(
+        "unfold_all", WORKSPACE, (BOARD, DETAIL), ("zR",), "unfold all", ("unfold-all",)
+    ),
+    Command("fold_all", WORKSPACE, (BOARD, DETAIL), ("zM",), "fold all", ("fold-all",)),
+    Command(
+        "chat",
+        WORKSPACE,
+        (BOARD, DETAIL),
+        ("c",),
+        "chat with the stage agent",
+        ("chat",),
+        available=_can_chat,
+    ),
+    Command(
+        "console",
+        WORKSPACE,
+        (BOARD, DETAIL),
+        ("C",),
+        "console: chat across all tasks",
+        ("console",),
+        arg="new",
+        available=_can_console,
+    ),
     Command(
         "run",
         TASK,
@@ -299,25 +364,6 @@ COMMANDS = (
         confirm=_confirm_reject,
     ),
     Command(
-        "chat",
-        TASK,
-        (BOARD, DETAIL),
-        ("c",),
-        "chat with the stage agent",
-        ("chat",),
-        available=_can_chat,
-    ),
-    Command(
-        "console",
-        TASK,
-        (BOARD, DETAIL),
-        ("C",),
-        "console: chat across all tasks",
-        ("console",),
-        arg="new",
-        available=_can_console,
-    ),
-    Command(
         "comment",
         TASK,
         (GLOBAL,),
@@ -328,30 +374,38 @@ COMMANDS = (
         available=_has_task,
         confirm=_confirm_comment,
     ),
-    Command("search", FILTER, (BOARD, DETAIL), ("/",), "filter the board as you type"),
-    Command("search_down", FILTER, (SEARCH,), ("<C-n>",), "next task while typing"),
-    Command("search_up", FILTER, (SEARCH,), ("<C-p>",), "previous task while typing"),
-    Command(
-        "filter",
-        FILTER,
-        (BOARD, DETAIL),
-        (),
-        "set or clear the filter",
-        ("filter",),
-        arg="text",
-    ),
-    Command("stage_design", FILTER, (BOARD, DETAIL), ("<Space>fd",), "design only"),
-    Command("stage_build", FILTER, (BOARD, DETAIL), ("<Space>fb",), "build only"),
-    Command("stage_verify", FILTER, (BOARD, DETAIL), ("<Space>fv",), "verify only"),
-    Command("stage_all", FILTER, (BOARD, DETAIL), ("<Space>fa",), "every stage"),
     Command("insert", INPUT, (CHAT,), ("i",), "insert before the cursor"),
     Command("append", INPUT, (CHAT,), ("a",), "insert after the cursor"),
     Command("insert_line_start", INPUT, (CHAT,), ("I",), "insert at line start"),
     Command("append_line_end", INPUT, (CHAT,), ("A",), "insert at line end"),
     Command("open_line", INPUT, (CHAT,), ("o",), "insert on a new line below"),
-    Command("send", INPUT, (CHAT,), ("<CR>",), "send the message"),
-    Command("interrupt", INPUT, (CHAT,), ("<Esc>",), "stop the running reply, or back"),
-    Command("yank_reply", INPUT, (CHAT,), ("yy",), "yank the last reply"),
+    Command(
+        "send",
+        INPUT,
+        (CHAT,),
+        ("<CR>",),
+        "send the message",
+        ("send",),
+        available=_chat_open,
+    ),
+    Command(
+        "interrupt",
+        INPUT,
+        (CHAT,),
+        ("<Esc>",),
+        "stop the running reply, or back",
+        ("interrupt",),
+        available=_chat_open,
+    ),
+    Command(
+        "yank_reply",
+        INPUT,
+        (CHAT,),
+        ("yy",),
+        "yank the last reply",
+        ("yank",),
+        available=_chat_open,
+    ),
     Command(
         "finalize",
         INPUT,
@@ -396,14 +450,103 @@ COMMANDS = (
         ("close",),
         available=_chat_open,
     ),
-    Command("refresh", APP, (GLOBAL,), ("R",), "refresh", ("refresh",)),
+    Command("search", FILTER, (BOARD, DETAIL), ("/",), "filter the board as you type"),
+    Command("search_down", FILTER, (SEARCH,), ("<C-n>",), "next task while typing"),
+    Command("search_up", FILTER, (SEARCH,), ("<C-p>",), "previous task while typing"),
+    Command(
+        "filter",
+        FILTER,
+        (BOARD, DETAIL),
+        (),
+        "set or clear the filter",
+        ("filter",),
+        arg="text",
+    ),
+    Command(
+        "stage_design",
+        FILTER,
+        (BOARD, DETAIL),
+        ("<Space>fd",),
+        "design only",
+        ("stage-design",),
+    ),
+    Command(
+        "stage_build",
+        FILTER,
+        (BOARD, DETAIL),
+        ("<Space>fb",),
+        "build only",
+        ("stage-build",),
+    ),
+    Command(
+        "stage_verify",
+        FILTER,
+        (BOARD, DETAIL),
+        ("<Space>fv",),
+        "verify only",
+        ("stage-verify",),
+    ),
+    Command(
+        "stage_all",
+        FILTER,
+        (BOARD, DETAIL),
+        ("<Space>fa",),
+        "every stage",
+        ("stage-all",),
+    ),
+    Command("refresh", FILTER, (GLOBAL,), ("R",), "refresh from Linear", ("refresh",)),
     Command("command_line", APP, (GLOBAL,), (":",), "command line"),
     Command("help", APP, (GLOBAL,), ("?",), "help: every command", ("help",)),
     Command("quit", APP, (GLOBAL,), ("q",), "quit", ("quit", "q")),
 )
+# Moving a cursor, editing the chat text, or the same as a named command: a key, no `:` name.
+KEY_ONLY = frozenset(
+    {
+        "down",
+        "up",
+        "top",
+        "bottom",
+        "half_page_down",
+        "half_page_up",
+        "prev_group",
+        "next_group",
+        "back",
+        "next_pane",
+        "prev_pane",
+        "escape",
+        "section",
+        "insert",
+        "append",
+        "insert_line_start",
+        "append_line_end",
+        "open_line",
+        "cursor_left",
+        "cursor_right",
+        "word_next",
+        "word_back",
+        "word_end",
+        "line_start",
+        "line_end",
+        "delete_word",
+        "change_word",
+        "delete_line",
+        "delete_inner_word",
+        "delete_a_word",
+        "change_inner_word",
+        "change_a_word",
+        "paste",
+        "undo",
+        "search",
+        "search_down",
+        "search_up",
+        "command_line",
+    }
+)
 
 
-def registry_problems(commands: tuple[Command, ...]) -> list[str]:
+def registry_problems(
+    commands: tuple[Command, ...], key_only: frozenset[str] = KEY_ONLY
+) -> list[str]:
     problems: list[str] = []
     ids: set[str] = set()
     names: dict[str, str] = {}
@@ -411,6 +554,10 @@ def registry_problems(commands: tuple[Command, ...]) -> list[str]:
         if command.id in ids:
             problems.append(f"{command.id}: duplicate id")
         ids.add(command.id)
+        if command.id in key_only and command.names:
+            problems.append(f"{command.id}: is key only but has a : name")
+        if command.id not in key_only and not command.names:
+            problems.append(f"{command.id}: has no : name")
         for name in command.names:
             if not name or " " in name:
                 problems.append(f"{command.id}: bad name {name!r}")

@@ -21,6 +21,7 @@ from buildbananas.ui.widgets import toast as toast_module
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.decide_view import ActionLine, DecideView
+from buildbananas.ui.widgets.detail import DECIDE, LOG, TASK
 from buildbananas.ui.widgets.help_screen import HelpScreen
 from buildbananas.ui.widgets.question_line import QuestionLine
 from buildbananas.ui.widgets.status_line import StatusLine
@@ -190,7 +191,7 @@ async def test_which_key_shows_then_pending_times_out(make_app) -> None:
         await pilot.press("ctrl+w")
         await wait_for(pilot, lambda: which_key.display)
         assert time.monotonic() - started >= WHICH_KEY_DELAY
-        assert "board pane" in str(which_key.render())
+        assert "task list" in str(which_key.render())
         await wait_for(pilot, lambda: not which_key.display)
         assert time.monotonic() - started >= PENDING_TIMEOUT
         assert app.keys.pending == ""
@@ -217,6 +218,17 @@ async def test_key_timers_end_with_the_widgets(make_app) -> None:
         await pilot.press("space")
         await app.query_one(WhichKey).remove()
         await pilot.pause(WHICH_KEY_DELAY + 0.2)
+
+
+async def test_saving_and_polling_end_with_the_widgets(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app_module, "VIEW_SAVE_INTERVAL", 0.001)
+    monkeypatch.setattr(app_module, "JOB_POLL_INTERVAL", 0.001)
+    for _ in range(3):
+        app = make_app()
+        async with app.run_test(size=(120, 30)) as pilot:
+            await loaded(app, pilot)
 
 
 async def test_status_line_tracks_state(make_app) -> None:
@@ -1096,3 +1108,189 @@ async def test_a_job_that_ends_says_how_to_open_it(make_app) -> None:
         assert notes[-1] == "The designer on PRE-364 died · n to open"
         app.notify_ended(replace(job("PRE-364", "failed"), error="cancelled"))
         assert notes[-1] == "The designer on PRE-364 stopped: cancelled"
+
+
+def section_marks(app: BuildBananasApp) -> list[str]:
+    """Each section as its fold mark and name, with > on the cursor."""
+    return [
+        f"{'>' if row.has_class('-cursor') else ' '}{'▾' if row.open else '▸'} "
+        f"{row.section.name}"
+        for row in app.detail.decide.rows
+    ]
+
+
+async def open_design(app: BuildBananasApp, pilot) -> None:
+    await pilot.press("j", "l")
+    await wait_for(pilot, lambda: len(app.detail.decide.rows) == 4)
+    await pilot.pause()
+
+
+async def test_j_and_k_move_between_sections_in_the_workspace(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await open_design(app, pilot)
+        assert section_marks(app) == [
+            ">▸ Approach",
+            " ▸ Files to change",
+            " ▸ Risks",
+            " ▾ Open questions",
+        ]
+        await pilot.press("2", "j")
+        assert app.detail.decide.cursor == 2
+        await pilot.press("L", "H")
+        await pilot.pause()
+        assert section_marks(app)[2] == ">▸ Risks"
+        await pilot.press("G")
+        assert app.detail.decide.cursor == 3
+        await pilot.press("g", "g", "k")
+        assert app.detail.decide.cursor == 0
+        assert app.detail.body.scroll_y == 0
+
+
+async def test_za_and_enter_fold_the_section_under_the_cursor(make_app) -> None:
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await open_design(app, pilot)
+        approach = app.detail.decide.rows[0]
+        height = approach.size.height
+        await pilot.press("z", "a")
+        assert approach.open
+        await pilot.pause()
+        assert approach.size.height > height
+        await pilot.press("enter")
+        assert not approach.open
+        await pilot.press("j", "j", "enter")
+        assert notes[-1] == "Risks shows in full already"
+        await pilot.press("z", "M")
+        assert section_marks(app)[3] == " ▸ Open questions"
+        await pilot.press("z", "R")
+        assert [mark[1] for mark in section_marks(app)] == ["▾", "▾", "▸", "▾"]
+        # What you unfolded stays so for the task when you come back to it.
+        await pilot.press("h", "k", "j", "l")
+        await wait_for(pilot, lambda: app.detail.decide.key == "PRE-371")
+        assert [mark[1] for mark in section_marks(app)] == ["▾", "▾", "▸", "▾"]
+        assert app.detail.decide.cursor == 0
+
+
+async def test_folds_say_why_when_there_is_nothing_to_fold(make_app) -> None:
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("l", "L", "z", "a")
+        assert app.detail.tab == TASK
+        assert notes[-1] == "Nothing to fold on the Task tab: sections fold on Decide"
+        await pilot.press("H", "h")
+        while selected(board) != "PRE-364":
+            await pilot.press("j")
+        await pilot.press("l", "z", "R")
+        assert app.detail.tab == DECIDE
+        assert notes[-1] == "Nothing to fold: this view has no sections"
+
+
+async def test_zr_and_zm_unfold_and_fold_every_group(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("j", "z", "M")
+        assert selected(board) == "group:needs you"
+        assert not any(isinstance(row, TaskRow) for row in board.rows)
+        await pilot.press("z", "R")
+        assert selected(board) == "group:needs you"
+        assert {"PRE-371", "PRE-337"} <= {row.key for row in board.rows}
+
+
+async def test_gl_opens_the_log_tab_from_anywhere(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        markdown = app.detail.query_one(Markdown)
+        await pilot.press("g", "l")
+        assert (app.detail.tab, app.focused_pane()) == (LOG, "detail")
+        await wait_for(pilot, lambda: "No job log yet" in markdown.source)
+
+
+@pytest.mark.parametrize(
+    ("pane", "keys", "note"),
+    [
+        ("detail", ("left_curly_bracket",), "{ works in the task list"),
+        ("board", ("i",), "i works in the chat"),
+        ("board", ("Q",), "Q does nothing: ? lists every key"),
+        ("detail", ("g", "q"), "gq does nothing: ? lists every key"),
+        ("board", ("ctrl+w", "x"), "<C-w>x does nothing: ? lists every key"),
+        ("board", ("ctrl+s",), "<C-s> works in the chat"),
+        ("board", ("pagedown", "left"), None),
+    ],
+)
+async def test_a_key_that_does_nothing_here_says_why(
+    make_app, pane: str, keys: tuple[str, ...], note: str | None
+) -> None:
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        app.focus_pane(pane)
+        await pilot.press(*keys)
+        assert notes == ([note] if note else [])
+        assert app.keys.pending == ""
+
+
+async def test_the_warning_shows_as_a_toast(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        toasts = app.query_one(ToastBar)
+        await pilot.press("Q")
+        assert toasts.sticky
+        assert toasts.message == "Q does nothing: ? lists every key"
+
+
+@pytest.mark.parametrize(
+    ("pane", "prefix", "shown"),
+    [
+        ("board", ("g",), ["gg  top", "gl  log tab", "gt  next tab"]),
+        ("detail", ("z",), ["zM  fold all", "zR  unfold all", "za  fold or unfold"]),
+        ("board", ("space",), ["<Space>f  +more", "<Space>w  +more"]),
+        ("board", ("space", "w"), ["<Space>wh  task list", "<Space>wo  zoom pane"]),
+        ("detail", ("ctrl+w",), ["<C-w>h  task list", "<C-w>l  workspace"]),
+    ],
+)
+async def test_which_key_for_every_prefix(
+    make_app, pane: str, prefix: tuple[str, ...], shown: list[str]
+) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        app.focus_pane(pane)
+        app.notify("done")
+        which_key = app.query_one(WhichKey)
+        await pilot.press(*prefix)
+        await wait_for(pilot, lambda: which_key.display)
+        lines = str(which_key.render()).splitlines()
+        for line in shown:
+            assert any(text.startswith(line) for text in lines), line
+        assert not app.query_one(ToastBar).display
+
+
+@pytest.mark.parametrize(
+    ("line", "check"),
+    [
+        ("log", lambda app: app.detail.tab == LOG),
+        ("tasks", lambda app: app.focused_pane() == "board"),
+        ("workspace", lambda app: app.focused_pane() == "detail"),
+        ("next", lambda app: app.store.selected == "PRE-371"),
+        ("tabnext", lambda app: app.detail.tab == TASK),
+        ("fold-all", lambda app: app.board.folded),
+        ("stage-build", lambda app: app.store.filter.stage == "build"),
+    ],
+)
+async def test_actions_run_from_the_command_line(make_app, line: str, check) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press(":", *line, "enter")
+        await pilot.pause()
+        assert check(app)

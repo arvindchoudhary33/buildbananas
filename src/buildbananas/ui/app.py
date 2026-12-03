@@ -25,6 +25,7 @@ from buildbananas.core.commands import (
     CHAT,
     COMMANDS,
     DETAIL,
+    PANE_NAMES,
     PANES,
     Command,
     CommandLineError,
@@ -87,6 +88,7 @@ from buildbananas.ui.keys.engine import (
     PassThrough,
     Pending,
     Run,
+    Unbound,
 )
 from buildbananas.ui.keys.keymap import default_bindings, default_path, load_keymap
 from buildbananas.ui.keys.tokens import display, from_key
@@ -95,8 +97,8 @@ from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.chat_dock import ChatDock
 from buildbananas.ui.widgets.chat_input import ChatInput
 from buildbananas.ui.widgets.command_line import CommandLine
-from buildbananas.ui.widgets.detail import Detail
-from buildbananas.ui.widgets.help_screen import HelpScreen, help_sections
+from buildbananas.ui.widgets.detail import LOG, Detail
+from buildbananas.ui.widgets.help_screen import HelpScreen, footer, help_sections
 from buildbananas.ui.widgets.question_line import QuestionLine
 from buildbananas.ui.widgets.status_line import StatusLine
 from buildbananas.ui.widgets.toast import ToastBar
@@ -112,6 +114,7 @@ PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body", CHAT: "#chat-input"}
 
 Handler = Callable[[int | None, str | None], None]
 CANCELLED = "Nothing changed"
+NO_FOLDS = "Nothing to fold in the chat"
 
 
 @dataclass(frozen=True)
@@ -272,12 +275,16 @@ class BuildBananasApp(App):
             "prev_group": lambda count, _: self.board.hop(-1, count or 1),
             "next_group": lambda count, _: self.board.hop(1, count or 1),
             "open": lambda *_: self.open_row(),
-            "fold": lambda *_: self.board.toggle_fold(),
+            "fold": lambda *_: self.fold(),
+            "section": lambda *_: self.fold(),
+            "unfold_all": lambda *_: self.fold_all(False),
+            "fold_all": lambda *_: self.fold_all(True),
             "next_decision": lambda *_: self.next_decision(1),
             "prev_decision": lambda *_: self.next_decision(-1),
             "back": lambda *_: self.focus_pane(BOARD),
             "prev_tab": lambda count, _: self.detail.switch_tab(-(count or 1)),
             "next_tab": lambda count, _: self.detail.switch_tab(count or 1),
+            "log_tab": lambda *_: self.show_tab(LOG),
             "focus_board": lambda *_: self.focus_pane(BOARD),
             "focus_detail": lambda *_: self.focus_pane(DETAIL),
             "focus_chat": lambda *_: self.focus_pane(CHAT),
@@ -421,9 +428,10 @@ class BuildBananasApp(App):
         self.refresh_status_line()
         self.load_cache()
         self.action_refresh()
-        self.set_interval(VIEW_SAVE_INTERVAL, self.save_view)
+        # On a widget, not the app: an app timer outlives the widgets at shutdown.
+        self.board.set_interval(VIEW_SAVE_INTERVAL, self.save_view)
         self.poll_jobs()
-        self.set_interval(JOB_POLL_INTERVAL, self.poll_jobs)
+        self.board.set_interval(JOB_POLL_INTERVAL, self.poll_jobs)
 
     def exit(self, *args, **kwargs) -> None:
         self.save_view()
@@ -533,9 +541,19 @@ class BuildBananasApp(App):
             )
         if isinstance(result, Run):
             self.dispatch(self.commands[result.command], result.count)
+        elif isinstance(result, Unbound):
+            self.notify(self.unbound_reason(result), severity="warning")
         self.refresh_status_line()
         self.show_console_question()
         return not isinstance(result, PassThrough)
+
+    def unbound_reason(self, unbound: Unbound) -> str:
+        if unbound.panes:
+            where = " and the ".join(PANE_NAMES[pane] for pane in unbound.panes)
+            return f"{unbound.keys} works in the {where}"
+        help_key = self.key_for("help")
+        hint = f": {help_key} lists every key" if help_key else ""
+        return f"{unbound.keys} does nothing{hint}"
 
     def key_for(self, command: str) -> str | None:
         """The first key bound to `command`, as help shows it."""
@@ -632,8 +650,9 @@ class BuildBananasApp(App):
     def open_help(self) -> None:
         self.keys.enter(Mode.HELP)
         self.refresh_status_line()
+        bindings = self.keys.bindings
         screen = HelpScreen(
-            help_sections(COMMANDS, self.keys.bindings), self.keymap_path
+            help_sections(COMMANDS, bindings), footer(bindings, self.keymap_path)
         )
         self.push_screen(screen, lambda _: self.closed_help())
 
@@ -645,6 +664,8 @@ class BuildBananasApp(App):
     def show_which_key(self) -> None:
         if not self.keys.has_prefix:
             return
+        # Both sit at the bottom: the keys you are typing come first.
+        self.query_one(ToastBar).hide()
         context = self.context()
         unavailable = {
             option.command
@@ -706,7 +727,8 @@ class BuildBananasApp(App):
         except CommandLineError as error:
             self.notify(str(error), severity="error")
             return
-        self.dispatch(command, arg=arg)
+        # After the focus is back where it was, as what a command does depends on the pane.
+        self.call_later(self.dispatch, command, None, arg)
 
     def cancel_pending_keys(self) -> None:
         self.stop_key_timers()
@@ -809,6 +831,29 @@ class BuildBananasApp(App):
         else:
             self.board.toggle_fold()
 
+    def fold(self) -> None:
+        """za folds the group in the task list, or the section in the workspace."""
+        pane = self.focused_pane()
+        if pane == BOARD:
+            self.board.toggle_fold()
+            return
+        self.warn(self.detail.toggle_section() if pane == DETAIL else NO_FOLDS)
+
+    def fold_all(self, fold: bool) -> None:
+        pane = self.focused_pane()
+        if pane == BOARD:
+            self.board.fold_all(fold)
+            return
+        self.warn(self.detail.fold_all(not fold) if pane == DETAIL else NO_FOLDS)
+
+    def warn(self, problem: str | None) -> None:
+        if problem:
+            self.notify(problem, severity="warning")
+
+    def show_tab(self, tab: int) -> None:
+        self.detail.show_tab(tab)
+        self.focus_pane(DETAIL)
+
     def next_decision(self, direction: int) -> None:
         if self.board.next_needing(direction):
             self.focus_pane(DETAIL)
@@ -826,6 +871,10 @@ class BuildBananasApp(App):
         pane = self.focused_pane()
         if pane == BOARD:
             self.board.move(delta)
+        elif pane == DETAIL and self.detail.has_sections:
+            # Past the first or last section, the body scrolls to show the rest.
+            if not self.detail.decide.move(delta):
+                self.detail.body.scroll_relative(y=delta, animate=False)
         elif pane is not None:
             self.scroller(pane).scroll_relative(y=delta, animate=False)
 
@@ -834,6 +883,13 @@ class BuildBananasApp(App):
         if pane == BOARD:
             last = len(self.board.rows) - 1
             self.board.move_to(line - 1 if line else (last if end else 0))
+        elif pane == DETAIL and self.detail.has_sections and not line:
+            self.detail.decide.move_to(-1 if end else 0)
+            body = self.detail.body
+            if end:
+                body.scroll_end(animate=False)
+            else:
+                body.scroll_home(animate=False)
         elif pane is not None:
             body = self.scroller(pane)
             if line:

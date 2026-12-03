@@ -12,7 +12,7 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Static
 
-from buildbananas.core.commands import GLOBAL, Command
+from buildbananas.core.commands import GLOBAL, PANE_NAMES, PANES, SEARCH, Command
 from buildbananas.ui.keys.engine import KeyBinding
 from buildbananas.ui.keys.tokens import display
 
@@ -62,7 +62,27 @@ def _names(command: Command) -> str:
 
 
 def _where(scopes: tuple[str, ...]) -> str:
-    return "everywhere" if GLOBAL in scopes else ", ".join(scopes)
+    if GLOBAL in scopes or set(PANES) <= set(scopes):
+        return "everywhere"
+    return ", ".join(
+        PANE_NAMES.get(s, "while filtering" if s == SEARCH else s) for s in scopes
+    )
+
+
+def prefixes(bindings: Sequence[KeyBinding]) -> list[str]:
+    """The keys that start longer sequences, in registry order."""
+    found = (s[0] for b in bindings for s in b.sequences if len(s) > 1)
+    return list(dict.fromkeys(found))
+
+
+def footer(bindings: Sequence[KeyBinding], keymap_path: Path) -> str:
+    lines = ["Counts: type digits before a key, e.g. 5j"]
+    if keys := prefixes(bindings):
+        start = ", ".join(keys[:-1])
+        listed = f"{start} or {keys[-1]}" if start else keys[0]
+        lines.append(f"Pause after {listed} to see what can follow")
+    lines.append(f"Change keys in {_short(keymap_path)}")
+    return "\n".join(lines)
 
 
 def _short(path: Path) -> str:
@@ -133,10 +153,10 @@ class HelpScreen(ModalScreen[None]):
         Binding("q,escape,question_mark", "close", show=False),
     ]
 
-    def __init__(self, sections: Sequence[HelpSection], keymap_path: Path) -> None:
+    def __init__(self, sections: Sequence[HelpSection], footer: str) -> None:
         super().__init__()
         self.sections = sections
-        self.keymap_path = keymap_path
+        self.footer = footer
 
     def compose(self) -> ComposeResult:
         with Vertical(id="help-box") as help_box:
@@ -144,12 +164,7 @@ class HelpScreen(ModalScreen[None]):
             help_box.border_subtitle = CLOSE_HINT
             with VerticalScroll(id="help-body"):
                 yield HelpTable(self.sections)
-            yield Static(
-                f"Counts: type digits before a key, e.g. 5j\n"
-                f"Change keys in {_short(self.keymap_path)}",
-                id="help-footer",
-                markup=False,
-            )
+            yield Static(self.footer, id="help-footer", markup=False)
 
     @property
     def body(self) -> VerticalScroll:

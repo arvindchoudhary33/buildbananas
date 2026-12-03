@@ -43,7 +43,10 @@ class Signal:
 
 @dataclass(frozen=True)
 class Section:
-    """One line of the handoff; `items` show in full under it, numbered."""
+    """One line of the handoff; unfolded, the rest of it shows under the line.
+
+    `items` are numbered, and start unfolded: open questions are decisions.
+    """
 
     name: str
     line: str
@@ -51,6 +54,15 @@ class Section:
     items: tuple[str, ...] = ()
     chips: tuple[str, ...] = ()
     changes: tuple[FileChange, ...] = ()
+    more: str = ""
+
+    @property
+    def foldable(self) -> bool:
+        return bool(self.more or self.items or self.chips)
+
+    @property
+    def starts_open(self) -> bool:
+        return bool(self.items)
 
 
 @dataclass(frozen=True)
@@ -276,7 +288,7 @@ def design_parts(handoff: str) -> tuple[tuple[Signal, ...], tuple[Section, ...]]
         elif name.lower() == FILES.lower():
             sections.append(Section(name, one_line(body), chips=file_names(body)))
         else:
-            sections.append(Section(name, one_line(body)))
+            sections.append(Section(name, one_line(body), more=rest(body)))
     return tuple(signals), tuple(sections)
 
 
@@ -288,7 +300,7 @@ def build_parts(handoff: str) -> tuple[tuple[Signal, ...], tuple[Section, ...]]:
         for mark, tone in [CHECK_MARKS[check.passed]]
     ]
     changes = changes_of(handoff)
-    sections = [Section("Summary", one_line(summary))]
+    sections = [Section("Summary", one_line(summary), more=rest(summary))]
     if changes:
         added = sum(change.added or 0 for change in changes)
         deleted = sum(change.deleted or 0 for change in changes)
@@ -353,6 +365,35 @@ def one_line(body: str) -> str:
             item = LIST_ITEM.match(line)
             return plain(item.group(1) if item else line)
     return "—"
+
+
+def rest(body: str) -> str:
+    """Everything after the line `one_line` shows.
+
+    Paragraphs join into one line each; list items and code keep a line of their own.
+    """
+    lines: list[str] = []
+    started = paragraph = fenced = False
+    for raw in body.splitlines():
+        line = raw.strip()
+        if line.startswith("```"):
+            fenced, paragraph = not fenced, False
+        elif not started:
+            started = bool(line)
+            paragraph = started and not fenced and not LIST_ITEM.match(line)
+        elif fenced:
+            lines.append(raw.rstrip())
+        elif not line:
+            paragraph = False
+        elif item := LIST_ITEM.match(line):
+            lines.append(f"• {plain(item.group(1))}")
+            paragraph = False
+        elif paragraph and lines:
+            lines[-1] += f" {plain(line)}"
+        else:
+            lines.append(plain(line))
+            paragraph = True
+    return "\n".join(lines)
 
 
 def open_questions(body: str) -> tuple[str, ...]:
