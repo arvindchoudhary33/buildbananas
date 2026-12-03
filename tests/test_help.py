@@ -11,7 +11,14 @@ def rows(sections) -> dict[str, HelpRow]:
 
 def test_every_command_once_in_registry_order() -> None:
     sections = help_sections(COMMANDS, default_bindings(COMMANDS))
-    assert [s.title for s in sections] == ["Move", "Panes", "Task", "Chat input", "App"]
+    assert [s.title for s in sections] == [
+        "Move",
+        "Panes",
+        "Task",
+        "Filter",
+        "Chat input",
+        "App",
+    ]
     descriptions = [row.description for s in sections for row in s.rows]
     assert descriptions == [command.description for command in COMMANDS]
 

@@ -235,4 +235,6 @@ class Detail(Vertical):
             if sync.error:
                 return f"_Could not load tasks: {sync.error}_"
             return "_Loading tasks..._"
+        if self.store.issues and self.store.filter.active:
+            return "_No tasks match the filter. Esc on the board clears it._"
         return f"_No issues in **{self.project}**._"

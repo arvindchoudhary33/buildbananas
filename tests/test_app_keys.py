@@ -8,6 +8,7 @@ from textual.widgets import Input, Markdown, Static
 
 from buildbananas.core.commands import COMMANDS
 from buildbananas.core.models import Issue
+from buildbananas.state.store import Filter
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import (
     CANCELLED,
@@ -768,3 +769,112 @@ async def test_a_click_on_a_toast_that_just_went_away_is_ignored(make_app) -> No
         await app.on_event(down)
         await pilot.pause()
         assert app.is_running
+
+
+def chip(app: BuildBananasApp) -> str:
+    return str(app.query_one(TopBar).render())
+
+
+def board_keys(board: Board) -> list[str]:
+    return [row.key for row in board.rows]
+
+
+async def test_search_filters_as_you_type_and_enter_keeps_it(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("ctrl+w", "l", "slash")
+        command_line = app.query_one(CommandLine)
+        assert command_line.is_open
+        assert str(command_line.query_one(Static).render()) == "/"
+        assert mode_line(app).startswith("SEARCH")
+        await pilot.press(*"tui")
+        await wait_for(pilot, lambda: app.store.filter == Filter("tui"))
+        assert board_keys(board) == [
+            "stage:design",
+            "PRE-336",
+            "PRE-371",
+            "stage:build",
+            "PRE-304",
+        ]
+        await pilot.press(*" in review")
+        await wait_for(pilot, lambda: len(board.rows) == 3)
+        await pilot.press("enter")
+        assert not command_line.is_open
+        assert app.focused_pane() == "board"
+        assert mode_line(app).startswith("NORMAL")
+        assert app.store.filter == Filter("tui in review")
+        assert "/ tui in review · 2/8" in chip(app)
+
+
+async def test_escape_while_searching_puts_back_the_filter_before(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("slash", *"tui", "enter", "slash")
+        assert app.query_one(CommandLine).query_one(Input).value == "tui"
+        await pilot.press("backspace", "backspace", "backspace", *"verify")
+        await wait_for(pilot, lambda: app.store.filter == Filter("verify"))
+        await pilot.press("escape")
+        assert app.store.filter == Filter("tui")
+        assert not app.query_one(CommandLine).is_open
+        assert app.focused_pane() == "board"
+
+
+async def test_escape_on_the_board_clears_the_search_then_the_stage(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("space", "f", "d", "slash", *"tui", "enter", "ctrl+w", "l")
+        await pilot.press("escape")
+        assert app.focused_pane() == "board"
+        assert app.store.filter == Filter("tui", "design")
+        await pilot.press("escape")
+        assert app.store.filter == Filter(stage="design")
+        await pilot.press("escape")
+        assert app.store.filter == Filter()
+        assert "/" not in chip(app)
+        assert len(board.rows) == 10
+
+
+async def test_space_f_shows_one_stage(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("space", "f", "v")
+        assert board_keys(board) == ["stage:verify", "PRE-390"]
+        assert "verify · 1/8" in chip(app)
+        await pilot.press("space", "f", "b")
+        assert board_keys(board) == ["stage:build", "PRE-304", "closed:build"]
+        await pilot.press("space", "f", "a")
+        assert app.store.filter == Filter()
+        assert len(board.rows) == 10
+
+
+async def test_the_cursor_stays_on_a_match_or_moves_to_the_first(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("j")
+        assert selected(board) == "PRE-371"
+        await pilot.press("slash", *"tui", "enter")
+        assert selected(board) == "PRE-371"
+        await pilot.press("slash", "backspace", "backspace", "backspace")
+        await pilot.press(*"setup", "enter")
+        assert selected(board) == "PRE-304"
+        assert app.store.selected == "PRE-304"
+        await pilot.press("slash", *"zzz", "enter")
+        assert board.rows == []
+        assert app.store.selected is None
+        assert "No tasks match the filter" in app.detail.content()
+
+
+async def test_filter_command_sets_and_clears_the_search(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("colon", *"filter webhooks", "enter")
+        assert app.store.filter == Filter("webhooks")
+        assert selected(app.board) == "PRE-391"
+        await pilot.press("colon", *"filter", "enter")
+        assert app.store.filter == Filter()

@@ -13,6 +13,7 @@ class Mode(Enum):
     NORMAL = "NORMAL"
     INSERT = "INSERT"
     COMMAND = "COMMAND"
+    SEARCH = "SEARCH"
     CONFIRM = "CONFIRM"
     HELP = "HELP"
 

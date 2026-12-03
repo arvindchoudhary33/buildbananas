@@ -39,7 +39,19 @@ class SyncChanged:
     pass
 
 
-Event = IssuesChanged | JobChanged | CommentsChanged | SelectionChanged | SyncChanged
+@dataclass(frozen=True)
+class FilterChanged:
+    pass
+
+
+Event = (
+    IssuesChanged
+    | JobChanged
+    | CommentsChanged
+    | SelectionChanged
+    | SyncChanged
+    | FilterChanged
+)
 Listener = Callable[[Event], None]
 
 
@@ -53,6 +65,22 @@ class Sync:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class Filter:
+    """Which tasks the board shows: every word of `text`, and one stage or all."""
+
+    text: str = ""
+    stage: str | None = None
+
+    @property
+    def words(self) -> tuple[str, ...]:
+        return tuple(self.text.lower().split())
+
+    @property
+    def active(self) -> bool:
+        return bool(self.words) or self.stage is not None
+
+
 class Store:
     def __init__(self) -> None:
         self.issues: dict[str, Issue] = {}
@@ -60,6 +88,7 @@ class Store:
         self.comments: dict[str, tuple[Comment, ...]] = {}
         self.selected: str | None = None
         self.sync = Sync()
+        self.filter = Filter()
         self._listeners: list[Listener] = []
 
     def subscribe(self, listener: Listener) -> Callable[[], None]:
@@ -142,3 +171,8 @@ class Store:
         if key != self.selected:
             self.selected = key
             self._emit(SelectionChanged(key))
+
+    def set_filter(self, board_filter: Filter) -> None:
+        if board_filter != self.filter:
+            self.filter = board_filter
+            self._emit(FilterChanged())

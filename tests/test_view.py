@@ -8,6 +8,7 @@ from textual.widgets import Markdown
 
 from buildbananas.core.models import Comment, Issue
 from buildbananas.state.files import project_folder
+from buildbananas.state.store import Filter
 from buildbananas.state.view import VERSION, View, load_view, save_view
 from buildbananas.ui import app as app_module
 from buildbananas.ui.widgets.detail import HANDOFF
@@ -35,10 +36,34 @@ def serve_handoff(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_view_round_trip(tmp_path: Path) -> None:
     folder = view_folder(tmp_path)
     assert load_view(folder) is None
-    view = View("PRE-3", 4, ("build",), ("design",), 2, 17, "detail")
+    view = View("PRE-3", 4, ("build",), ("design",), 2, 17, "detail", "build")
     save_view(folder, view)
     assert load_view(folder) == view
     assert folder.stat().st_mode & 0o777 == 0o700
+
+
+def test_a_view_saved_before_stage_filters_still_loads(tmp_path: Path) -> None:
+    folder = view_folder(tmp_path)
+    save_view(folder, View("PRE-3", 4, (), (), 0, 0, "board"))
+    data = json.loads((folder / "view.json").read_text())
+    del data["stage_filter"]
+    (folder / "view.json").write_text(json.dumps(data))
+    assert load_view(folder) == View("PRE-3", 4, (), (), 0, 0, "board")
+
+
+async def test_the_stage_filter_survives_a_restart_but_the_search_does_not(
+    make_app,
+) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await wait_for(pilot, lambda: app.board.issue is not None)
+        await pilot.press("space", "f", "b", "slash", *"setup", "enter", "q")
+
+    again = make_app()
+    async with again.run_test(size=(120, 30)) as pilot:
+        await wait_for(pilot, lambda: again.board.issue is not None)
+        assert again.store.filter == Filter(stage="build")
+        assert again.board.row.key == "PRE-304"
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,8 @@ from buildbananas.core.models import Comment
 from buildbananas.state.store import (
     CommentsChanged,
     Event,
+    Filter,
+    FilterChanged,
     IssuesChanged,
     JobChanged,
     SelectionChanged,
@@ -41,6 +43,18 @@ def test_identical_issues_send_no_change() -> None:
     assert events == [SyncChanged()]
     assert store.sync.source == "live"
     assert store.sync.fetched_at == 2.0
+
+
+def test_filter_changes_are_announced_once() -> None:
+    store = Store()
+    events = recording(store)
+    store.set_filter(Filter("chat"))
+    store.set_filter(Filter("chat"))
+    store.set_filter(Filter("chat", "build"))
+    assert events == [FilterChanged(), FilterChanged()]
+    assert store.filter == Filter("chat", "build")
+    assert store.filter.active
+    assert not Filter("  ").active
 
 
 def test_refresh_state() -> None:

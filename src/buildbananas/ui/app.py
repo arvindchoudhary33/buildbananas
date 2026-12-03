@@ -6,7 +6,7 @@ import tempfile
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import ClassVar
@@ -73,7 +73,7 @@ from buildbananas.state import job_files
 from buildbananas.state import view as view_files
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import WriteError, project_folder
-from buildbananas.state.store import Event, SelectionChanged, Store
+from buildbananas.state.store import Event, Filter, SelectionChanged, Store
 from buildbananas.state.view import View, load_view, save_view
 from buildbananas.ui import vim
 from buildbananas.ui.board_rows import TaskRow
@@ -285,6 +285,12 @@ class BuildBananasApp(App):
             "chat": lambda *_: self.open_chat(),
             "console": lambda _, arg: self.open_console(arg),
             "comment": lambda _, text: self.action_comment(text or ""),
+            "search": lambda *_: self.open_search(),
+            "filter": lambda _, text: self.set_filter_text(text or ""),
+            "stage_design": lambda *_: self.set_filter_stage("design"),
+            "stage_build": lambda *_: self.set_filter_stage("build"),
+            "stage_verify": lambda *_: self.set_filter_stage("verify"),
+            "stage_all": lambda *_: self.set_filter_stage(None),
             "insert": lambda *_: self.enter_insert(),
             "append": lambda *_: self.enter_insert(self.chat_input.append),
             "insert_line_start": lambda *_: self.enter_insert(
@@ -340,6 +346,7 @@ class BuildBananasApp(App):
         self._key_timers: list[Timer] = []
         self._which_key_options: tuple[Option, ...] = ()
         self._return_pane = BOARD
+        self._filter_before = Filter()
         self._pane: str | None = None
         self.zoomed = False
         self.narrow = False
@@ -399,6 +406,7 @@ class BuildBananasApp(App):
         if view is None:
             self.board.focus()
             return
+        self.store.set_filter(Filter(stage=view.stage_filter))
         self.board.restore(
             view.selected, view.board_line, view.folded, view.open_closed
         )
@@ -415,6 +423,7 @@ class BuildBananasApp(App):
             tab=detail.tab,
             detail_scroll=detail.scroll_position,
             pane=self.focused_pane() or BOARD,
+            stage_filter=self.store.filter.stage,
         )
 
     def save_view(self) -> None:
@@ -460,12 +469,15 @@ class BuildBananasApp(App):
         return widget is not None and not widget.is_attached
 
     def handle_key(self, event: events.Key) -> bool:
-        was_command = self.keys.mode is Mode.COMMAND
+        was_line = self.keys.mode in (Mode.COMMAND, Mode.SEARCH)
+        was_search = self.keys.mode is Mode.SEARCH
         was_insert = self.keys.mode is Mode.INSERT
         result = self.keys.feed(
             from_key(event.key, event.character), self.focused_pane()
         )
-        if was_command and self.keys.mode is Mode.NORMAL:
+        if was_line and self.keys.mode is Mode.NORMAL:
+            if was_search:
+                self.store.set_filter(self._filter_before)
             self.close_command_line()
         if was_insert and self.keys.mode is Mode.NORMAL:
             self.chat_input.set_insert(False)
@@ -598,9 +610,31 @@ class BuildBananasApp(App):
             self.focus_pane(self._return_pane)
         self.refresh_mode_line()
 
+    def open_search(self) -> None:
+        self._return_pane = self.focused_pane() or BOARD
+        self._filter_before = self.store.filter
+        self.keys.enter(Mode.SEARCH)
+        self.query_one(CommandLine).open("/", self.store.filter.text)
+
+    @on(Input.Changed, "CommandLine Input")
+    def search_as_you_type(self, event: Input.Changed) -> None:
+        event.stop()
+        if self.keys.mode is Mode.SEARCH:
+            self.set_filter_text(event.value)
+
+    def set_filter_text(self, text: str) -> None:
+        self.store.set_filter(replace(self.store.filter, text=text.strip()))
+
+    def set_filter_stage(self, stage: str | None) -> None:
+        self.store.set_filter(replace(self.store.filter, stage=stage))
+
     @on(Input.Submitted, "CommandLine Input")
     def run_command_line(self, event: Input.Submitted) -> None:
         event.stop()
+        if self.keys.mode is Mode.SEARCH:
+            self._return_pane = BOARD
+            self.close_command_line()
+            return
         self.close_command_line()
         if not event.value.strip():
             return
@@ -686,11 +720,16 @@ class BuildBananasApp(App):
         self.refresh_mode_line()
 
     def escape(self) -> None:
+        board_filter = self.store.filter
         if self.zoomed:
             self.zoomed = False
             self.apply_zoom()
         elif self.focused_pane() != BOARD:
             self.focus_pane(BOARD)
+        elif board_filter.words:
+            self.set_filter_text("")
+        elif board_filter.stage is not None:
+            self.set_filter_stage(None)
 
     def open_row(self) -> None:
         if isinstance(self.board.row, TaskRow):

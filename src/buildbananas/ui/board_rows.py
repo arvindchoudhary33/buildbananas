@@ -7,8 +7,10 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from buildbananas.core.models import GATE_STATUS, STAGES, WORKING_STATUS, Issue
+from buildbananas.state.store import Filter
 
 NO_STAGE = "-"
+NO_FILTER = Filter()
 
 
 @dataclass(frozen=True)
@@ -63,16 +65,31 @@ def stages_of(issues: Collection[Issue]) -> tuple[str, ...]:
     return (*STAGES, *extra)
 
 
+def matches(issue: Issue, board_filter: Filter) -> bool:
+    if board_filter.stage is not None and issue.stage != board_filter.stage:
+        return False
+    text = f"{issue.identifier} {issue.title} {issue.status}".lower()
+    return all(word in text for word in board_filter.words)
+
+
 def build_rows(
     issues: Collection[Issue],
     agents: Mapping[str, str],
     folded: Collection[str] = (),
     open_closed: Collection[str] = (),
+    board_filter: Filter = NO_FILTER,
 ) -> list[Row]:
     rows: list[Row] = []
+    issues = [issue for issue in issues if matches(issue, board_filter)]
     if not issues:
         return rows
-    for stage in stages_of(issues):
+    stages = stages_of(issues)
+    if board_filter.active:
+        stages = tuple(s for s in stages if any(i.stage == s for i in issues))
+    # A search shows every match, so it opens what the folds would hide.
+    if board_filter.words:
+        folded, open_closed = (), stages
+    for stage in stages:
         group = [issue for issue in issues if issue.stage == stage]
         is_folded = stage in folded
         waiting = sum(issue.status == GATE_STATUS for issue in group)

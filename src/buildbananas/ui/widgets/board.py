@@ -9,7 +9,13 @@ from textual.scroll_view import ScrollView
 from textual.strip import Strip
 
 from buildbananas.core.models import Issue
-from buildbananas.state.store import Event, IssuesChanged, JobChanged, Store
+from buildbananas.state.store import (
+    Event,
+    FilterChanged,
+    IssuesChanged,
+    JobChanged,
+    Store,
+)
 from buildbananas.ui.board_rows import (
     ClosedRow,
     Row,
@@ -76,6 +82,8 @@ class Board(ScrollView, can_focus=True):
     def on_store(self, event: Event) -> None:
         if isinstance(event, IssuesChanged | JobChanged):
             self.rebuild()
+        elif isinstance(event, FilterChanged):
+            self.rebuild(first_if_gone=True)
 
     @property
     def row(self) -> Row | None:
@@ -98,12 +106,16 @@ class Board(ScrollView, can_focus=True):
         self.restoring = (key, line) if key else None
         self.rebuild()
 
-    def rebuild(self, select: str | None = None) -> None:
+    def rebuild(self, select: str | None = None, first_if_gone: bool = False) -> None:
         current = self.row
         key = select or (current.key if current else None)
         line = self.cursor - round(self.scroll_y)
         self.rows = build_rows(
-            self.store.issues.values(), self.store.agents, self.folded, self.open_closed
+            self.store.issues.values(),
+            self.store.agents,
+            self.folded,
+            self.open_closed,
+            self.store.filter,
         )
         self.virtual_size = Size(0, len(self.rows))
         keys = [row.key for row in self.rows]
@@ -115,7 +127,7 @@ class Board(ScrollView, can_focus=True):
             anchored = current is not None and key in keys
         if anchored:
             self.cursor = keys.index(key)
-        elif current is None:
+        elif current is None or first_if_gone:
             self.cursor = next(
                 (i for i, row in enumerate(self.rows) if isinstance(row, TaskRow)), 0
             )
@@ -196,6 +208,11 @@ class Board(ScrollView, can_focus=True):
         index = y + round(self.scroll_y)
         base = self.rich_style
         if not 0 <= index < len(self.rows):
+            if index == 0 and self.store.filter.active and self.store.issues:
+                line = Text(style=base, no_wrap=True, end="")
+                line.append("  no tasks match", self.style_of("muted"))
+                line.truncate(width, overflow="ellipsis", pad=True)
+                return Strip(line.render(self.app.console), width)
             return Strip.blank(width, base)
         selected = index == self.cursor
         if selected:

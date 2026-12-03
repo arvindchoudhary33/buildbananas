@@ -49,6 +49,12 @@ def test_folded_stage_and_open_closed_tasks(make_app, snap_compare) -> None:
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
 
 
+def test_filtered_board(make_app, snap_compare) -> None:
+    app = make_app()
+    keys = ("space", "f", "d", "slash", *"in review", "enter")
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
+
+
 def test_zoomed_board(make_app, snap_compare) -> None:
     app = make_app()
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "ctrl+w", "o"))

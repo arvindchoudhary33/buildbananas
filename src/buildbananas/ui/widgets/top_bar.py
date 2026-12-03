@@ -6,7 +6,8 @@ from textual.widgets import Static
 
 from buildbananas.core.jobs import WORKING
 from buildbananas.core.models import GATE_STATUS
-from buildbananas.state.store import Event, Store, Sync
+from buildbananas.state.store import Event, Filter, Store, Sync
+from buildbananas.ui.board_rows import matches, stage_name
 
 
 def sync_label(sync: Sync, now: float) -> str:
@@ -24,11 +25,22 @@ def sync_label(sync: Sync, now: float) -> str:
     return " · ".join(parts)
 
 
+def filter_label(board_filter: Filter, shown: int, total: int) -> str:
+    if not board_filter.active:
+        return ""
+    parts = [f"/ {' '.join(board_filter.words)}"] if board_filter.words else []
+    if board_filter.stage is not None:
+        parts.append(stage_name(board_filter.stage))
+    parts.append(f"{shown}/{total}")
+    return " · ".join(parts)
+
+
 class TopBar(Static):
     COMPONENT_CLASSES: ClassVar[set[str]] = {
         "top-bar--brand",
         "top-bar--review",
         "top-bar--work",
+        "top-bar--filter",
         "top-bar--stale",
     }
     DEFAULT_CSS = """
@@ -42,6 +54,7 @@ class TopBar(Static):
     TopBar > .top-bar--brand { color: $foreground; text-style: bold; }
     TopBar > .top-bar--review { color: $warning; text-style: bold; }
     TopBar > .top-bar--work { color: $success; text-style: bold; }
+    TopBar > .top-bar--filter { color: $primary; text-style: bold; }
     TopBar > .top-bar--stale { color: $warning; }
     """
 
@@ -69,6 +82,8 @@ class TopBar(Static):
         running = sum(state in WORKING for state in store.busy.values())
         label = sync_label(store.sync, time.time())
         stale = store.sync.source != "live" or store.sync.error is not None
+        shown = sum(matches(i, store.filter) for i in store.issues.values())
+        chip = filter_label(store.filter, shown, len(store.issues))
         self.update(
             Text.assemble(
                 ("buildbananas", tone("top-bar--brand", True)),
@@ -76,6 +91,7 @@ class TopBar(Static):
                 (f"● {waiting} waiting", tone("top-bar--review", waiting > 0)),
                 "   ",
                 (f"{running} running", tone("top-bar--work", running > 0)),
+                (f"   {chip}" if chip else "", tone("top-bar--filter", True)),
                 (f"   {label}" if label else "", tone("top-bar--stale", stale)),
                 no_wrap=True,
                 overflow="ellipsis",

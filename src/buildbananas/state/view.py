@@ -18,6 +18,7 @@ class View:
     tab: int = 0
     detail_scroll: int = 0
     pane: str | None = None
+    stage_filter: str | None = None
 
 
 def default_root() -> Path:
@@ -35,6 +36,7 @@ def load_view(folder: Path) -> View | None:
             tab=int(data["tab"]),
             detail_scroll=int(data["detail_scroll"]),
             pane=_optional_str(data["pane"]),
+            stage_filter=_optional_str(data.get("stage_filter")),
         )
     except (TypeError, KeyError, ValueError):
         return None

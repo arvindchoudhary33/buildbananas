@@ -1,5 +1,6 @@
 from conftest import SAMPLE, issue
 
+from buildbananas.state.store import Filter
 from buildbananas.ui.board_rows import (
     SPINNER,
     ClosedRow,
@@ -7,6 +8,7 @@ from buildbananas.ui.board_rows import (
     TaskRow,
     badge,
     build_rows,
+    matches,
 )
 
 
@@ -61,6 +63,44 @@ def test_unknown_stages_follow_the_pipeline() -> None:
 
 def test_empty_project_has_no_rows() -> None:
     assert build_rows([], {}) == []
+
+
+def test_every_word_must_match_the_id_title_or_status() -> None:
+    def found(text: str) -> list[str]:
+        return [i.identifier for i in SAMPLE if matches(i, Filter(text))]
+
+    assert found("TUI") == ["PRE-336", "PRE-371", "PRE-304"]
+    assert found("tui in review") == ["PRE-336", "PRE-371"]
+    assert found("pre-39") == ["PRE-391", "PRE-390"]
+    assert found("  ") == [i.identifier for i in SAMPLE]
+    assert found("tui zzz") == []
+
+
+def test_a_search_shows_matches_only_and_opens_what_holds_them() -> None:
+    rows = build_rows(
+        SAMPLE, {}, folded={"design"}, board_filter=Filter("worktree tui")
+    )
+    assert keys(rows) == []
+    rows = build_rows(SAMPLE, {}, folded={"design", "build"}, board_filter=Filter("t"))
+    assert rows[0] == StageRow("design", 4, 2, False)
+    rows = build_rows(SAMPLE, {}, folded={"build"}, board_filter=Filter("worktree"))
+    assert rows == [
+        StageRow("build", 1, 0, False),
+        ClosedRow("build", 1, True),
+        TaskRow(SAMPLE[6]),
+        StageRow("verify", 1, 0, False),
+        TaskRow(SAMPLE[7]),
+    ]
+
+
+def test_a_stage_filter_shows_one_stage_and_keeps_its_folds() -> None:
+    loose = issue(1, "No label", "design")
+    loose = loose.__class__(**{**loose.__dict__, "labels": ()})
+    rows = build_rows([*SAMPLE, loose], {}, board_filter=Filter(stage="build"))
+    assert keys(rows) == ["stage:build", "PRE-304", "closed:build"]
+    folded = build_rows(SAMPLE, {}, {"build"}, board_filter=Filter(stage="build"))
+    assert keys(folded) == ["stage:build"]
+    assert build_rows(SAMPLE, {}, board_filter=Filter("tui", "verify")) == []
 
 
 def test_badges() -> None:

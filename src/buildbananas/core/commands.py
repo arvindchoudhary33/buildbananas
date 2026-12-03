@@ -24,6 +24,7 @@ PANES = (BOARD, DETAIL, CHAT)
 MOVE = "move"
 WINDOWS = "panes"
 TASK = "task"
+FILTER = "filter"
 INPUT = "chat input"
 APP = "app"
 
@@ -247,7 +248,7 @@ COMMANDS = (
     Command(
         "zoom", WINDOWS, (GLOBAL,), ("<C-w>o", "<Space>wo"), "zoom pane", ("zoom",)
     ),
-    Command("escape", WINDOWS, (GLOBAL,), ("<Esc>",), "unzoom, or back to board"),
+    Command("escape", WINDOWS, (GLOBAL,), ("<Esc>",), "unzoom, back, clear filter"),
     Command(
         "run",
         TASK,
@@ -319,6 +320,20 @@ COMMANDS = (
         available=_has_task,
         confirm=_confirm_comment,
     ),
+    Command("search", FILTER, (BOARD, DETAIL), ("/",), "filter the board as you type"),
+    Command(
+        "filter",
+        FILTER,
+        (BOARD, DETAIL),
+        (),
+        "set or clear the filter",
+        ("filter",),
+        arg="text",
+    ),
+    Command("stage_design", FILTER, (BOARD, DETAIL), ("<Space>fd",), "design only"),
+    Command("stage_build", FILTER, (BOARD, DETAIL), ("<Space>fb",), "build only"),
+    Command("stage_verify", FILTER, (BOARD, DETAIL), ("<Space>fv",), "verify only"),
+    Command("stage_all", FILTER, (BOARD, DETAIL), ("<Space>fa",), "every stage"),
     Command("insert", INPUT, (CHAT,), ("i",), "insert before the cursor"),
     Command("append", INPUT, (CHAT,), ("a",), "insert after the cursor"),
     Command("insert_line_start", INPUT, (CHAT,), ("I",), "insert at line start"),

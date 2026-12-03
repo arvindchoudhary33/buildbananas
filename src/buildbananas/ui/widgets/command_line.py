@@ -25,9 +25,11 @@ class CommandLine(Horizontal):
     def is_open(self) -> bool:
         return self.display
 
-    def open(self) -> None:
+    def open(self, prompt: str = ":", value: str = "") -> None:
+        self.query_one(Static).update(prompt)
         field = self.query_one(Input)
-        field.value = ""
+        field.value = value
+        field.cursor_position = len(value)
         self.display = True
         field.focus()
 
