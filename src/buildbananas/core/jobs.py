@@ -16,6 +16,7 @@ JobStatus = Literal["queued", "running", "stalled", "done", "failed"]
 WORKING: tuple[JobStatus, ...] = ("running", "stalled")
 # Errors of jobs stopped on purpose: by the user, or by the TUI after Linear moved on.
 STOPPED = ("cancelled", "superseded")
+DIED = "died"
 
 
 @dataclass
@@ -60,7 +61,7 @@ def classify(state: JobState, alive: bool, now: float, stall_minutes: int) -> Jo
     if state.state == "failed":
         return Job(state, "failed", state.error)
     if not alive:
-        return Job(state, "failed", "died")
+        return Job(state, "failed", DIED)
     if state.state == "queued":
         return Job(state, "queued")
     quiet = now - (state.last_output_at or state.running_at or state.started_at)
@@ -113,6 +114,11 @@ def describe(job: Job, now: float) -> str:
     if job.status == "stalled" and job.quiet_seconds is not None:
         parts.append(f"no output for {_duration(job.quiet_seconds)}")
     return " · ".join(parts)
+
+
+def stop_note(state: JobState, reason: str) -> str:
+    role = "builder" if state.stage == "build" else "designer"
+    return f"The {role} stopped without a handoff: {reason}{_cost(state.cost_usd)}"
 
 
 def _cost(cost_usd: float | None) -> str:

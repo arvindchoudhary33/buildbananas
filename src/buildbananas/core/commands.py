@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from buildbananas.core.models import (
     GATE_STATUS,
     STAGES,
+    STOPPED_STATUS,
     WORKING_STATUS,
     Issue,
     gate_problem,
@@ -185,7 +186,10 @@ def _confirm_run(ctx: Context, _: str | None) -> str:
 
 def _confirm_cancel(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
-    return f"Stop the agent on {issue.identifier}? Its Linear status stays as it is."
+    return (
+        f"Stop the agent on {issue.identifier}? "
+        f"It notes the stop in Linear; {WORKING_STATUS} goes back to {STOPPED_STATUS}."
+    )
 
 
 def _confirm_approve(ctx: Context, _: str | None) -> str:

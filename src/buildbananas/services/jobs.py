@@ -9,16 +9,19 @@ import os
 import sys
 import time
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
-from buildbananas.core.jobs import Job, classify
+from buildbananas.core.jobs import DIED, Job, classify
 from buildbananas.core.models import Issue
+from buildbananas.state.files import WriteError
 from buildbananas.state.job_files import (
     CANCEL_FILE,
     STATE_FILE,
     job_folder,
     load_state,
     load_states,
+    save_state,
 )
 
 UNIT_PREFIX = "bb-"
@@ -108,6 +111,16 @@ async def read_jobs(root: Path, stall_minutes: int) -> dict[str, Job]:
         identifier: classify(state, alive.get(identifier, False), now, stall_minutes)
         for identifier, state in states.items()
     }
+
+
+async def settle_death(root: Path, job: Job) -> Job:
+    """Write a dead job's ending to its state file, so it is recorded only once."""
+    state = replace(job.state, state="failed", error=DIED, finished_at=time.time())
+    try:
+        await asyncio.to_thread(save_state, root, state)
+    except WriteError as error:
+        raise JobControlError(str(error)) from error
+    return replace(job, state=state)
 
 
 async def _units_alive(identifiers: list[str]) -> dict[str, bool]:

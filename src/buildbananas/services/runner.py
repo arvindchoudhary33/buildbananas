@@ -58,7 +58,10 @@ class AgentResult:
 
 
 def _discussion(comments: Sequence[Comment]) -> str:
-    return "\n\n".join(f"{c.author}: {c.body}" for c in comments) or "(none)"
+    return (
+        "\n\n".join(f"{c.author}: {c.body}" for c in comments if not c.is_operator)
+        or "(none)"
+    )
 
 
 def build_design_prompt(issue: Issue, comments: Sequence[Comment]) -> str:

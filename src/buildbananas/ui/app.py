@@ -31,7 +31,7 @@ from buildbananas.core.commands import (
     registry_problems,
     resolve,
 )
-from buildbananas.core.jobs import STOPPED, Job, describe, superseded
+from buildbananas.core.jobs import DIED, STOPPED, Job, describe, stop_note, superseded
 from buildbananas.core.models import CONSOLE_TAG, GATE_STATUS, Comment, Issue
 from buildbananas.core.settings import DEFAULT_STALL_MINUTES
 from buildbananas.services.chat import (
@@ -50,6 +50,7 @@ from buildbananas.services.jobs import (
     JobControlError,
     cancel_job,
     read_jobs,
+    settle_death,
     start_job,
 )
 from buildbananas.services.linear import (
@@ -60,6 +61,7 @@ from buildbananas.services.linear import (
     fetch_comments,
     fetch_issues,
     finish_stage,
+    record_stop,
     reject,
 )
 from buildbananas.services.worktree import (
@@ -849,7 +851,9 @@ class BuildBananasApp(App):
     async def load_jobs(self) -> None:
         # One poll at a time, or two could announce the same ending.
         try:
-            jobs = await read_jobs(self.jobs_root, self.stall_minutes)
+            jobs = await self.settle_deaths(
+                await read_jobs(self.jobs_root, self.stall_minutes)
+            )
             self.store.set_jobs(jobs)
             self.stopping &= {i for i, job in jobs.items() if job.active}
             await self.reconcile(jobs)
@@ -860,6 +864,36 @@ class BuildBananasApp(App):
                 self.notify(str(error), title="Agent", severity="error", timeout=15)
         finally:
             self.polling = False
+
+    async def settle_deaths(self, jobs: dict[str, Job]) -> dict[str, Job]:
+        """A dead job cannot record its own ending, so the TUI does, once."""
+        settled = dict(jobs)
+        for identifier, job in jobs.items():
+            if job.error == DIED and job.state.state != "failed":
+                settled[identifier] = dead = await settle_death(self.jobs_root, job)
+                self.run_worker(
+                    self.record_death(dead),
+                    group=f"agent-{identifier}",
+                    exit_on_error=False,
+                )
+        return settled
+
+    async def record_death(self, job: Job) -> None:
+        identifier = job.state.identifier
+        try:
+            await record_stop(self.api_key, identifier, stop_note(job.state, DIED))
+        except LinearError as error:
+            self.notify(
+                f"Could not record in Linear that the agent on {identifier} died: {error}",
+                title="Linear",
+                severity="error",
+                timeout=15,
+            )
+            return
+        self.run_worker(self.load_issues(), group="issues", exclusive=True)
+        issue = self.store.issues.get(identifier)
+        if issue:
+            self.reload_comments(issue, group=f"comments-{identifier}")
 
     async def reconcile(self, jobs: dict[str, Job]) -> None:
         # Cached issues can be hours old, so only Linear's answer may stop a job.

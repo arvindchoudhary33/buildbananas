@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from buildbananas.core.jobs import JobState
+from buildbananas.core.jobs import JobState, stop_note
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.settings import SettingsError, read_settings
 from buildbananas.core.stream import Progress
@@ -25,6 +25,7 @@ from buildbananas.services.linear import (
     close_client,
     fetch_comments,
     fetch_issue,
+    record_stop,
 )
 from buildbananas.services.runner import AgentError, AgentResult
 from buildbananas.services.stages import run_stage
@@ -43,6 +44,7 @@ from buildbananas.state.job_files import (
 STAGES = ("design", "build")
 HEARTBEAT_SECONDS = 10
 SLOT_POLL_SECONDS = 1
+RECORD_SECONDS = 20
 
 
 class JobError(Exception):
@@ -79,7 +81,11 @@ class Job:
         try:
             result = await self.run_stage()
         except asyncio.CancelledError:
-            self.fail(self.cancel_reason())
+            # Handled: the Linear calls below must not be cancelled again.
+            task.uncancel()
+            reason = self.cancel_reason()
+            self.fail(reason)
+            await self.record_stop(reason)
             return False
         except NoChangesError as error:
             self.fail(str(error), error.summary)
@@ -190,6 +196,22 @@ class Job:
             return path.read_text(encoding="utf-8").strip() or "cancelled"
         except OSError:
             return "cancelled"
+
+    async def record_stop(self, reason: str) -> None:
+        try:
+            # Well inside the unit's TimeoutStopSec, left after claude's result.
+            async with asyncio.timeout(RECORD_SECONDS):
+                await record_stop(
+                    read_settings(os.environ).api_key,
+                    self.state.identifier,
+                    stop_note(self.state, reason),
+                )
+        except TimeoutError:
+            self.write_log(
+                f"could not record the stop in Linear: no answer in {RECORD_SECONDS}s"
+            )
+        except (SettingsError, LinearError) as error:
+            self.write_log(f"could not record the stop in Linear: {error}")
 
     def finish(self, result: AgentResult) -> None:
         self.state.state = "done"

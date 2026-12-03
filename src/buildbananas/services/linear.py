@@ -6,8 +6,10 @@ import httpx
 from buildbananas.core.models import (
     CLOSED_STATUS_TYPES,
     GATE_STATUS,
+    OPERATOR_TAG,
     STAGE_PREFIX,
     STAGES,
+    STOPPED_STATUS,
     WORKING_STATUS,
     Comment,
     Issue,
@@ -298,6 +300,17 @@ async def finish_stage(api_key: str, issue: Issue, role: str, text: str) -> None
     if not posted["commentCreate"]["success"]:
         raise LinearError(f"Linear rejected the handoff comment for {issue.identifier}")
     await set_status(api_key, issue, GATE_STATUS)
+
+
+async def record_stop(api_key: str, identifier: str, note: str) -> None:
+    """Leave a trace of a job that ended without a handoff, and free its task.
+
+    Only In Progress goes back: any other status was set after the job started.
+    """
+    issue = await fetch_issue(api_key, identifier)
+    await add_comment(api_key, issue, f"{OPERATOR_TAG} {note}")
+    if issue.status == WORKING_STATUS:
+        await set_status(api_key, issue, STOPPED_STATUS)
 
 
 async def add_comment(api_key: str, issue: Issue, body: str) -> None:

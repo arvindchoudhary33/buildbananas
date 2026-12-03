@@ -476,7 +476,9 @@ def chat_context(issue: Issue, comments: Sequence[Comment]) -> str:
     output = latest_handoff(comments, role)
     parts.append(f"# Current {issue.stage} output\n\n{output or '(none yet)'}")
     discussion = "\n\n".join(
-        f"{c.author}: {c.body}" for c in comments if not c.is_handoff
+        f"{c.author}: {c.body}"
+        for c in comments
+        if not c.is_handoff and not c.is_operator
     )
     parts.append(f"# Comments, oldest first\n\n{discussion or '(none)'}")
     return "\n\n".join(parts)

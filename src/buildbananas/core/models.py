@@ -5,11 +5,15 @@ STAGE_PREFIX = "stage: "
 STAGES = ("design", "build", "verify")
 GATE_STATUS = "In Review"
 WORKING_STATUS = "In Progress"
+# Where a task goes when its agent stopped without a handoff.
+STOPPED_STATUS = "Todo"
 CLOSED_STATUS_TYPES = ("completed", "canceled")
 HANDOFF_PREFIX = "**["
 # The agents whose comments are a stage's handoff; other tagged comments are feedback.
 HANDOFF_ROLES = ("designer", "builder")
 CONSOLE_TAG = "**[console]**"
+# buildbananas' own record of a job that ended without a handoff; agents never see it.
+OPERATOR_TAG = "**[operator]**"
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,10 @@ class Comment:
     @property
     def is_handoff(self) -> bool:
         return any(self.body.startswith(handoff_tag(role)) for role in HANDOFF_ROLES)
+
+    @property
+    def is_operator(self) -> bool:
+        return self.body.startswith(OPERATOR_TAG)
 
 
 def split_discussion(comments: Sequence[Comment]) -> tuple[str | None, list[Comment]]:
