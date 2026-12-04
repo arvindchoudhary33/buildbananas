@@ -1,0 +1,28 @@
+anyone stumbling here, 
+
+working on a opinionated multi agent flow with claude and linear and especially keyboard driven.  ( Tested only on Linux, arch btw ) 
+
+Eg: launch the agent for a project -> have default roles  -> discussion -> design -> builder -> verifier etc ( or change it as per your needs once every project ) 
+
+Talk through discussion stage -> design stage designs apis, files to change, risks everything that a builder needs -> verifier writes test cases or verifies what changed 
+
+Every stage is a new chat with no history and follows linear and every step the agent does any decisions are noted to linear at the end so you can always go
+back what and why something happened. Also every chat you do with any task is always there so you always go back to that specific chat on a task you did. 
+
+Run it quite it or logout. everything's there.  Tasks run in background 
+
+and every task is a worktree.
+
+All without lifting your finger for mouse. Every possible thing is keyboard driven. 
+
+Click on any task to open a chat to talk or open it in linear or copy its ID or what ever you want to do with it..
+
+Basically go bananas!!! 
+
+Please just in case if you are interested and wants to try it, this is again a "opinionated setup" and i keep changing it for my needs 
+
+so dont follow a branch for stable updates.
+
+Thanks, 
+
+PS: you can always report any crashes/bugs though, contributions are welcomed. Thanks again. 
