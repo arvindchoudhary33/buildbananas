@@ -367,6 +367,16 @@ async def test_yy_yanks_the_last_reply(chat_app, chats: Chats) -> None:
         assert dock.input.text == "Hello."
 
 
+async def test_the_task_copy_keys_stay_out_of_the_chat(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await opened(app, pilot)
+        notes = notes_of(app)
+        await pilot.press("escape", "y", "i")
+        assert notes[-1] == "yi works in the task list and the workspace"
+        assert app.clipboard == ""
+
+
 async def test_ctrl_g_edits_the_message_in_the_editor(
     chat_app, chats: Chats, monkeypatch: pytest.MonkeyPatch
 ) -> None:

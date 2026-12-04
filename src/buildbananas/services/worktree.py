@@ -12,7 +12,9 @@ from buildbananas.core.build_report import (
     CHECKS_LABEL,
     CHECKS_LINE,
     FileChange,
+    branch_line,
     changes_table,
+    commands_block,
 )
 
 WORKTREES_DIR = ".buildbananas-worktrees"
@@ -127,11 +129,11 @@ async def handoff_text(worktree: Worktree, agent_text: str) -> str:
     return (
         f"{summary}\n\n"
         f"**Worktree:** `{worktree.path}`\n"
-        f"**Branch:** `{worktree.branch}`\n\n"
+        f"{branch_line(worktree.branch)}\n\n"
         f"{checks_line}"
         f"```\n{status}\n```\n\n"
         f"{table}"
-        f"```fish\n{commands}\n```"
+        f"{commands_block(commands)}"
     )
 
 

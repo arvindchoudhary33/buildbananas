@@ -7,9 +7,13 @@ from pathlib import Path
 from buildbananas.core.build_report import (
     Check,
     FileChange,
+    branch_line,
+    branch_of,
     changes_of,
     changes_table,
     checks_of,
+    commands_block,
+    commands_of,
     parse_checks,
 )
 from buildbananas.core.jobs import Activity, JobState, activity
@@ -85,6 +89,22 @@ async def test_the_build_handoff_carries_checks_and_changes(tmp_path: Path) -> N
     assert checks_of(text) == (Check("ruff check", True), Check("ruff format", True))
     assert FileChange("kept.py", 2, 1) in changes_of(text)
     assert "git commit -m 'feat: x'" in text
+    assert branch_of(text) == "bb/PRE-1"
+    commands = commands_of(text)
+    assert commands is not None
+    assert commands.startswith(f"cd {repo}\ngit status\ngit add ")
+    assert commands.endswith("\ngit commit -m 'feat: x'")
+
+
+def test_the_branch_and_commit_commands_read_back() -> None:
+    handoff = (
+        f"Did it.\n\n{branch_line('bb/PRE-2')}\n\n```\n M a.py\n```\n\n"
+        f"{commands_block('git add a.py\ngit commit -m fix')}"
+    )
+    assert branch_of(handoff) == "bb/PRE-2"
+    assert commands_of(handoff) == "git add a.py\ngit commit -m fix"
+    assert branch_of("Summary only") is None
+    assert commands_of("```\n M a.py\n```") is None
 
 
 def event(at: float, *tools: tuple[str, str]) -> str:
