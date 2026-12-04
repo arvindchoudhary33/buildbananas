@@ -9,9 +9,9 @@ Talk through discussion stage -> design stage designs apis, files to change, ris
 Every stage is a new chat with no history and follows linear and every step the agent does any decisions are noted to linear at the end so you can always go
 back what and why something happened. Also every chat you do with any task is always there so you always go back to that specific chat on a task you did. 
 
-Run it quite it or logout. everything's there.  Tasks run in background 
+Run it, quit it or logout. everything's there.  Tasks run in background 
 
-and every task is a worktree.
+and every task is a worktree. And lot more.
 
 All without lifting your finger for mouse. Every possible thing is keyboard driven. 
 
@@ -25,4 +25,7 @@ so dont follow a branch for stable updates.
 
 Thanks, 
 
-PS: you can always report any crashes/bugs though, contributions are welcomed. Thanks again. 
+PS: you can always report any crash/bugs though, contributions are welcomed. Thanks again. 
+
+
+this is Bananas !!!!! 
