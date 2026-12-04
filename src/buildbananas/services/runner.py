@@ -118,11 +118,12 @@ async def run_build(
 
 
 class Conversation:
-    """claude's stdin: the prompt, then the user's messages, until all are answered.
+    """claude's stdin: the prompt, then the user's messages, until the first result.
 
     claude reads a message sent mid-turn after the running tool call and answers it
-    in the same turn; one sent as a turn ends starts another. So stdin closes, which
-    ends claude, only once a result has answered every message sent.
+    in the same turn. One that misses the turn is refused: claude may already have
+    queued it, so a turn it starts after the result is stopped at once, and that
+    result stays the answer. Otherwise it would rewrite its whole output for it.
     """
 
     def __init__(
@@ -132,11 +133,15 @@ class Conversation:
         on_event: OnEvent | None,
     ) -> None:
         assert process.stdin
+        self.process = process
         self.stdin = process.stdin
         self.progress = progress
         self.on_event = on_event
         self.unanswered: set[str] = set()
         self.closed = False
+        # The first result, when it succeeded: the run's answer.
+        self.final: dict[str, Any] | None = None
+        self.stopped = False
 
     async def send(self, text: str, message_id: str) -> bool:
         if self.closed:
@@ -161,25 +166,40 @@ class Conversation:
             if self.closed:
                 return
             # Before claude can echo it, so the echo always follows the message.
-            if self.on_event:
-                self.on_event(
-                    self.progress, {"type": "steer", "id": steer.id, "text": steer.text}
-                )
+            self._emit({"type": "steer", "id": steer.id, "text": steer.text})
             if not await self.send(steer.text + STEER_NOTE, steer.id):
                 return
 
-    def answered(self, result: dict[str, Any]) -> None:
+    def seen(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind == "result" and not self.closed:
+            self._ended(event)
+        elif (
+            self.final and not self.stopped and kind in ("init", "replay", "assistant")
+        ):
+            # A turn after the answer, for a message that missed it.
+            self.stopped = True
+            with contextlib.suppress(ProcessLookupError):
+                self.process.send_signal(signal.SIGINT)
+
+    def answer(self) -> None:
+        """Puts back the first result, if a turn after it was stopped."""
+        if self.final is not None:
+            self.progress.result = self.final
+
+    def _ended(self, result: dict[str, Any]) -> None:
         ids = result.get("answered")
         if isinstance(ids, list):
             self.unanswered.difference_update(ids)
-        # A failed turn would only fail again on what still waits, and a claude that
-        # does not list what it answered ends after its first result, as before.
-        if (
-            result.get("subtype") != "success"
-            or not isinstance(ids, list)
-            or not self.unanswered
-        ):
-            self.close()
+        if result.get("subtype") == "success":
+            self.final = self.progress.result
+        self.close()
+        if self.unanswered:
+            self._emit({"type": "late", "ids": sorted(self.unanswered)})
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        if self.on_event:
+            self.on_event(self.progress, event)
 
     def close(self) -> None:
         if not self.closed:
@@ -224,6 +244,7 @@ async def _run(
         stderr.cancel()
         raise
     await _stop_forwarding(forward)
+    conversation.answer()
 
     outcome = progress.outcome(exit_code, errors)
     if not outcome.ok or outcome.text is None:
@@ -257,8 +278,8 @@ async def _read_stream(
             event = progress.feed(line.decode(errors="replace"))
         if on_event:
             on_event(progress, event)
-        if conversation and event.get("type") == "result":
-            conversation.answered(event)
+        if conversation:
+            conversation.seen(event)
 
 
 async def _interrupt(

@@ -1170,7 +1170,8 @@ async def test_c_on_a_running_task_steers_its_agent(
         await wait_for(pilot, lambda: dock.status() == "finished")
         await wait_for(pilot, lambda: len(transcript(dock)) == 9)
         assert transcript(dock)[7:] == [
-            "chat--notice:Not delivered, the designer had already finished: one more thing",
+            "chat--notice:Not delivered, the designer had already given its final answer: "
+            "one more thing",
             "chat--notice:The designer finished and posted its handoff. "
             "Close with q, then c chats about it.",
         ]

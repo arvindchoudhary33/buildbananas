@@ -1,13 +1,15 @@
 """Stands in for `claude -p --input-format stream-json`, as the live probes saw it.
 
 A message read during the turn is echoed and answered in the same result; one
-that arrives after a result starts a new turn. It ends when stdin closes.
-`FAKE_CLAUDE` picks how the first turn goes.
+that arrives after a result starts a new turn. It ends when stdin closes, and
+SIGINT ends the running turn with an interrupted result. `FAKE_CLAUDE` picks how
+the first turn goes.
 """
 
 import json
 import os
 import select
+import signal
 import sys
 import time
 
@@ -61,7 +63,13 @@ def content(message: dict) -> str:
     return message["message"]["content"]
 
 
+def interrupted(*_) -> None:
+    result([], "", subtype="error_during_execution", is_error=True)
+    sys.exit(0)
+
+
 def main() -> None:
+    signal.signal(signal.SIGINT, interrupted)
     assert {"--input-format", "--replay-user-messages"} <= set(sys.argv)
     mode = os.environ.get("FAKE_CLAUDE", "steer")
     emit({"type": "system", "subtype": "init", "session_id": "fake", "model": "fake"})
@@ -107,7 +115,12 @@ def main() -> None:
             # A failed last result, so the run fails instead of passing slowly.
             result([], "", subtype="stdin was never closed", is_error=True)
             return
+        # Like claude, a new turn starts with init.
+        emit(
+            {"type": "system", "subtype": "init", "session_id": "fake", "model": "fake"}
+        )
         replay(message)
+        time.sleep(WAIT_SECONDS)
         result([message], f"next: {content(message)}")
 
 

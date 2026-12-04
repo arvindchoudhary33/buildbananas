@@ -49,7 +49,9 @@ class JobSteer:
         self.total_usd = 0.0
         # This dock's messages, by id, until the job forwards them.
         self.waiting: dict[str, str] = {}
-        self.forwarded: set[str] = set()
+        # Messages the job passed to the agent, by id.
+        self.forwarded: dict[str, str] = {}
+        self.refused: set[str] = set()
         self._offset = 0
         self._after_text = False
         self._follower: asyncio.Task[None] | None = None
@@ -103,11 +105,14 @@ class JobSteer:
         for item in self._items(await self._read()):
             self.on_event(item)
         for text in self.waiting.values():
-            self.on_event(
-                Notice(f"Not delivered, the {self.role} had already finished: {text}")
-            )
+            self.on_event(Notice(self._undelivered(text)))
         self.waiting.clear()
         self.on_event(Notice(self._ending(job)))
+
+    def _undelivered(self, text: str) -> str:
+        return (
+            f"Not delivered, the {self.role} had already given its final answer: {text}"
+        )
 
     def _ending(self, job: Job | None) -> str:
         if job is not None and job.status == "done":
@@ -138,12 +143,23 @@ class JobSteer:
             if kind == "assistant" and event.get("parent_tool_use_id") is None:
                 items.extend(_blocks(event.get("content") or ()))
             elif kind == "steer":
-                message_id = str(event.get("id"))
-                self.forwarded.add(message_id)
+                message_id, text = str(event.get("id")), str(event.get("text") or "")
+                self.forwarded[message_id] = text
                 # This dock showed its own messages as they were sent.
                 if self.waiting.pop(message_id, None) is None:
-                    items.append(str(event.get("text") or ""))
-            elif kind == "replay" and event.get("uuid") in self.forwarded:
+                    items.append(text)
+            elif kind == "late":
+                for message_id in event.get("ids") or ():
+                    if message_id in self.forwarded:
+                        self.refused.add(message_id)
+                        items.append(
+                            Notice(self._undelivered(self.forwarded[message_id]))
+                        )
+            elif (
+                kind == "replay"
+                and event.get("uuid") in self.forwarded
+                and event.get("uuid") not in self.refused
+            ):
                 items.append(Notice(READ))
             elif kind == "result":
                 total = event.get("total_cost_usd")

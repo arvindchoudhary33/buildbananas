@@ -80,16 +80,18 @@ async def test_a_message_sent_mid_turn_is_answered_in_that_turn(
     assert len(kinds(events, "result")) == 1
 
 
-async def test_a_message_the_turn_missed_gets_its_own_turn(
+async def test_a_message_that_misses_the_turn_is_refused(
     fake_claude, tmp_path: Path
 ) -> None:
     fake_claude("slow", wait=0.5)
     events, on_event = recorder()
     result = await run_design(str(tmp_path), "design it", on_event, inbox(STEER))
-    assert result.text == f"next: {STEER.text}{STEER_NOTE}"
-    assert [e["answered"] for e in kinds(events, "result")] == [
-        [kinds(events, "replay")[0]["uuid"]],
-        [STEER.id],
+    # claude had queued it, so the turn it started is stopped and the answer stays.
+    assert result.text == "first"
+    assert kinds(events, "late") == [{"type": "late", "ids": [STEER.id]}]
+    assert [e["subtype"] for e in kinds(events, "result")] == [
+        "success",
+        "error_during_execution",
     ]
 
 
