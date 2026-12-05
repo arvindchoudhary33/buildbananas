@@ -25,7 +25,7 @@ from claude_agent_sdk.types import McpSdkServerConfig, StreamEvent, SystemPrompt
 
 from buildbananas.core.jobs import JobState
 from buildbananas.core.models import Comment, Issue, latest_handoff
-from buildbananas.core.stream import BUDGET_SUBTYPE, tool_summary
+from buildbananas.core.stream import BUDGET_SUBTYPE, context_size, tool_summary
 from buildbananas.services.console import (
     FILE_TOOLS,
     SERVER,
@@ -152,6 +152,9 @@ class DockSession(Protocol):
     @property
     def cost_usd(self) -> float: ...
 
+    @property
+    def context_tokens(self) -> int: ...
+
     async def send(self, text: str) -> None: ...
 
     async def interrupt(self) -> bool: ...
@@ -224,6 +227,7 @@ class ChatSession:
         self.busy = False
         self.session_id: str | None = None
         self.total_usd: float | None = None
+        self.context_tokens = 0
         self._baseline = setup.baseline_usd
         self._client: Client | None = None
         self._reader: asyncio.Task[None] | None = None
@@ -319,6 +323,8 @@ class ChatSession:
             # Subagent messages carry their parent call; only the chat's own are shown.
             if message.parent_tool_use_id is None:
                 self.busy = True
+                if message.usage:
+                    self.context_tokens = context_size(message.usage)
                 for block in message.content:
                     if isinstance(block, ToolUseBlock):
                         self.on_event(

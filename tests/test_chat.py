@@ -11,7 +11,7 @@ from claude_agent_sdk import (
     TextBlock,
 )
 from conftest import WAIT_LIMIT, issue
-from sdk_fakes import FakeClient, result, text, tool
+from sdk_fakes import FakeClient, result, text, tool, usage
 
 from buildbananas.core.jobs import JobState
 from buildbananas.core.models import Comment
@@ -165,6 +165,20 @@ async def test_subagent_tool_calls_are_not_shown(chat: Chat) -> None:
     chat.client.push(tool("Grep", {"pattern": "x"}, parent="agent-call"), result(0.1))
     await chat.wait_turns(1)
     assert not [e for e in chat.events if isinstance(e, ToolCall)]
+    await session.close()
+
+
+async def test_context_follows_the_chats_own_requests(chat: Chat) -> None:
+    session = await chat.open()
+    assert session.context_tokens == 0
+    await session.send("look around")
+    chat.client.push(
+        tool("Read", {"file_path": "a.py"}, usage=usage(3, 210_000, 500)),
+        tool("Grep", {"pattern": "x"}, parent="agent-call", usage=usage(1, 9_000, 0)),
+        result(0.1),
+    )
+    await chat.wait_turns(1)
+    assert session.context_tokens == 210_503
     await session.close()
 
 

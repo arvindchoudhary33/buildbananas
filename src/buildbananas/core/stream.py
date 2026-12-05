@@ -41,6 +41,8 @@ class Progress:
     input_tokens: int = 0
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
+    # What the agent's latest request sent, not counting subagents: its context now.
+    context_tokens: int = 0
     output_tokens: int | None = None
     cost_usd: float | None = None
     result: dict[str, Any] | None = field(default=None, repr=False)
@@ -127,6 +129,7 @@ class Progress:
     def _assistant(self, message: dict[str, Any]) -> dict[str, Any]:
         body = message.get("message") or {}
         message_id = body.get("id")
+        parent = message.get("parent_tool_use_id")
         # One model response arrives as several messages that share an id and
         # repeat its usage, so each id is counted once.
         if message_id and message_id not in self._message_ids:
@@ -136,6 +139,8 @@ class Progress:
             self.input_tokens += usage.get("input_tokens") or 0
             self.cache_read_tokens += usage.get("cache_read_input_tokens") or 0
             self.cache_creation_tokens += usage.get("cache_creation_input_tokens") or 0
+            if parent is None:
+                self.context_tokens = context_size(usage)
 
         content = []
         for block in body.get("content") or ():
@@ -161,7 +166,8 @@ class Progress:
         return {
             "type": "assistant",
             "message_id": message_id,
-            "parent_tool_use_id": message.get("parent_tool_use_id"),
+            "parent_tool_use_id": parent,
+            "context_tokens": self.context_tokens if parent is None else None,
             "content": content,
         }
 
@@ -210,6 +216,14 @@ class Progress:
             "terminal_reason": message.get("terminal_reason"),
             "answered": message.get("user_message_uuids"),
         }
+
+
+def context_size(usage: dict[str, Any]) -> int:
+    return (
+        (usage.get("input_tokens") or 0)
+        + (usage.get("cache_read_input_tokens") or 0)
+        + (usage.get("cache_creation_input_tokens") or 0)
+    )
 
 
 def tool_summary(tool_input: Any) -> str | None:

@@ -57,9 +57,24 @@ def text(chunk: str) -> StreamEvent:
     return StreamEvent(uuid="u", session_id="s", event=event)
 
 
-def tool(name: str, tool_input: dict, parent: str | None = None) -> AssistantMessage:
+def tool(
+    name: str,
+    tool_input: dict,
+    parent: str | None = None,
+    usage: dict | None = None,
+) -> AssistantMessage:
     block = ToolUseBlock(id="t", name=name, input=tool_input)
-    return AssistantMessage(content=[block], model="m", parent_tool_use_id=parent)
+    return AssistantMessage(
+        content=[block], model="m", parent_tool_use_id=parent, usage=usage
+    )
+
+
+def usage(fresh: int, cached: int, written: int) -> dict:
+    return {
+        "input_tokens": fresh,
+        "cache_read_input_tokens": cached,
+        "cache_creation_input_tokens": written,
+    }
 
 
 def result(

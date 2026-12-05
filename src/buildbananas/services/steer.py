@@ -47,6 +47,7 @@ class JobSteer:
         self.busy = False
         self.ended = False
         self.total_usd = 0.0
+        self.context_tokens = 0
         # This dock's messages, by id, until the job forwards them.
         self.waiting: dict[str, str] = {}
         # Messages the job passed to the agent, by id.
@@ -141,6 +142,7 @@ class JobSteer:
         for event in events:
             kind = event.get("type")
             if kind == "assistant" and event.get("parent_tool_use_id") is None:
+                self.context_tokens = event.get("context_tokens") or self.context_tokens
                 items.extend(_blocks(event.get("content") or ()))
             elif kind == "steer":
                 message_id, text = str(event.get("id")), str(event.get("text") or "")

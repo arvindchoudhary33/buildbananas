@@ -13,7 +13,7 @@ from claude_agent_sdk import (
     ToolPermissionContext,
 )
 from conftest import job, wait_for
-from sdk_fakes import FakeClient, result, text, tool
+from sdk_fakes import FakeClient, result, text, tool, usage
 from textual.widgets import Markdown, Static
 
 from buildbananas.core.models import Comment, Issue
@@ -145,6 +145,21 @@ async def test_c_opens_the_dock_ready_to_type(chat_app, chats: Chats) -> None:
         # The stage's comments seed a chat that starts fresh.
         assert chats.opened == [("PRE-336", 2)]
         assert chats.client.options.cwd == app.repo
+
+
+async def test_the_header_shows_the_chats_context(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        await send(pilot, "why two files?")
+        await wait_for(pilot, lambda: chats.client.sent == ["why two files?"])
+        chats.client.push(
+            tool("Read", {"file_path": "src/chat.py"}, usage=usage(2, 240_000, 900)),
+            result(0.12),
+        )
+        await wait_for(
+            pilot, lambda: dock.border_subtitle == "ready · 240k context · $0.12"
+        )
 
 
 async def test_a_turn_streams_into_the_transcript(chat_app, chats: Chats) -> None:
