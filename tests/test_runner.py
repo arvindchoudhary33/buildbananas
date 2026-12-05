@@ -9,7 +9,12 @@ import pytest
 
 from buildbananas.core.jobs import Steer
 from buildbananas.core.stream import Progress
-from buildbananas.services.runner import STEER_NOTE, AgentError, run_design
+from buildbananas.services.runner import (
+    CONTINUATION,
+    STEER_NOTE,
+    AgentError,
+    run_design,
+)
 
 FAKE = Path(__file__).parent / "fixtures" / "fake_claude.py"
 STEER = Steer("2b0e8f0e-6b8a-4d1e-9d0e-3f1c2a4b5c6d", "use the cache too")
@@ -120,3 +125,28 @@ async def test_stdin_closes_after_a_result_that_cannot_continue(
     else:
         assert (await run).text == "first"
     assert kinds(events, "steer") == []
+
+
+async def test_a_full_context_hands_off_to_a_fresh_session(
+    fake_claude, tmp_path: Path
+) -> None:
+    fake_claude("handoff", wait=0.5)
+    events, on_event = recorder()
+    result = await run_design(str(tmp_path), "design it", on_event, inbox())
+    assert result.text == f"design it{CONTINUATION}handoff: half done"
+    assert kinds(events, "handoff") == [{"type": "handoff", "context_tokens": 300_001}]
+    assert len(kinds(events, "continue")) == 1
+    # Each session reports its own $0.01; the run spent both.
+    assert result.cost_usd == 0.02
+
+
+async def test_a_message_the_handoff_missed_goes_to_the_fresh_session(
+    fake_claude, tmp_path: Path
+) -> None:
+    fake_claude("handoff", wait=0.5)
+    events, on_event = recorder()
+    result = await run_design(str(tmp_path), "design it", on_event, inbox(STEER))
+    assert result.text.endswith(f" | {STEER.text}{STEER_NOTE}")
+    # Shown once, and not refused: the fresh session answered it.
+    assert len(kinds(events, "steer")) == 1
+    assert kinds(events, "late") == []

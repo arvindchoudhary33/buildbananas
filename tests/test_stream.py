@@ -96,6 +96,20 @@ def test_context_is_the_latest_request_not_a_subagents() -> None:
     assert progress.cache_read_tokens == 169_000
 
 
+def test_a_fresh_session_carries_the_totals_on() -> None:
+    progress = Progress()
+    progress.feed(assistant("m1", 300_000))
+    progress.feed(json.dumps({"type": "result", "total_cost_usd": 1.5, "num_turns": 9}))
+    progress.next_round()
+    assert (progress.context_tokens, progress.result) == (0, None)
+    progress.feed(assistant("m2", 20_000))
+    progress.feed(
+        json.dumps({"type": "result", "total_cost_usd": 0.25, "num_turns": 2})
+    )
+    assert progress.context_tokens == 20_001
+    assert (progress.cost_usd, progress.turns) == (1.75, 11)
+
+
 def test_budget_reached() -> None:
     progress, _, _ = replay("budget")
     assert progress.outcome(1) == Outcome(
