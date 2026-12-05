@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from buildbananas.core.jobs import Job, Steer
+from buildbananas.core.jobs import Job, Steer, context_text
 from buildbananas.services.chat import (
     ChatError,
     ChatEvent,
@@ -163,6 +163,16 @@ class JobSteer:
                 and event.get("uuid") not in self.refused
             ):
                 items.append(Notice(READ))
+            elif kind == "handoff":
+                context = context_text(event.get("context_tokens") or 0)
+                items.append(
+                    Notice(
+                        f"The {self.role} reached {context}, so it is writing a "
+                        "handoff for a fresh session."
+                    )
+                )
+            elif kind == "continue":
+                items.append(Notice("A fresh session continues from the handoff."))
             elif kind == "result":
                 total = event.get("total_cost_usd")
                 if isinstance(total, float | int):

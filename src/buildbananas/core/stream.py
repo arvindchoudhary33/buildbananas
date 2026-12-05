@@ -47,6 +47,15 @@ class Progress:
     cost_usd: float | None = None
     result: dict[str, Any] | None = field(default=None, repr=False)
     _message_ids: set[str] = field(default_factory=set, repr=False)
+    # What the earlier sessions of this run spent; each result reports only its own.
+    _spent: tuple[float, int, int] = field(default=(0.0, 0, 0), repr=False)
+
+    def next_round(self) -> None:
+        """A fresh session continues the run: totals carry on, its context starts empty."""
+        self._spent = (self.cost_usd or 0.0, self.turns, self.output_tokens or 0)
+        self.result = None
+        self.context_tokens = 0
+        self.phase = "starting"
 
     def feed(self, line: str) -> dict[str, Any]:
         try:
@@ -188,8 +197,11 @@ class Progress:
     def _result(self, message: dict[str, Any]) -> dict[str, Any]:
         self.result = message
         self.session_id = message.get("session_id") or self.session_id
-        self.cost_usd = message.get("total_cost_usd")
-        self.turns = message.get("num_turns") or self.turns
+        cost, turns, output = self._spent
+        total = message.get("total_cost_usd")
+        self.cost_usd = None if total is None else cost + total
+        if message.get("num_turns"):
+            self.turns = turns + message["num_turns"]
         # modelUsage also covers subagents, but after a SIGINT it can report less
         # than the stream already showed, so a total never goes down.
         models = (message.get("modelUsage") or {}).values()
@@ -205,7 +217,9 @@ class Progress:
                 self.cache_creation_tokens,
                 sum(m.get("cacheCreationInputTokens") or 0 for m in models),
             )
-            self.output_tokens = sum(m.get("outputTokens") or 0 for m in models)
+            self.output_tokens = output + sum(
+                m.get("outputTokens") or 0 for m in models
+            )
         return {
             "type": "result",
             "subtype": message.get("subtype"),

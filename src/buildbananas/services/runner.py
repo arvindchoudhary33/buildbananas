@@ -16,8 +16,8 @@ from buildbananas.core.stream import Outcome, Progress
 LINE_LIMIT = 16 * 1024 * 1024
 # Stays under the unit's TimeoutStopSec=60, after which systemd kills everything.
 INTERRUPT_GRACE_SECONDS = 30
-MAX_BUDGET_USD = "2"
-BUILD_BUDGET_USD = "5"
+MAX_BUDGET_USD = "40"
+BUILD_BUDGET_USD = "40"
 DESIGN_TOOLS = "Read,Grep,Glob"
 BUILD_TOOLS = "Read,Grep,Glob,Edit,Write,Bash"
 BUILD_ALLOWED = (
@@ -46,6 +46,14 @@ BUILD_BRIEF = """You are the builder in a staged workflow. Implement the approve
 Reply with a short summary of what you changed and how you checked it. End with two last lines in this form: each check you ran with ok or fail, then a real commit subject:
 CHECKS: ruff check ok; ruff format ok
 COMMIT: feat(build): run the build stage in a git worktree"""
+
+
+# Below the 350k auto-compact, so the agent hands off before claude summarizes it.
+HANDOFF_TOKENS = 300_000
+HANDOFF_NOTE = """Your context is nearly full, so this session ends here and a fresh session continues the task. Stop working now and reply with a handoff for it instead of your final output: what you did, the decisions you made and why, the files you changed, what you checked, what is left, and any messages from the user still to act on."""
+CONTINUATION = (
+    "\n\n# Your previous session ran out of context. Continue from its handoff\n\n"
+)
 
 
 # Added to each message the user sends while the agent works, because a message
@@ -124,6 +132,9 @@ class Conversation:
     in the same turn. One that misses the turn is refused: claude may already have
     queued it, so a turn it starts after the result is stopped at once, and that
     result stays the answer. Otherwise it would rewrite its whole output for it.
+
+    Past `HANDOFF_TOKENS` it asks for a handoff instead. When the result answers
+    that, the user's messages it missed go to the fresh session instead of being refused.
     """
 
     def __init__(
@@ -138,7 +149,13 @@ class Conversation:
         self.progress = progress
         self.on_event = on_event
         self.unanswered: set[str] = set()
+        self.steers: dict[str, Steer] = {}
         self.closed = False
+        self.handoff_id: str | None = None
+        self.handed_off = False
+        # For the fresh session: messages already shown, and messages taken too late to show.
+        self.carry: list[Steer] = []
+        self.unsent: list[Steer] = []
         # The first result, when it succeeded: the run's answer.
         self.final: dict[str, Any] | None = None
         self.stopped = False
@@ -161,16 +178,36 @@ class Conversation:
             return False
         return True
 
-    async def forward(self, inbox: Inbox) -> None:
-        async for steer in inbox:
-            if self.closed:
+    async def forward(
+        self,
+        steers: asyncio.Queue[Steer],
+        carry: Sequence[Steer] = (),
+        unsent: Sequence[Steer] = (),
+    ) -> None:
+        for steer in carry:
+            if not await self._send_steer(steer):
                 return
-            # Before claude can echo it, so the echo always follows the message.
-            self._emit({"type": "steer", "id": steer.id, "text": steer.text})
-            if not await self.send(steer.text + STEER_NOTE, steer.id):
+        for steer in unsent:
+            if not await self._forward(steer):
+                return
+        while True:
+            steer = await steers.get()
+            if not await self._forward(steer):
                 return
 
-    def seen(self, event: dict[str, Any]) -> None:
+    async def _forward(self, steer: Steer) -> bool:
+        if self.closed:
+            self.unsent.append(steer)
+            return False
+        # Before claude can echo it, so the echo always follows the message.
+        self._emit({"type": "steer", "id": steer.id, "text": steer.text})
+        return await self._send_steer(steer)
+
+    async def _send_steer(self, steer: Steer) -> bool:
+        self.steers[steer.id] = steer
+        return await self.send(steer.text + STEER_NOTE, steer.id)
+
+    async def seen(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
         if kind == "result" and not self.closed:
             self._ended(event)
@@ -181,6 +218,17 @@ class Conversation:
             self.stopped = True
             with contextlib.suppress(ProcessLookupError):
                 self.process.send_signal(signal.SIGINT)
+        elif (
+            kind == "assistant"
+            and self.handoff_id is None
+            and not self.closed
+            and self.progress.context_tokens >= HANDOFF_TOKENS
+        ):
+            self.handoff_id = str(uuid.uuid4())
+            self._emit(
+                {"type": "handoff", "context_tokens": self.progress.context_tokens}
+            )
+            await self.send(HANDOFF_NOTE, self.handoff_id)
 
     def answer(self) -> None:
         """Puts back the first result, if a turn after it was stopped."""
@@ -193,8 +241,14 @@ class Conversation:
             self.unanswered.difference_update(ids)
         if result.get("subtype") == "success":
             self.final = self.progress.result
+            self.handed_off = (
+                self.handoff_id is not None and self.handoff_id not in self.unanswered
+            )
+        self.unanswered.discard(self.handoff_id or "")
         self.close()
-        if self.unanswered:
+        if self.handed_off:
+            self.carry = [s for i, s in self.steers.items() if i in self.unanswered]
+        elif self.unanswered:
             self._emit({"type": "late", "ids": sorted(self.unanswered)})
 
     def _emit(self, event: dict[str, Any]) -> None:
@@ -216,19 +270,63 @@ async def _run(
     on_event: OnEvent | None,
     inbox: Inbox | None = None,
 ) -> AgentResult:
+    """Run the agent, in a fresh session from its handoff each time its context fills."""
+    progress = Progress()
+    steers: asyncio.Queue[Steer] = asyncio.Queue()
+    # One reader for the whole run: the inbox ends when a task iterating it is cancelled.
+    pump = asyncio.create_task(_pump(inbox, steers)) if inbox is not None else None
+    carry: list[Steer] = []
+    unsent: list[Steer] = []
+    brief = prompt
+    try:
+        while True:
+            left = float(budget) - (progress.cost_usd or 0.0)
+            if left <= 0:
+                raise AgentError(f"budget reached (${progress.cost_usd:.2f})")
+            text, session = await _session(
+                cwd, brief, tools, f"{left:.2f}", allowed, on_event, progress,
+                steers if pump else None, carry, unsent,
+            )  # fmt: skip
+            if not session.handed_off:
+                return AgentResult(text=text, cost_usd=progress.cost_usd or 0.0)
+            carry, unsent = session.carry, session.unsent
+            brief = prompt + CONTINUATION + text
+            progress.next_round()
+            if on_event:
+                on_event(progress, {"type": "continue"})
+    finally:
+        await _stop_forwarding(pump)
+
+
+async def _pump(inbox: Inbox, steers: asyncio.Queue[Steer]) -> None:
+    async for steer in inbox:
+        steers.put_nowait(steer)
+
+
+async def _session(
+    cwd: str,
+    prompt: str,
+    tools: str,
+    budget: str,
+    allowed: tuple[str, ...],
+    on_event: OnEvent | None,
+    progress: Progress,
+    steers: asyncio.Queue[Steer] | None,
+    carry: Sequence[Steer],
+    unsent: Sequence[Steer],
+) -> tuple[str, Conversation]:
     try:
         process = await _start(cwd, tools, budget, allowed)
     except OSError as error:
         raise AgentError(f"Could not start claude in {cwd}: {error}") from error
     assert process.stderr
-    progress = Progress()
     conversation = Conversation(process, progress, on_event)
     stderr = asyncio.create_task(process.stderr.read())
     forward: asyncio.Task[None] | None = None
     try:
         await conversation.send(prompt, str(uuid.uuid4()))
-        if inbox is not None:
-            forward = asyncio.create_task(conversation.forward(inbox))
+        if steers is not None:
+            forward = asyncio.create_task(conversation.forward(steers, carry, unsent))
         await _read_stream(process, progress, on_event, conversation)
         exit_code = await process.wait()
         errors = (await stderr).decode(errors="replace")
@@ -249,7 +347,7 @@ async def _run(
     outcome = progress.outcome(exit_code, errors)
     if not outcome.ok or outcome.text is None:
         raise AgentError(_failure(outcome))
-    return AgentResult(text=outcome.text, cost_usd=outcome.cost_usd or 0.0)
+    return outcome.text, conversation
 
 
 async def _stop_forwarding(forward: asyncio.Task[None] | None) -> None:
@@ -279,7 +377,7 @@ async def _read_stream(
         if on_event:
             on_event(progress, event)
         if conversation:
-            conversation.seen(event)
+            await conversation.seen(event)
 
 
 async def _interrupt(
