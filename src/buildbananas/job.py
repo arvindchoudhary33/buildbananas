@@ -194,6 +194,7 @@ class Job:
         state.input_tokens = progress.input_tokens
         state.cache_read_tokens = progress.cache_read_tokens
         state.cache_creation_tokens = progress.cache_creation_tokens
+        state.context_tokens = progress.context_tokens
         state.output_tokens = progress.output_tokens
         state.cost_usd = progress.cost_usd
         state.session_id = progress.session_id

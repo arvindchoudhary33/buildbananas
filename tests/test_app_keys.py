@@ -1308,6 +1308,12 @@ async def test_the_warning_shows_as_a_toast(make_app) -> None:
         ("board", ("space",), ["<Space>f  +more", "<Space>w  +more"]),
         ("board", ("space", "w"), ["<Space>wh  task list", "<Space>wo  zoom pane"]),
         ("detail", ("ctrl+w",), ["<C-w>h  task list", "<C-w>l  workspace"]),
+        (
+            "board",
+            ("y",),
+            ["yb  copy the build branch", "yi  copy the task ID", "yu  copy the"],
+        ),
+        ("detail", ("g",), ["gx  open in Linear"]),
     ],
 )
 async def test_which_key_for_every_prefix(
@@ -1337,6 +1343,7 @@ async def test_which_key_for_every_prefix(
         ("tabnext", lambda app: app.detail.tab == TASK),
         ("fold-all", lambda app: app.board.folded),
         ("stage-build", lambda app: app.store.filter.stage == "build"),
+        ("copy-id", lambda app: app.clipboard == "PRE-336"),
     ],
 )
 async def test_actions_run_from_the_command_line(make_app, line: str, check) -> None:
@@ -1346,3 +1353,57 @@ async def test_actions_run_from_the_command_line(make_app, line: str, check) -> 
         await pilot.press(":", *line, "enter")
         await pilot.pause()
         assert check(app)
+
+
+async def test_y_copies_the_task_and_its_build(make_app) -> None:
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press(":", *"filter setup", "enter")
+        assert app.store.selected == "PRE-304"
+        await pilot.press("y", "i")
+        assert app.clipboard == "PRE-304"
+        assert notes[-1] == "Copied the ID of PRE-304"
+        await pilot.press("y", "u")
+        assert app.clipboard == "https://linear.app/x/PRE-304"
+        await pilot.press("y", "b")
+        assert app.clipboard == "bb/PRE-304"
+        assert notes[-1] == "Copied the branch of PRE-304"
+        app.focus_pane("detail")
+        await pilot.press("y", "c")
+        assert app.clipboard == (
+            "git commit -m 'feat(setup): add a first-run project setup screen'"
+        )
+        assert notes[-1] == "Copied the commit commands of PRE-304"
+
+
+async def test_y_on_a_task_without_a_build_warns(make_app) -> None:
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        assert app.store.selected == "PRE-336"
+        await pilot.press("y", "b")
+        assert notes[-1] == "PRE-336 has no build yet"
+        assert app.clipboard == ""
+
+
+async def test_y_loads_the_comments_it_does_not_have(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press(":", *"filter setup", "enter")
+        del app.store.comments["PRE-304"]
+        await pilot.press("y", "b")
+        await wait_for(pilot, lambda: app.clipboard == "bb/PRE-304")
+
+
+async def test_gx_opens_the_task_in_linear(make_app) -> None:
+    app = make_app()
+    opened: list[str] = []
+    app.open_url = lambda url, **_: opened.append(url)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("g", "x")
+        assert opened == ["https://linear.app/x/PRE-336"]

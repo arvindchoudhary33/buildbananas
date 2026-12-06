@@ -1,6 +1,7 @@
-"""The parts of a build handoff the TUI reads back: the checks and the changed files.
+"""The parts of a build handoff the TUI reads back: the checks, the changed files,
+the branch and the commit commands.
 
-One module writes and parses each, so the handoff and the Decide view agree.
+One module writes and parses each, so the handoff and its readers agree.
 """
 
 import re
@@ -14,6 +15,9 @@ PASSED = ("ok", "pass", "passed")
 FAILED = ("fail", "failed")
 TABLE_HEAD = "| File | + | - |\n|---|--:|--:|"
 TABLE_ROW = re.compile(r"^\| `(.+)` \| (\d+|-) \| (\d+|-) \|$", re.MULTILINE)
+BRANCH_LABEL = "**Branch:**"
+BRANCH = re.compile(rf"^{re.escape(BRANCH_LABEL)} `(.+)`$", re.MULTILINE)
+COMMANDS = re.compile(r"^```fish\n(.*?)\n```$", re.MULTILINE | re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,24 @@ def changes_of(handoff: str) -> tuple[FileChange, ...]:
         FileChange(path, number(added), number(deleted))
         for path, added, deleted in TABLE_ROW.findall(handoff)
     )
+
+
+def branch_line(branch: str) -> str:
+    return f"{BRANCH_LABEL} `{branch}`"
+
+
+def branch_of(handoff: str) -> str | None:
+    found = BRANCH.findall(handoff)
+    return found[-1] if found else None
+
+
+def commands_block(commands: str) -> str:
+    return f"```fish\n{commands}\n```"
+
+
+def commands_of(handoff: str) -> str | None:
+    found = COMMANDS.findall(handoff)
+    return found[-1] if found else None
 
 
 def count(value: int | None) -> str:

@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from buildbananas.core.build_report import FileChange, changes_of, checks_of
-from buildbananas.core.jobs import DIED, Job, duration
+from buildbananas.core.jobs import DIED, Job, context_text, duration
 from buildbananas.core.models import (
     GATE_STATUS,
     STAGES,
@@ -129,6 +129,8 @@ def job_card(job: Job, now: float) -> Card:
         )
     elapsed = duration(now - (state.running_at or state.started_at))
     detail = [state.phase or "starting", elapsed, f"{state.tool_calls} tool calls"]
+    if state.context_tokens:
+        detail.append(context_text(state.context_tokens))
     if state.cost_usd is not None:
         detail.append(f"${state.cost_usd:.2f}")
     steps = steps_of(job, now)
@@ -248,9 +250,7 @@ def last_note(
     """Feedback since this round, or else the note this round answers."""
 
     def notes(start: int, end: int) -> list[Comment]:
-        return [
-            c for c in comments[start:end] if not c.is_handoff and not c.is_operator
-        ]
+        return [c for c in comments[start:end] if not c.is_handoff and not c.is_record]
 
     latest = handoffs[-1]
     since = notes(latest + 1, len(comments))

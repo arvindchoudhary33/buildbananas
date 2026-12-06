@@ -32,6 +32,9 @@ def test_design_run() -> None:
         progress.output_tokens,
     ) == (8, 17618, 3089, 482)
     assert [e["type"] for e in events].count("rate_limit_event") == 1
+    # The last request: 2 fresh + 5074 cached + 1020 newly cached tokens.
+    assert progress.context_tokens == 6096
+    assert [e["context_tokens"] for e in events if e["type"] == "assistant"][-1] == 6096
 
     outcome = progress.outcome(0)
     assert outcome.ok
@@ -71,6 +74,40 @@ def test_live_counters_before_the_result() -> None:
     assert (progress.input_tokens, progress.cache_read_tokens) == (8, 17618)
     assert progress.output_tokens is None
     assert progress.cost_usd is None
+
+
+def assistant(message_id: str, cached: int, parent: str | None = None) -> str:
+    usage = {"input_tokens": 1, "cache_read_input_tokens": cached}
+    body = {"id": message_id, "content": [], "usage": usage}
+    return json.dumps(
+        {"type": "assistant", "parent_tool_use_id": parent, "message": body}
+    )
+
+
+def test_context_is_the_latest_request_not_a_subagents() -> None:
+    progress = Progress()
+    progress.feed(assistant("m1", 120_000))
+    event = progress.feed(assistant("s1", 9_000, parent="agent-call"))
+    assert event["context_tokens"] is None
+    assert progress.context_tokens == 120_001
+    progress.feed(assistant("m2", 40_000))
+    # After a compaction the context shrinks, while the spend keeps adding up.
+    assert progress.context_tokens == 40_001
+    assert progress.cache_read_tokens == 169_000
+
+
+def test_a_fresh_session_carries_the_totals_on() -> None:
+    progress = Progress()
+    progress.feed(assistant("m1", 300_000))
+    progress.feed(json.dumps({"type": "result", "total_cost_usd": 1.5, "num_turns": 9}))
+    progress.next_round()
+    assert (progress.context_tokens, progress.result) == (0, None)
+    progress.feed(assistant("m2", 20_000))
+    progress.feed(
+        json.dumps({"type": "result", "total_cost_usd": 0.25, "num_turns": 2})
+    )
+    assert progress.context_tokens == 20_001
+    assert (progress.cost_usd, progress.turns) == (1.75, 11)
 
 
 def test_budget_reached() -> None:

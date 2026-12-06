@@ -13,7 +13,7 @@ from claude_agent_sdk import (
     ToolPermissionContext,
 )
 from conftest import job, wait_for
-from sdk_fakes import FakeClient, result, text, tool
+from sdk_fakes import FakeClient, result, text, tool, usage
 from textual.widgets import Markdown, Static
 
 from buildbananas.core.models import Comment, Issue
@@ -145,6 +145,21 @@ async def test_c_opens_the_dock_ready_to_type(chat_app, chats: Chats) -> None:
         # The stage's comments seed a chat that starts fresh.
         assert chats.opened == [("PRE-336", 2)]
         assert chats.client.options.cwd == app.repo
+
+
+async def test_the_header_shows_the_chats_context(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        await send(pilot, "why two files?")
+        await wait_for(pilot, lambda: chats.client.sent == ["why two files?"])
+        chats.client.push(
+            tool("Read", {"file_path": "src/chat.py"}, usage=usage(2, 240_000, 900)),
+            result(0.12),
+        )
+        await wait_for(
+            pilot, lambda: dock.border_subtitle == "ready · 240k context · $0.12"
+        )
 
 
 async def test_a_turn_streams_into_the_transcript(chat_app, chats: Chats) -> None:
@@ -365,6 +380,16 @@ async def test_yy_yanks_the_last_reply(chat_app, chats: Chats) -> None:
         await pilot.press("y", "y", "p")
         assert notes[-1] == "Yanked the last reply"
         assert dock.input.text == "Hello."
+
+
+async def test_the_task_copy_keys_stay_out_of_the_chat(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await opened(app, pilot)
+        notes = notes_of(app)
+        await pilot.press("escape", "y", "i")
+        assert notes[-1] == "yi works in the task list and the workspace"
+        assert app.clipboard == ""
 
 
 async def test_ctrl_g_edits_the_message_in_the_editor(

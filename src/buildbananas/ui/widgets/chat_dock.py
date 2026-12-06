@@ -14,6 +14,7 @@ from textual.widget import Widget
 from textual.widgets import Markdown, Static
 from textual.widgets.markdown import MarkdownStream
 
+from buildbananas.core.jobs import context_text
 from buildbananas.core.models import Issue
 from buildbananas.services.chat import (
     STOPPED,
@@ -297,11 +298,14 @@ class ChatDock(Vertical):
             self.border_title = f"Steer · {self.identifier} · {self.role} running"
         else:
             self.border_title = f"Chat · {self.identifier} · {self.stage}"
+        parts = [self.status()]
+        context = self.session.context_tokens if self.session else 0
+        if context:
+            parts.append(context_text(context))
         # A job reports what it spent only when a turn ends.
-        if self.steering and not self.cost_usd:
-            self.border_subtitle = self.status()
-        else:
-            self.border_subtitle = f"{self.status()} · ${self.cost_usd:.2f}"
+        if self.cost_usd or not self.steering:
+            parts.append(f"${self.cost_usd:.2f}")
+        self.border_subtitle = " · ".join(parts)
 
     def status(self) -> str:
         if self.steering and self.state == "open":

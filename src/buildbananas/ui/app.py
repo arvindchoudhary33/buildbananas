@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -20,6 +20,7 @@ from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
+from buildbananas.core.build_report import branch_of, commands_of
 from buildbananas.core.commands import (
     BOARD,
     CHAT,
@@ -34,7 +35,13 @@ from buildbananas.core.commands import (
     resolve,
 )
 from buildbananas.core.jobs import DIED, STOPPED, Job, describe, stop_note, superseded
-from buildbananas.core.models import CONSOLE_TAG, GATE_STATUS, Comment, Issue
+from buildbananas.core.models import (
+    CONSOLE_TAG,
+    GATE_STATUS,
+    Comment,
+    Issue,
+    latest_handoff,
+)
 from buildbananas.core.settings import DEFAULT_STALL_MINUTES
 from buildbananas.services.chat import (
     ChatError,
@@ -319,6 +326,13 @@ class BuildBananasApp(App):
             "open_line": lambda *_: self.enter_insert(self.chat_input.open_line),
             "send": lambda *_: self.send_chat(),
             "interrupt": lambda *_: self.interrupt_chat(),
+            "copy_id": lambda *_: self.copy_task_part("ID", lambda i: i.identifier),
+            "copy_url": lambda *_: self.copy_task_part("link", lambda i: i.url),
+            "copy_branch": lambda *_: self.copy_build_part("branch", branch_of),
+            "copy_commit": lambda *_: self.copy_build_part(
+                "commit commands", commands_of
+            ),
+            "open_linear": lambda *_: self.open_in_linear(),
             "yank_reply": lambda *_: self.yank_reply(),
             "finalize": lambda *_: self.finalize_chat(),
             "post": lambda *_: self.post_final(),
@@ -1417,6 +1431,64 @@ class BuildBananasApp(App):
         self.chat_input.register = (reply, False)
         self.copy_to_clipboard(reply)
         self.notify("Yanked the last reply")
+
+    def copy_task_part(self, what: str, part: Callable[[Issue], str]) -> None:
+        issue = self.highlighted_issue()
+        # `available` refuses these without a task.
+        assert issue is not None
+        self.copy_to_clipboard(part(issue))
+        self.notify(f"Copied the {what} of {issue.identifier}")
+
+    def copy_build_part(self, what: str, part: Callable[[str], str | None]) -> None:
+        issue = self.highlighted_issue()
+        assert issue is not None
+        comments = self.store.comments.get(issue.identifier)
+        if comments is None:
+            self.run_worker(
+                self.copy_after_loading(issue, what, part),
+                group=f"copy-{issue.identifier}",
+                exclusive=True,
+                exit_on_error=False,
+            )
+            return
+        self.copy_from_handoff(issue, comments, what, part)
+
+    async def copy_after_loading(
+        self, issue: Issue, what: str, part: Callable[[str], str | None]
+    ) -> None:
+        try:
+            comments = await self.fetch_comments(issue)
+        except LinearError as error:
+            self.notify(str(error), severity="error")
+            return
+        self.copy_from_handoff(issue, comments, what, part)
+
+    def copy_from_handoff(
+        self,
+        issue: Issue,
+        comments: Sequence[Comment],
+        what: str,
+        part: Callable[[str], str | None],
+    ) -> None:
+        handoff = latest_handoff(comments, "builder")
+        if handoff is None:
+            self.notify(f"{issue.identifier} has no build yet", severity="warning")
+            return
+        text = part(handoff)
+        if text is None:
+            self.notify(
+                f"The build handoff on {issue.identifier} has no {what}",
+                severity="warning",
+            )
+            return
+        self.copy_to_clipboard(text)
+        self.notify(f"Copied the {what} of {issue.identifier}")
+
+    def open_in_linear(self) -> None:
+        issue = self.highlighted_issue()
+        assert issue is not None
+        self.open_url(issue.url)
+        self.notify(f"Opened {issue.identifier} in the browser")
 
     @on(ChatInput.EditorRequested)
     def edit_message(self) -> None:

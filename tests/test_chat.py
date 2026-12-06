@@ -1,5 +1,7 @@
 import asyncio
+import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,13 +13,15 @@ from claude_agent_sdk import (
     TextBlock,
 )
 from conftest import WAIT_LIMIT, issue
-from sdk_fakes import FakeClient, result, text, tool
+from sdk_fakes import FakeClient, result, text, tool, usage
 
 from buildbananas.core.jobs import JobState
 from buildbananas.core.models import Comment
 from buildbananas.core.settings import SettingsError, read_settings
 from buildbananas.services import chat as chat_module
 from buildbananas.services.chat import (
+    CHAT_CONTINUATION,
+    CHAT_HANDOFF,
     ChatClosed,
     ChatError,
     ChatEvent,
@@ -124,7 +128,19 @@ def test_options_match_the_stage_limits() -> None:
         "preset": "claude_code",
         "append": "seed",
     }
-    assert options.env == {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+    assert options.env == {
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "383000",
+    }
+
+
+def test_a_task_chat_posts_its_compaction_summary_but_the_console_does_not() -> None:
+    task = json.loads(chat_options(replace(SETUP, identifier="PRE-1")).settings or "")
+    console = json.loads(chat_options(SETUP).settings or "")
+    assert set(task["hooks"]) == {"PreCompact", "PostCompact"}
+    post = task["hooks"]["PostCompact"][0]["hooks"][0]["command"]
+    assert post.endswith("post-compact PRE-1 chat")
+    assert set(console["hooks"]) == {"PreCompact"}
 
 
 def test_options_without_context_keep_the_default_prompt() -> None:
@@ -165,6 +181,73 @@ async def test_subagent_tool_calls_are_not_shown(chat: Chat) -> None:
     chat.client.push(tool("Grep", {"pattern": "x"}, parent="agent-call"), result(0.1))
     await chat.wait_turns(1)
     assert not [e for e in chat.events if isinstance(e, ToolCall)]
+    await session.close()
+
+
+async def test_context_follows_the_chats_own_requests(chat: Chat) -> None:
+    session = await chat.open()
+    assert session.context_tokens == 0
+    await session.send("look around")
+    chat.client.push(
+        tool("Read", {"file_path": "a.py"}, usage=usage(3, 210_000, 500)),
+        tool("Grep", {"pattern": "x"}, parent="agent-call", usage=usage(1, 9_000, 0)),
+        result(0.1),
+    )
+    await chat.wait_turns(1)
+    assert session.context_tokens == 210_503
+    await session.close()
+
+
+async def fill_context(chat: Chat, session: ChatSession) -> None:
+    await session.send("one")
+    chat.client.push(
+        tool("Read", {"file_path": "a.py"}, usage=usage(1, 300_000, 0)), result(0.5)
+    )
+    await chat.wait_turns(1)
+
+
+async def test_a_full_chat_hands_off_before_the_next_message(chat: Chat) -> None:
+    session = await chat.open(replace(SETUP, fresh_context="the task"))
+    await fill_context(chat, session)
+    first = chat.client
+    sending = asyncio.create_task(session.send("two"))
+    await chat.wait(lambda: first.sent == ["one", CHAT_HANDOFF])
+    assert session.busy
+    first.push(text("Handing off."), result(0.7, result="handoff: half done"))
+    await sending
+    fresh = chat.client
+    assert fresh is not first and first.disconnected
+    assert fresh.sent == ["two"]
+    assert fresh.options.resume is None
+    assert fresh.options.system_prompt["append"] == (
+        f"the task{CHAT_CONTINUATION}handoff: half done"
+    )
+    assert session.context_tokens == 0
+    # The handoff stays out of the transcript; only a notice says it happened.
+    assert not [e for e in chat.events if isinstance(e, TextChunk)]
+    assert (
+        Notice(
+            "This chat reached 300k context, so it continues in a fresh session from a handoff."
+        )
+        in chat.events
+    )
+    fresh.push(result(0.1))
+    turns = await chat.wait_turns(2)
+    assert turns[-1].cost_usd == pytest.approx(0.8)
+    assert not [e for e in chat.events if isinstance(e, ChatClosed)]
+    await session.close()
+
+
+async def test_a_failed_handoff_keeps_the_session(chat: Chat) -> None:
+    session = await chat.open()
+    await fill_context(chat, session)
+    sending = asyncio.create_task(session.send("two"))
+    await chat.wait(lambda: chat.client.sent == ["one", CHAT_HANDOFF])
+    chat.client.push(result(0.6, subtype="error_max_turns", is_error=True))
+    await sending
+    assert len(chat.clients) == 1
+    assert chat.client.sent == ["one", CHAT_HANDOFF, "two"]
+    assert Notice("Could not hand off, so this session goes on.") in chat.events
     await session.close()
 
 
@@ -430,7 +513,7 @@ async def test_open_task_chat_starts_fresh_then_continues(
     assert options.cwd == "/repo"
     assert options.tools == ["Read", "Grep", "Glob"]
     assert options.allowed_tools == []
-    assert options.max_budget_usd == 2.0
+    assert options.max_budget_usd == 40.0
     assert options.resume is None
     assert "New design" in options.system_prompt["append"]
     await session.send("hi")
@@ -593,7 +676,7 @@ async def test_build_chat_runs_in_the_worktree(
     assert options.cwd == str(tmp_path / "wt" / "PRE-1")
     assert options.tools == ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]
     assert "Edit" in options.allowed_tools
-    assert options.max_budget_usd == 5.0
+    assert options.max_budget_usd == 40.0
     await session.close()
 
 

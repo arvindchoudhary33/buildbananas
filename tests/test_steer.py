@@ -44,3 +44,40 @@ async def test_a_refused_message_is_not_marked_read(tmp_path: Path) -> None:
     assert seen[-1] == Notice(
         "The designer finished and posted its handoff. Close with q, then c chats about it."
     )
+
+
+async def test_steering_follows_the_agents_context(tmp_path: Path) -> None:
+    folder = job_folder(tmp_path, "PRE-1")
+    folder.mkdir(parents=True)
+    events = [
+        {"type": "assistant", "parent_tool_use_id": None, "context_tokens": 180_000},
+        {"type": "assistant", "parent_tool_use_id": "call", "context_tokens": None},
+    ]
+    (folder / EVENTS_FILE).write_text("".join(json.dumps(e) + "\n" for e in events))
+    steer = JobSteer(tmp_path, "PRE-1", "build", lambda event: None)
+    await steer.start()
+    await steer.close()
+    assert steer.context_tokens == 180_000
+
+
+async def test_steering_says_when_the_agent_hands_off(tmp_path: Path) -> None:
+    folder = job_folder(tmp_path, "PRE-1")
+    folder.mkdir(parents=True)
+    events = [
+        {"type": "handoff", "context_tokens": 300_412},
+        {"type": "continue"},
+    ]
+    (folder / EVENTS_FILE).write_text("".join(json.dumps(e) + "\n" for e in events))
+    seen = []
+    steer = JobSteer(tmp_path, "PRE-1", "build", seen.append)
+    await steer.start()
+    await steer.close()
+    assert seen[0] == History(
+        (
+            Notice(
+                "The builder reached 300k context, so it is writing a handoff "
+                "for a fresh session."
+            ),
+            Notice("A fresh session continues from the handoff."),
+        )
+    )

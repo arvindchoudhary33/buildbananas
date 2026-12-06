@@ -41,10 +41,21 @@ class Progress:
     input_tokens: int = 0
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
+    # What the agent's latest request sent, not counting subagents: its context now.
+    context_tokens: int = 0
     output_tokens: int | None = None
     cost_usd: float | None = None
     result: dict[str, Any] | None = field(default=None, repr=False)
     _message_ids: set[str] = field(default_factory=set, repr=False)
+    # What the earlier sessions of this run spent; each result reports only its own.
+    _spent: tuple[float, int, int] = field(default=(0.0, 0, 0), repr=False)
+
+    def next_round(self) -> None:
+        """A fresh session continues the run: totals carry on, its context starts empty."""
+        self._spent = (self.cost_usd or 0.0, self.turns, self.output_tokens or 0)
+        self.result = None
+        self.context_tokens = 0
+        self.phase = "starting"
 
     def feed(self, line: str) -> dict[str, Any]:
         try:
@@ -127,6 +138,7 @@ class Progress:
     def _assistant(self, message: dict[str, Any]) -> dict[str, Any]:
         body = message.get("message") or {}
         message_id = body.get("id")
+        parent = message.get("parent_tool_use_id")
         # One model response arrives as several messages that share an id and
         # repeat its usage, so each id is counted once.
         if message_id and message_id not in self._message_ids:
@@ -136,6 +148,8 @@ class Progress:
             self.input_tokens += usage.get("input_tokens") or 0
             self.cache_read_tokens += usage.get("cache_read_input_tokens") or 0
             self.cache_creation_tokens += usage.get("cache_creation_input_tokens") or 0
+            if parent is None:
+                self.context_tokens = context_size(usage)
 
         content = []
         for block in body.get("content") or ():
@@ -161,7 +175,8 @@ class Progress:
         return {
             "type": "assistant",
             "message_id": message_id,
-            "parent_tool_use_id": message.get("parent_tool_use_id"),
+            "parent_tool_use_id": parent,
+            "context_tokens": self.context_tokens if parent is None else None,
             "content": content,
         }
 
@@ -182,8 +197,11 @@ class Progress:
     def _result(self, message: dict[str, Any]) -> dict[str, Any]:
         self.result = message
         self.session_id = message.get("session_id") or self.session_id
-        self.cost_usd = message.get("total_cost_usd")
-        self.turns = message.get("num_turns") or self.turns
+        cost, turns, output = self._spent
+        total = message.get("total_cost_usd")
+        self.cost_usd = None if total is None else cost + total
+        if message.get("num_turns"):
+            self.turns = turns + message["num_turns"]
         # modelUsage also covers subagents, but after a SIGINT it can report less
         # than the stream already showed, so a total never goes down.
         models = (message.get("modelUsage") or {}).values()
@@ -199,7 +217,9 @@ class Progress:
                 self.cache_creation_tokens,
                 sum(m.get("cacheCreationInputTokens") or 0 for m in models),
             )
-            self.output_tokens = sum(m.get("outputTokens") or 0 for m in models)
+            self.output_tokens = output + sum(
+                m.get("outputTokens") or 0 for m in models
+            )
         return {
             "type": "result",
             "subtype": message.get("subtype"),
@@ -210,6 +230,14 @@ class Progress:
             "terminal_reason": message.get("terminal_reason"),
             "answered": message.get("user_message_uuids"),
         }
+
+
+def context_size(usage: dict[str, Any]) -> int:
+    return (
+        (usage.get("input_tokens") or 0)
+        + (usage.get("cache_read_input_tokens") or 0)
+        + (usage.get("cache_creation_input_tokens") or 0)
+    )
 
 
 def tool_summary(tool_input: Any) -> str | None:

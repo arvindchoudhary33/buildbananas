@@ -40,6 +40,7 @@ class JobState:
     input_tokens: int = 0
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
+    context_tokens: int = 0
     output_tokens: int | None = None
     cost_usd: float | None = None
     session_id: str | None = None
@@ -171,3 +172,13 @@ def _cost(cost_usd: float | None) -> str:
 def duration(seconds: float) -> str:
     minutes, rest = divmod(max(0, int(seconds)), 60)
     return f"{minutes}m{rest:02d}s" if minutes else f"{rest}s"
+
+
+# Agents and your own sessions hand off here, below the auto-compact near 350k,
+# so a fresh session continues before claude summarizes the old one.
+HANDOFF_TOKENS = 300_000
+
+
+def context_text(tokens: int) -> str:
+    size = f"{tokens // 1000}k" if tokens >= 1000 else str(tokens)
+    return f"{size} context"

@@ -3,7 +3,8 @@
 A message read during the turn is echoed and answered in the same result; one
 that arrives after a result starts a new turn. It ends when stdin closes, and
 SIGINT ends the running turn with an interrupted result. `FAKE_CLAUDE` picks how
-the first turn goes.
+the first turn goes. In `handoff` the context fills up at once, and the session
+that continues from the handoff runs as `steer`.
 """
 
 import json
@@ -13,6 +14,7 @@ import signal
 import sys
 import time
 
+FULL = {"input_tokens": 1, "cache_read_input_tokens": 300_000}
 WAIT_SECONDS = float(os.environ.get("FAKE_CLAUDE_WAIT", "2"))
 # The runner should have closed stdin long before this.
 GIVE_UP_SECONDS = 5
@@ -70,12 +72,15 @@ def interrupted(*_) -> None:
 
 def main() -> None:
     signal.signal(signal.SIGINT, interrupted)
-    assert {"--input-format", "--replay-user-messages"} <= set(sys.argv)
+    assert {"--input-format", "--replay-user-messages", "--settings"} <= set(sys.argv)
+    assert os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "383000"
     mode = os.environ.get("FAKE_CLAUDE", "steer")
     emit({"type": "system", "subtype": "init", "session_id": "fake", "model": "fake"})
     first = read(GIVE_UP_SECONDS)
     assert isinstance(first, dict)
     replay(first)
+    if mode == "handoff" and "Continue from its handoff" in content(first):
+        mode = "steer"
     emit(
         {
             "type": "assistant",
@@ -88,10 +93,20 @@ def main() -> None:
                         "input": {"command": "sleep 1"},
                     }
                 ],
+                **({"usage": FULL} if mode == "handoff" else {}),
             },
         }
     )
-    if mode == "steer":
+    if mode == "handoff":
+        # Reads until the request for a handoff; messages before it go unanswered.
+        while True:
+            message = read(WAIT_SECONDS)
+            assert isinstance(message, dict)
+            replay(message)
+            if content(message).startswith("Your context is nearly full"):
+                break
+        result([first, message], "handoff: half done")
+    elif mode == "steer":
         # A message that arrives during the tool call is read in this turn.
         answered = [first]
         steer = read(WAIT_SECONDS)
