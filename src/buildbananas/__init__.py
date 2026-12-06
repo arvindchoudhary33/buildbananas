@@ -1,5 +1,6 @@
 import os
 import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -21,4 +22,5 @@ def main() -> None:
         settings.repo,
         stall_minutes=settings.stall_minutes,
         chat_budget_usd=settings.chat_budget_usd,
+        folder=Path(settings.repo or os.getcwd()).name or "buildbananas",
     ).run()

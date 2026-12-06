@@ -321,6 +321,48 @@ async def test_o_asks_for_a_title_and_creates_the_task(
         assert app.focused_pane() == "board"
 
 
+def serve_new_task(monkeypatch: pytest.MonkeyPatch) -> list[Issue]:
+    """Linear's tasks, where a created task shows up on the next fetch."""
+    tasks = list(SAMPLE)
+
+    async def create_issue(api_key: str, project: str, title: str) -> str:
+        tasks.append(issue(500, title, "design", updated_at="2025-12-02T10:05:00Z"))
+        return "PRE-500"
+
+    monkeypatch.setattr(app_module, "create_issue", create_issue)
+    return tasks
+
+
+async def test_a_new_task_gets_the_cursor_even_in_a_folded_group(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = make_app(issues=serve_new_task(monkeypatch))
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("z", "M")
+        await pilot.press("o", *"Fix it", "enter")
+        await wait_for(pilot, lambda: selected(board) == "PRE-500")
+        assert notes[-1] == "Created PRE-500: Fix it"
+        assert app.highlighted_issue() is app.store.issues["PRE-500"]
+
+
+async def test_a_new_task_hidden_by_the_filter_says_so(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = make_app(issues=serve_new_task(monkeypatch))
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        board = await loaded(app, pilot)
+        await pilot.press("space", "f", "b")
+        before = selected(board)
+        await pilot.press("o", *"Fix it", "enter")
+        await wait_for(pilot, lambda: "PRE-500" in app.store.issues)
+        await wait_for(pilot, lambda: notes[-1].startswith("Created"))
+        assert notes[-1] == "Created PRE-500: Fix it (hidden by the filter)"
+        assert selected(board) == before
+
+
 async def test_new_from_the_command_line_asks_yes_or_no(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1009,7 +1051,7 @@ async def test_status_line_counts_what_needs_you(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        assert app.board.border_title == "Agent Workflow Harness"
+        assert app.board.border_title == "buildbananas"
         assert "● 2 need you" in status_line(app)
         app.store.set_jobs(
             {"PRE-364": job("PRE-364", "stalled"), "PRE-391": job("PRE-391", "running")}

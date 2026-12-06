@@ -245,6 +245,7 @@ class BuildBananasApp(App):
         state_root: Path | None = None,
         stall_minutes: int = DEFAULT_STALL_MINUTES,
         chat_budget_usd: float | None = None,
+        folder: str = TITLE,
     ) -> None:
         super().__init__()
         self.register_theme(ROSE_PINE)
@@ -252,6 +253,8 @@ class BuildBananasApp(App):
         self.api_key = api_key
         self.project = project
         self.repo = repo
+        # The board is titled after the folder you work in, not the Linear project.
+        self.folder = folder
         self.store = Store()
         self.cache = Cache(
             project_folder(cache_root or cache_files.default_root(), project)
@@ -439,7 +442,7 @@ class BuildBananasApp(App):
         await close_client()
 
     def on_mount(self) -> None:
-        self.board.border_title = self.project
+        self.board.border_title = self.folder
         self.store.subscribe(self.on_store)
         for error in self.keymap_errors:
             self.notify(error, severity="warning")
@@ -1582,7 +1585,10 @@ class BuildBananasApp(App):
     async def created(self, title: str) -> str:
         identifier = await create_issue(self.api_key, self.project, title)
         await self.load_issues()
-        return f"Created {identifier}: {title}"
+        done = f"Created {identifier}: {title}"
+        if identifier in self.store.issues and not self.board.reveal(identifier):
+            return f"{done} (hidden by the filter)"
+        return done
 
     async def closed(self, issue: Issue) -> str:
         await set_status(self.api_key, issue, CANCELED_STATUS)
