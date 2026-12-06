@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,8 @@ from buildbananas.core.models import Comment
 from buildbananas.core.settings import SettingsError, read_settings
 from buildbananas.services import chat as chat_module
 from buildbananas.services.chat import (
+    CHAT_CONTINUATION,
+    CHAT_HANDOFF,
     ChatClosed,
     ChatError,
     ChatEvent,
@@ -179,6 +182,59 @@ async def test_context_follows_the_chats_own_requests(chat: Chat) -> None:
     )
     await chat.wait_turns(1)
     assert session.context_tokens == 210_503
+    await session.close()
+
+
+async def fill_context(chat: Chat, session: ChatSession) -> None:
+    await session.send("one")
+    chat.client.push(
+        tool("Read", {"file_path": "a.py"}, usage=usage(1, 300_000, 0)), result(0.5)
+    )
+    await chat.wait_turns(1)
+
+
+async def test_a_full_chat_hands_off_before_the_next_message(chat: Chat) -> None:
+    session = await chat.open(replace(SETUP, fresh_context="the task"))
+    await fill_context(chat, session)
+    first = chat.client
+    sending = asyncio.create_task(session.send("two"))
+    await chat.wait(lambda: first.sent == ["one", CHAT_HANDOFF])
+    assert session.busy
+    first.push(text("Handing off."), result(0.7, result="handoff: half done"))
+    await sending
+    fresh = chat.client
+    assert fresh is not first and first.disconnected
+    assert fresh.sent == ["two"]
+    assert fresh.options.resume is None
+    assert fresh.options.system_prompt["append"] == (
+        f"the task{CHAT_CONTINUATION}handoff: half done"
+    )
+    assert session.context_tokens == 0
+    # The handoff stays out of the transcript; only a notice says it happened.
+    assert not [e for e in chat.events if isinstance(e, TextChunk)]
+    assert (
+        Notice(
+            "This chat reached 300k context, so it continues in a fresh session from a handoff."
+        )
+        in chat.events
+    )
+    fresh.push(result(0.1))
+    turns = await chat.wait_turns(2)
+    assert turns[-1].cost_usd == pytest.approx(0.8)
+    assert not [e for e in chat.events if isinstance(e, ChatClosed)]
+    await session.close()
+
+
+async def test_a_failed_handoff_keeps_the_session(chat: Chat) -> None:
+    session = await chat.open()
+    await fill_context(chat, session)
+    sending = asyncio.create_task(session.send("two"))
+    await chat.wait(lambda: chat.client.sent == ["one", CHAT_HANDOFF])
+    chat.client.push(result(0.6, subtype="error_max_turns", is_error=True))
+    await sending
+    assert len(chat.clients) == 1
+    assert chat.client.sent == ["one", CHAT_HANDOFF, "two"]
+    assert Notice("Could not hand off, so this session goes on.") in chat.events
     await session.close()
 
 

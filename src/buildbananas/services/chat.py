@@ -7,7 +7,7 @@ import asyncio
 import contextlib
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -23,7 +23,7 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import McpSdkServerConfig, StreamEvent, SystemPromptPreset
 
-from buildbananas.core.jobs import JobState
+from buildbananas.core.jobs import JobState, context_text
 from buildbananas.core.models import Comment, Issue, latest_handoff
 from buildbananas.core.stream import BUDGET_SUBTYPE, context_size, tool_summary
 from buildbananas.services.console import (
@@ -40,6 +40,7 @@ from buildbananas.services.runner import (
     BUILD_TOOLS,
     DESIGN_SECTIONS,
     DESIGN_TOOLS,
+    HANDOFF_TOKENS,
     LINE_LIMIT,
     MAX_BUDGET_USD,
 )
@@ -67,6 +68,12 @@ CHAT_BRIEF = """You are the {role} in a staged workflow. The user wants to talk 
 BUILD_RULES = """You are in the task's git worktree. Stay inside it. Do not commit, push or switch branches. The user commits."""
 
 CHANGES_SECTION = "Changes from chat"
+
+CHAT_HANDOFF = """This chat's context is nearly full, so it continues in a fresh session. Reply only with a handoff for that session: what the user asked for and decided, what you changed and why, the files involved, what was checked, and what is still open. Do not change any files for this reply."""
+CHAT_CONTINUATION = "\n\n# This chat continues from an earlier session that ran out of context. Its handoff\n\n"
+HANDED_OFF = (
+    "This chat reached {context}, so it continues in a fresh session from a handoff."
+)
 
 FINAL_DESIGN = f"""Write the final design now: the full updated design, with these sections:
 {"\n".join(f"## {section}" for section in DESIGN_SECTIONS)}
@@ -177,6 +184,8 @@ class ChatSetup:
     # What this chat spent the earlier times it was open.
     spent_usd: float = 0.0
     mcp_servers: Mapping[str, McpSdkServerConfig] | None = None
+    # What a fresh session starts with after a handoff, resumed or not.
+    fresh_context: str | None = None
     # Asks before the calls no allow rule covers; without it those are denied.
     can_use_tool: CanUseTool | None = None
 
@@ -211,6 +220,9 @@ class ChatSession:
 
     A message sent while a turn runs steers that turn: Claude reads it after the
     current tool call and answers both with one result, so there is no queue.
+
+    Once its context passes `HANDOFF_TOKENS`, the next message first asks for a
+    handoff, then goes to a fresh session that starts from it.
     """
 
     def __init__(
@@ -233,6 +245,11 @@ class ChatSession:
         self._reader: asyncio.Task[None] | None = None
         self._closing = False
         self._lost = False
+        # The handoff turn's result, while one runs.
+        self._handoff: asyncio.Future[ResultMessage] | None = None
+        self._handoff_failed = False
+        # Set while the old session is let go for a fresh one.
+        self._replacing = False
 
     @property
     def open(self) -> bool:
@@ -258,6 +275,18 @@ class ChatSession:
             raise ChatError("The chat is closed")
         if not text.strip():
             return
+        if self._handoff is not None:
+            raise ChatError("The chat is moving to a fresh session: send it again then")
+        if (
+            not self.busy
+            and not self._handoff_failed
+            and self.context_tokens >= HANDOFF_TOKENS
+        ):
+            await self._hand_off()
+            if self._closing:
+                return
+        if not self.open or self._client is None:
+            raise ChatError("The chat is closed")
         self.busy = True
         try:
             await self._client.query(text)
@@ -280,6 +309,8 @@ class ChatSession:
             return
         self._closing = True
         self.busy = False
+        if self._handoff is not None and not self._handoff.done():
+            self._handoff.set_exception(ChatError("The chat is closed"))
         client, reader = self._client, self._reader
         if client is not None:
             # Disconnecting ends the message stream, so the reader returns on its own.
@@ -294,6 +325,67 @@ class ChatSession:
                 with contextlib.suppress(asyncio.CancelledError):
                     await reader
 
+    async def _hand_off(self) -> None:
+        assert self._client is not None
+        self.on_event(
+            Notice(HANDED_OFF.format(context=context_text(self.context_tokens)))
+        )
+        self.busy = True
+        self._handoff = asyncio.get_running_loop().create_future()
+        try:
+            await self._client.query(CHAT_HANDOFF)
+            result = await self._handoff
+        except Exception as error:
+            self._handoff_failed = True
+            # A chat that closed or died has already said so.
+            if self.open:
+                self.on_event(
+                    Notice(f"Could not hand off, so this session goes on: {error}")
+                )
+            return
+        finally:
+            self._handoff = None
+            self.busy = False
+        handoff = (result.result or "").strip()
+        if _turn_error(result) or result.terminal_reason in ABORTED or not handoff:
+            self._handoff_failed = True
+            self.on_event(Notice("Could not hand off, so this session goes on."))
+            return
+        await self._replace(
+            replace(
+                self.setup,
+                resume=None,
+                fork=False,
+                context=(self.setup.fresh_context or "") + CHAT_CONTINUATION + handoff,
+                baseline_usd=0.0,
+                spent_usd=self.cost_usd,
+            )
+        )
+
+    async def _replace(self, setup: ChatSetup) -> None:
+        client, reader = self._client, self._reader
+        self._replacing = True
+        try:
+            if client is not None:
+                with contextlib.suppress(Exception):
+                    await client.disconnect()
+            if reader is not None:
+                with contextlib.suppress(Exception):
+                    await reader
+        finally:
+            self._replacing = False
+        self.setup = setup
+        self.session_id = None
+        self.total_usd = None
+        self.context_tokens = 0
+        self._baseline = 0.0
+        self._client = self._reader = None
+        try:
+            await self.start()
+        except ChatError as error:
+            self._end(str(error))
+            raise
+
     async def _read(self, client: Client) -> None:
         # The SDK re-raises a transport failure as whatever it caught, not only
         # its own error types, so anything that ends the stream closes the chat.
@@ -301,19 +393,28 @@ class ChatSession:
             async for message in client.receive_messages():
                 self._handle(message)
         except Exception as error:
-            if not self._closing:
+            if not self._closing and not self._replacing:
                 self._end(str(error) or type(error).__name__)
         else:
-            if not self._closing:
+            if not self._closing and not self._replacing:
                 self._end("Claude exited")
 
     def _end(self, error: str) -> None:
         # `close` still has to run, to disconnect what is left of the client.
         self.busy = False
         self._lost = True
+        if self._handoff is not None and not self._handoff.done():
+            self._handoff.set_exception(ChatError(error))
         self.on_event(ChatClosed(error))
 
     def _handle(self, message: Message) -> None:
+        if self._handoff is not None:
+            # The handoff is for the fresh session, not for the transcript.
+            if isinstance(message, ResultMessage):
+                self._count(message)
+                if not self._handoff.done():
+                    self._handoff.set_result(message)
+            return
         if isinstance(message, StreamEvent):
             text = _text_delta(message.event)
             if text:
@@ -335,6 +436,15 @@ class ChatSession:
 
     def _turn_ended(self, message: ResultMessage) -> None:
         self.busy = False
+        self._count(message)
+        stopped = message.terminal_reason in ABORTED
+        self.on_event(
+            TurnEnded(stopped, None if stopped else _turn_error(message), self.cost_usd)
+        )
+        if self.remember and self.session_id and self.total_usd is not None:
+            self.remember(self.session_id, self.total_usd, self.cost_usd)
+
+    def _count(self, message: ResultMessage) -> None:
         self.session_id = message.session_id
         total = message.total_cost_usd
         if total is not None:
@@ -344,12 +454,6 @@ class ChatSession:
                 self._baseline = 0.0
             # A crash can report zeroed totals; a total never goes down.
             self.total_usd = max(total, self.total_usd or 0.0)
-        stopped = message.terminal_reason in ABORTED
-        self.on_event(
-            TurnEnded(stopped, None if stopped else _turn_error(message), self.cost_usd)
-        )
-        if self.remember and self.session_id and self.total_usd is not None:
-            self.remember(self.session_id, self.total_usd, self.cost_usd)
 
 
 def _tool_name(name: str) -> str:
@@ -542,6 +646,7 @@ async def open_task_chat(
         context=None if start.resume else chat_context(issue, comments),
         baseline_usd=start.baseline_usd,
         spent_usd=start.spent_usd,
+        fresh_context=chat_context(issue, comments),
     )
     return await _open(root, path, start, setup, on_event, client_factory)
 
@@ -571,6 +676,7 @@ async def open_console(
         budget_usd=budget_usd or float(MAX_BUDGET_USD),
         resume=start.resume,
         context=None if start.resume else console_context(project),
+        fresh_context=console_context(project),
         baseline_usd=start.baseline_usd,
         spent_usd=start.spent_usd,
         mcp_servers={SERVER: tools.server},
