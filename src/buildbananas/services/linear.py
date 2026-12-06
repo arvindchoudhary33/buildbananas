@@ -77,7 +77,7 @@ mutation Update($issue: String!, $input: IssueUpdateInput!) {
 PROJECT_REFS_QUERY = """
 query ProjectRefs($project: String!) {
   viewer { id }
-  projects(filter: { name: { eq: $project } }) {
+  projects(first: 2, filter: { name: { eq: $project } }) {
     nodes {
       id
       teams(first: 2) {

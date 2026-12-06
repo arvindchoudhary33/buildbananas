@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from conftest import issue
 
@@ -193,3 +195,11 @@ async def test_create_issue_reports_a_rejected_create(
 
     with pytest.raises(linear.LinearError, match="rejected the new task: Fix it"):
         await linear.create_issue("key", "Agent Workflow Harness", "Fix it")
+
+
+def test_project_refs_bounds_every_list() -> None:
+    # Linear multiplies nested list sizes; an unbounded one defaults to 50 and
+    # pushed this query past its complexity limit.
+    lists = re.findall(r"(\w+)(\([^)]*\))?\s*\{\s*nodes", linear.PROJECT_REFS_QUERY)
+    assert [name for name, _ in lists] == ["projects", "teams", "states", "labels"]
+    assert all("first:" in args for _, args in lists)
