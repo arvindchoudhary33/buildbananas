@@ -8,7 +8,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from buildbananas.core.models import (
+    CANCELED_STATUS,
     GATE_STATUS,
+    NEW_STATUS,
     STAGES,
     STOPPED_STATUS,
     WORKING_STATUS,
@@ -165,6 +167,19 @@ def _can_cancel(ctx: Context) -> str | None:
     return None
 
 
+def _can_close(ctx: Context) -> str | None:
+    issue = ctx.issue
+    if not issue:
+        return "No task selected"
+    if issue.closed:
+        return f"{issue.identifier} is {issue.status}"
+    if issue.identifier in ctx.jobs:
+        return f"{issue.identifier} has an agent running: stop it first (X)"
+    if issue.identifier == ctx.chat:
+        return f"{issue.identifier} has a chat open: close it first (q in the chat)"
+    return None
+
+
 def _at_gate(ctx: Context) -> str | None:
     return gate_problem(ctx.issue) if ctx.issue else "No task selected"
 
@@ -216,6 +231,16 @@ def _confirm_comment(ctx: Context, text: str | None) -> str:
     issue = _selected(ctx)
     start = f"Comment on {issue.identifier}"
     return f"{start}:" if text is None else f'{start}: "{text}"?'
+
+
+def _confirm_new(_: Context, title: str | None) -> str:
+    start = f"New {STAGES[0]} task, {NEW_STATUS}"
+    return f"{start}, titled:" if title is None else f'{start}: "{title}"?'
+
+
+def _confirm_close(ctx: Context, _: str | None) -> str:
+    issue = _selected(ctx)
+    return f"Close {issue.identifier}? Sets {CANCELED_STATUS}."
 
 
 def _selected(ctx: Context) -> Issue:
@@ -380,6 +405,26 @@ COMMANDS = (
         arg="text",
         available=_has_task,
         confirm=_confirm_comment,
+    ),
+    Command(
+        "new_task",
+        TASK,
+        (BOARD, DETAIL),
+        ("o",),
+        "new task",
+        ("new",),
+        arg="title",
+        confirm=_confirm_new,
+    ),
+    Command(
+        "close_task",
+        TASK,
+        (BOARD, DETAIL),
+        ("dd",),
+        "close the task",
+        ("close-task",),
+        available=_can_close,
+        confirm=_confirm_close,
     ),
     Command(
         "copy_id",

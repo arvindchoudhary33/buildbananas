@@ -36,6 +36,7 @@ from buildbananas.core.commands import (
 )
 from buildbananas.core.jobs import DIED, STOPPED, Job, describe, stop_note, superseded
 from buildbananas.core.models import (
+    CANCELED_STATUS,
     CONSOLE_TAG,
     GATE_STATUS,
     Comment,
@@ -67,11 +68,13 @@ from buildbananas.services.linear import (
     add_comment,
     approve,
     close_client,
+    create_issue,
     fetch_comments,
     fetch_issues,
     finish_stage,
     record_stop,
     reject,
+    set_status,
 )
 from buildbananas.services.steer import JobSteer
 from buildbananas.services.worktree import (
@@ -307,6 +310,8 @@ class BuildBananasApp(App):
             "chat": lambda *_: self.open_chat(),
             "console": lambda _, arg: self.open_console(arg),
             "comment": lambda _, text: self.action_comment(text or ""),
+            "new_task": lambda _, title: self.action_new_task(title or ""),
+            "close_task": lambda *_: self.action_close_task(),
             "search": lambda *_: self.open_search(),
             "search_down": lambda *_: self.board.move_task(1),
             "search_up": lambda *_: self.board.move_task(-1),
@@ -947,6 +952,15 @@ class BuildBananasApp(App):
         if issue and text:
             self.run_worker(self.comment_issue(issue, text), exclusive=True)
 
+    def action_new_task(self, title: str) -> None:
+        if title:
+            self.run_worker(self.linear_action(self.created(title)), exclusive=True)
+
+    def action_close_task(self) -> None:
+        issue = self.highlighted_issue()
+        if issue:
+            self.run_worker(self.linear_action(self.closed(issue)), exclusive=True)
+
     def action_run(self) -> None:
         issue = self.highlighted_issue()
         if issue:
@@ -1564,6 +1578,16 @@ class BuildBananasApp(App):
         await add_comment(self.api_key, issue, body)
         self.reload_comments(issue, group=f"comments-{issue.identifier}")
         return f"Commented on {issue.identifier}"
+
+    async def created(self, title: str) -> str:
+        identifier = await create_issue(self.api_key, self.project, title)
+        await self.load_issues()
+        return f"Created {identifier}: {title}"
+
+    async def closed(self, issue: Issue) -> str:
+        await set_status(self.api_key, issue, CANCELED_STATUS)
+        await self.load_issues()
+        return f"{issue.identifier} closed ({CANCELED_STATUS})"
 
     def load_cache(self) -> None:
         cached = self.cache.load_issues()

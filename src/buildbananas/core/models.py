@@ -7,6 +7,8 @@ GATE_STATUS = "In Review"
 WORKING_STATUS = "In Progress"
 # Where a task goes when its agent stopped without a handoff.
 STOPPED_STATUS = "Todo"
+NEW_STATUS = "Todo"
+CANCELED_STATUS = "Canceled"
 CLOSED_STATUS_TYPES = ("completed", "canceled")
 HANDOFF_PREFIX = "**["
 # The agents whose comments are a stage's handoff; other tagged comments are feedback.

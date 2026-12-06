@@ -6,6 +6,7 @@ import httpx
 from buildbananas.core.models import (
     CLOSED_STATUS_TYPES,
     GATE_STATUS,
+    NEW_STATUS,
     OPERATOR_TAG,
     STAGE_PREFIX,
     STAGES,
@@ -70,6 +71,30 @@ query TeamRefs($issue: String!) {
 UPDATE_MUTATION = """
 mutation Update($issue: String!, $input: IssueUpdateInput!) {
   issueUpdate(id: $issue, input: $input) { success }
+}
+"""
+
+PROJECT_REFS_QUERY = """
+query ProjectRefs($project: String!) {
+  viewer { id }
+  projects(filter: { name: { eq: $project } }) {
+    nodes {
+      id
+      teams(first: 2) {
+        nodes {
+          id
+          states(first: 100) { nodes { id name } }
+          labels(first: 250) { nodes { id name } }
+        }
+      }
+    }
+  }
+}
+"""
+
+CREATE_MUTATION = """
+mutation Create($input: IssueCreateInput!) {
+  issueCreate(input: $input) { success issue { identifier } }
 }
 """
 
@@ -286,6 +311,47 @@ async def set_status(api_key: str, issue: Issue, status: str) -> None:
     )
     if not result["issueUpdate"]["success"]:
         raise LinearError(f"Linear rejected the status change for {issue.identifier}")
+
+
+async def create_issue(api_key: str, project: str, title: str) -> str:
+    """A task at the first stage, assigned to you; returns its identifier."""
+    data = await graphql(api_key, PROJECT_REFS_QUERY, {"project": project})
+    projects = data["projects"]["nodes"]
+    if len(projects) != 1:
+        raise LinearError(f"Expected one Linear project named {project}")
+    teams = projects[0]["teams"]["nodes"]
+    if len(teams) != 1:
+        raise LinearError(f"{project} must belong to exactly one team")
+    team = teams[0]
+    states = {node["name"]: node["id"] for node in team["states"]["nodes"]}
+    labels = {node["name"]: node["id"] for node in team["labels"]["nodes"]}
+    stage_label = STAGE_PREFIX + STAGES[0]
+    missing = [
+        name
+        for name, found in ((NEW_STATUS, states), (stage_label, labels))
+        if name not in found
+    ]
+    if missing:
+        raise LinearError(f"Missing in Linear: {', '.join(missing)}")
+
+    result = await graphql(
+        api_key,
+        CREATE_MUTATION,
+        {
+            "input": {
+                "title": title,
+                "teamId": team["id"],
+                "projectId": projects[0]["id"],
+                "stateId": states[NEW_STATUS],
+                "labelIds": [labels[stage_label]],
+                "assigneeId": data["viewer"]["id"],
+            }
+        },
+    )
+    created = result["issueCreate"]
+    if not created["success"] or not created["issue"]:
+        raise LinearError(f"Linear rejected the new task: {title}")
+    return created["issue"]["identifier"]
 
 
 async def finish_stage(api_key: str, issue: Issue, role: str, text: str) -> None:
