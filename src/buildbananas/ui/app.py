@@ -384,7 +384,8 @@ class BuildBananasApp(App):
             "refresh": lambda *_: self.action_refresh(),
             "command_line": lambda *_: self.open_command_line(),
             "help": lambda *_: self.open_help(),
-            "quit": lambda *_: self.exit(),
+            # Queued after the question's deferred focus, so the view saves your pane.
+            "quit": lambda *_: self.call_later(self.exit),
         }
         check_handlers(COMMANDS, self.handlers)
         self.console_questions: deque[tuple[str, str, asyncio.Future[bool]]] = deque()
@@ -1598,6 +1599,8 @@ class BuildBananasApp(App):
 
     async def closed(self, issue: Issue) -> str:
         await set_status(self.api_key, issue, CANCELED_STATUS)
+        if self.chat_dock.identifier == issue.identifier:
+            self.close_chat()
         await self.load_issues()
         return f"{issue.identifier} closed ({CANCELED_STATUS})"
 

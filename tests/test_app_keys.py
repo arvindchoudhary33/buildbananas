@@ -693,14 +693,22 @@ async def test_command_line_reports_unknown_names(make_app) -> None:
         assert app.focused_pane() == "board"
 
 
-async def test_command_line_quits(make_app) -> None:
+async def test_quitting_asks_first(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         exits: list[bool] = []
         app.exit = lambda *_, **__: exits.append(True)
-        await pilot.press("colon", "q", "enter")
+        for answer in ("q", "n", "escape"):
+            await pilot.press("q")
+            assert question(app) == "Quit buildbananas? Agents keep running."
+            await pilot.press(answer)
+            assert dialog(app) is None
+        assert exits == []
+        await pilot.press("q", "y")
         assert exits == [True]
+        await pilot.press("colon", "q", "enter", "y")
+        assert exits == [True, True]
 
 
 async def test_clicking_away_closes_the_command_line(make_app) -> None:

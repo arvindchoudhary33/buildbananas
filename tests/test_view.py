@@ -57,7 +57,7 @@ async def test_the_stage_filter_survives_a_restart_but_the_search_does_not(
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await wait_for(pilot, lambda: app.board.issue is not None)
-        await pilot.press("space", "f", "b", "slash", *"setup", "enter", "q")
+        await pilot.press("space", "f", "b", "slash", *"setup", "enter", "q", "y")
 
     again = make_app()
     async with again.run_test(size=(120, 30)) as pilot:
@@ -94,7 +94,7 @@ async def test_restart_opens_the_same_view(
         await pilot.press("1", "5", "j")
         assert app.detail.body.scroll_y == 15
         line = app.board.cursor - app.board.scroll_y
-        await pilot.press("q")
+        await pilot.press("q", "y")
 
     again = make_app(issues=MANY)
     serve_handoff(monkeypatch)
@@ -133,5 +133,5 @@ async def test_a_slow_start_keeps_the_saved_view(
     async with app.run_test(size=(120, 20)) as pilot:
         await pilot.pause()
         app.save_view()
-        await pilot.press("q")
+        await pilot.press("q", "y")
     assert load_view(view_folder(tmp_path)) == saved

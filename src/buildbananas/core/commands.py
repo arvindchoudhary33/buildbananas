@@ -175,8 +175,6 @@ def _can_close(ctx: Context) -> str | None:
         return f"{issue.identifier} is {issue.status}"
     if issue.identifier in ctx.jobs:
         return f"{issue.identifier} has an agent running: stop it first (X)"
-    if issue.identifier == ctx.chat:
-        return f"{issue.identifier} has a chat open: close it first (q in the chat)"
     return None
 
 
@@ -240,7 +238,13 @@ def _confirm_new(_: Context, title: str | None) -> str:
 
 def _confirm_close(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
+    if issue.identifier == ctx.chat:
+        return f"Close {issue.identifier}? Closes its chat and sets {CANCELED_STATUS}."
     return f"Close {issue.identifier}? Sets {CANCELED_STATUS}."
+
+
+def _confirm_quit(_: Context, __: str | None) -> str:
+    return "Quit buildbananas? Agents keep running."
 
 
 def _selected(ctx: Context) -> Issue:
@@ -594,7 +598,15 @@ COMMANDS = (
     Command("refresh", FILTER, (GLOBAL,), ("R",), "refresh from Linear", ("refresh",)),
     Command("command_line", APP, (GLOBAL,), (":",), "command line"),
     Command("help", APP, (GLOBAL,), ("?",), "help: every command", ("help",)),
-    Command("quit", APP, (GLOBAL,), ("q",), "quit", ("quit", "q")),
+    Command(
+        "quit",
+        APP,
+        (GLOBAL,),
+        ("q",),
+        "quit",
+        ("quit", "q"),
+        confirm=_confirm_quit,
+    ),
 )
 # Moving a cursor, editing the chat text, or the same as a named command: a key, no `:` name.
 KEY_ONLY = frozenset(

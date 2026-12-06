@@ -277,6 +277,42 @@ async def test_q_closes_the_chat_and_its_session(chat_app, chats: Chats) -> None
         assert app.context().chat is None
 
 
+async def test_a_second_q_asks_before_quitting(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        exits: list[bool] = []
+        app.exit = lambda *_, **__: exits.append(True)
+        await pilot.press("escape", "q", "q")
+        await wait_for(pilot, lambda: chats.client.disconnected)
+        assert not dock.display
+        assert app.question.is_open
+        await pilot.press("n")
+        assert exits == []
+
+
+async def test_dd_closes_the_task_and_its_open_chat(
+    chat_app, chats: Chats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[tuple[str, str]] = []
+
+    async def set_status(api_key: str, issue: Issue, status: str) -> None:
+        sent.append((issue.identifier, status))
+
+    monkeypatch.setattr(app_module, "set_status", set_status)
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        await pilot.press("escape", "ctrl+w", "h", "d", "d")
+        question = app.question.query_one("#question-text", Static).render()
+        assert str(question) == "Close PRE-336? Closes its chat and sets Canceled."
+        await pilot.press("y")
+        await wait_for(pilot, lambda: chats.client.disconnected)
+        assert sent == [("PRE-336", "Canceled")]
+        assert not dock.display
+        assert app.context().chat is None
+
+
 async def test_ctrl_w_q_closes_the_chat(chat_app, chats: Chats) -> None:
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:

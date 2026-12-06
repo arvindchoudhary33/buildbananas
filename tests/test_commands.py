@@ -129,6 +129,7 @@ def test_writes_ask_first() -> None:
         "comment",
         "new_task",
         "close_task",
+        "quit",
     }
 
 
@@ -163,6 +164,7 @@ def test_writes_ask_first() -> None:
         ("new_task", None, None, "New design task, Todo, titled:"),
         ("new_task", None, "Fix it", 'New design task, Todo: "Fix it"?'),
         ("close_task", issue(), None, "Close PRE-1? Sets Canceled."),
+        ("quit", None, None, "Quit buildbananas? Agents keep running."),
     ],
 )
 def test_questions(
@@ -171,6 +173,14 @@ def test_questions(
     confirm = COMMAND_BY_ID[command].confirm
     assert confirm is not None
     assert confirm(Context(task), arg) == question
+
+
+def test_closing_a_task_says_it_closes_its_chat() -> None:
+    confirm = COMMAND_BY_ID["close_task"].confirm
+    assert confirm is not None
+    assert confirm(Context(issue(), chat="PRE-1"), None) == (
+        "Close PRE-1? Closes its chat and sets Canceled."
+    )
 
 
 def test_new_task_needs_nothing() -> None:
@@ -185,10 +195,7 @@ def test_close_availability() -> None:
     assert close(Context(issue(), jobs={"PRE-1": "running"})) == (
         "PRE-1 has an agent running: stop it first (X)"
     )
-    assert close(Context(issue(), chat="PRE-1")) == (
-        "PRE-1 has a chat open: close it first (q in the chat)"
-    )
-    assert close(Context(issue(), chat="PRE-2")) is None
+    assert close(Context(issue(), chat="PRE-1")) is None
     done = Issue("PRE-1", "Task", "Canceled", "canceled", "me", (), "", "u")
     assert close(Context(done)) == "PRE-1 is Canceled"
 
