@@ -4,10 +4,15 @@ Hooks in `~/.claude/settings.json` run it. Past `HANDOFF_TOKENS`, Stop keeps
 Claude going for one more reply: the handoff. The next Stop saves that reply, and
 after `/clear` SessionStart gives it to the fresh session. `/clear` keeps the
 Claude Code process, so the saved handoff is keyed by `CLAUDE_PID`.
+
+In a herdr pane, `clear <pane>` runs in the background and sends the `/clear`
+itself once the session is idle.
 """
 
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -25,6 +30,10 @@ TAIL_BYTES = 1024 * 1024
 HANDOFF_REQUEST = """This session reached {context}, so it ends here and a fresh session continues after the user runs /clear. Reply only with a handoff for it: what the task is, what you did, the decisions you made and why, the files you changed, what you checked, what is left, and any messages from the user still to act on.
 If the work belongs to a Linear issue, first post the same handoff there as a comment that starts with {tag}."""
 SAVED = "Handoff saved. Run /clear to continue in a fresh session."
+CLEARING = "Handoff saved. Clearing to continue in a fresh session."
+# Long enough for the turn to end; a session that needs the user instead
+# (an approval, a question) is left alone.
+CLEAR_WAIT_MS = "120000"
 CONTINUATION = "# This session continues from the previous one, which ran out of context. Its handoff\n\n"
 
 
@@ -84,7 +93,9 @@ def stop(event: dict, pid: str) -> dict | None:
         if not event.get("stop_hook_active"):
             text = ""
         _save(path, {**state, "handoff": text, "at": time.time()})
-        return {"systemMessage": SAVED} if text else None
+        if not text:
+            return None
+        return {"systemMessage": CLEARING if _clear_later() else SAVED}
     # Work still in flight would end with /clear, so a later Stop asks instead.
     if event.get("background_tasks") or event.get("session_crons"):
         return None
@@ -105,6 +116,28 @@ def _save(path: Path, state: dict) -> None:
         sys.exit(str(error))
 
 
+def _clear_later() -> bool:
+    pane = os.environ.get("HERDR_PANE_ID")
+    if os.environ.get("HERDR_ENV") != "1" or not pane or not shutil.which("herdr"):
+        return False
+    # Detached with no pipes to Claude Code, so the hook returns at once.
+    subprocess.Popen(
+        [sys.executable, "-m", "buildbananas.session_hooks", "clear", pane],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return True
+
+
+def clear(pane: str) -> None:
+    idle = ["--until", "idle", "--until", "done", "--timeout", CLEAR_WAIT_MS]
+    waited = subprocess.run(["herdr", "agent", "wait", pane, *idle], check=False)
+    if waited.returncode == 0:
+        subprocess.run(["herdr", "agent", "prompt", pane, "/clear"], check=False)
+
+
 def start(event: dict, pid: str) -> str | None:
     if event.get("source") != "clear":
         return None
@@ -121,8 +154,11 @@ def start(event: dict, pid: str) -> str | None:
 
 def main(argv: list[str] | None = None) -> None:
     args = sys.argv[1:] if argv is None else argv
+    if len(args) == 2 and args[0] == "clear":
+        clear(args[1])
+        return
     if args not in (["stop"], ["start"]):
-        sys.exit("usage: python -m buildbananas.session_hooks stop|start")
+        sys.exit("usage: python -m buildbananas.session_hooks stop|start|clear <pane>")
     pid = os.environ.get("CLAUDE_PID")
     if not pid:
         return

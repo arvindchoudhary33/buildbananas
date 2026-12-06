@@ -10,6 +10,7 @@ import pytest
 from buildbananas import session_hooks
 from buildbananas.core.models import Comment
 from buildbananas.session_hooks import (
+    CLEARING,
     CONTINUATION,
     SAVED,
     TAIL_BYTES,
@@ -22,6 +23,9 @@ from buildbananas.session_hooks import (
 @pytest.fixture(autouse=True)
 def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    # Run inside herdr, the hook would /clear the pane running the tests.
+    monkeypatch.delenv("HERDR_ENV", raising=False)
+    monkeypatch.delenv("HERDR_PANE_ID", raising=False)
     return tmp_path
 
 
@@ -121,6 +125,38 @@ def test_an_old_handoff_is_dropped(
     later = time.time() + session_hooks.FRESH_SECONDS + 1
     monkeypatch.setattr(session_hooks.time, "time", lambda: later)
     assert start({"session_id": "s2", "source": "clear"}, "7") is None
+
+
+def test_in_herdr_the_hook_clears_the_pane_itself(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+    folder = state / "bin"
+    folder.mkdir()
+    herdr = folder / "herdr"
+    log = state / "herdr.log"
+    herdr.write_text(f'#!/bin/sh\necho "$@" >> {log}\n')
+    herdr.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p9")
+    path = transcript(state, assistant(305_000))
+    stop(ended(path), "7")
+    reply = ended(path, stop_hook_active=True, last_assistant_message="handoff")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            session_hooks.subprocess, "Popen", lambda argv, **_: calls.append(argv)
+        )
+        assert stop(reply, "7") == {"systemMessage": CLEARING}
+    assert calls == [
+        [sys.executable, "-m", "buildbananas.session_hooks", "clear", "w1:p9"]
+    ]
+
+    session_hooks.main(["clear", "w1:p9"])
+    assert log.read_text().splitlines() == [
+        "agent wait w1:p9 --until idle --until done --timeout 120000",
+        "agent prompt w1:p9 /clear",
+    ]
 
 
 def run(event: str, data: dict, pid: str) -> subprocess.CompletedProcess[str]:
