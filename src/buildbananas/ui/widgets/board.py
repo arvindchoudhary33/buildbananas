@@ -222,6 +222,19 @@ class Board(ScrollView, can_focus=True):
         self.move_to(pool[0] if direction > 0 else pool[-1])
         return True
 
+    def reveal(self, identifier: str) -> bool:
+        """Unfold the task's group and move to it; False when the filter hides it."""
+        issue = self.store.issues.get(identifier)
+        if issue is None:
+            return False
+        group = group_of(issue, self.store.agents.get(identifier))
+        if group == DONE:
+            self.done_open = True
+        else:
+            self.folded.discard(group)
+        self.rebuild(select=identifier)
+        return self.row is not None and self.row.key == identifier
+
     def toggle_fold(self) -> None:
         row = self.row
         if isinstance(row, GroupRow):
