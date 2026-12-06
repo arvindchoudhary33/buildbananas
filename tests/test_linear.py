@@ -112,3 +112,84 @@ async def test_fetch_comments_follows_every_page(
         "comment 3",
         "comment 5",
     ]
+
+
+def project_refs(teams: int = 1, labels: tuple[str, ...] = ("stage: design",)) -> dict:
+    team = {
+        "id": "team",
+        "states": {"nodes": [{"id": "todo", "name": "Todo"}]},
+        "labels": {"nodes": [{"id": f"id-{name}", "name": name} for name in labels]},
+    }
+    return {
+        "viewer": {"id": "me"},
+        "projects": {"nodes": [{"id": "project", "teams": {"nodes": [team] * teams}}]},
+    }
+
+
+def serve_create(
+    monkeypatch: pytest.MonkeyPatch, refs: dict, created: dict | None = None
+) -> list[dict]:
+    sent: list[dict] = []
+
+    async def graphql(api_key: str, query: str, variables: dict) -> dict:
+        sent.append(variables)
+        if query == linear.PROJECT_REFS_QUERY:
+            return refs
+        assert query == linear.CREATE_MUTATION
+        return {
+            "issueCreate": created
+            or {"success": True, "issue": {"identifier": "PRE-500"}}
+        }
+
+    monkeypatch.setattr(linear, "graphql", graphql)
+    return sent
+
+
+async def test_create_issue_starts_at_design_assigned_to_you(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_create(monkeypatch, project_refs())
+
+    identifier = await linear.create_issue("key", "Agent Workflow Harness", "Fix it")
+
+    assert identifier == "PRE-500"
+    assert sent == [
+        {"project": "Agent Workflow Harness"},
+        {
+            "input": {
+                "title": "Fix it",
+                "teamId": "team",
+                "projectId": "project",
+                "stateId": "todo",
+                "labelIds": ["id-stage: design"],
+                "assigneeId": "me",
+            }
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("refs", "message"),
+    [
+        ({"viewer": {"id": "me"}, "projects": {"nodes": []}}, "one Linear project"),
+        (project_refs(teams=2), "exactly one team"),
+        (project_refs(labels=()), "Missing in Linear: stage: design"),
+    ],
+)
+async def test_create_issue_refuses_before_writing(
+    monkeypatch: pytest.MonkeyPatch, refs: dict, message: str
+) -> None:
+    sent = serve_create(monkeypatch, refs)
+
+    with pytest.raises(linear.LinearError, match=message):
+        await linear.create_issue("key", "Agent Workflow Harness", "Fix it")
+    assert len(sent) == 1
+
+
+async def test_create_issue_reports_a_rejected_create(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve_create(monkeypatch, project_refs(), {"success": False, "issue": None})
+
+    with pytest.raises(linear.LinearError, match="rejected the new task: Fix it"):
+        await linear.create_issue("key", "Agent Workflow Harness", "Fix it")

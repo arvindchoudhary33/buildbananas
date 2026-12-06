@@ -281,6 +281,96 @@ async def test_reject_note_is_its_own_confirm(
         assert app.focused_pane() == "board"
 
 
+def record_creates(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    sent: list[tuple[str, str]] = []
+
+    async def create_issue(api_key: str, project: str, title: str) -> str:
+        sent.append((project, title))
+        return "PRE-500"
+
+    monkeypatch.setattr(app_module, "create_issue", create_issue)
+    return sent
+
+
+def record_statuses(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    sent: list[tuple[str, str]] = []
+
+    async def set_status(api_key: str, issue: Issue, status: str) -> None:
+        sent.append((issue.identifier, status))
+
+    monkeypatch.setattr(app_module, "set_status", set_status)
+    return sent
+
+
+async def test_o_asks_for_a_title_and_creates_the_task(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = record_creates(monkeypatch)
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("o")
+        assert question(app) == "New design task, Todo, titled:"
+        await pilot.press("escape")
+        assert notes == [CANCELLED]
+        await pilot.press("o", *"Fix the login", "enter")
+        await wait_for(pilot, lambda: len(notes) == 2)
+        assert sent == [("Agent Workflow Harness", "Fix the login")]
+        assert notes[-1] == "Created PRE-500: Fix the login"
+        assert app.focused_pane() == "board"
+
+
+async def test_new_from_the_command_line_asks_yes_or_no(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = record_creates(monkeypatch)
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("colon", *"new Fix it", "enter")
+        await wait_for(pilot, lambda: dialog(app) is not None)
+        assert question(app) == 'New design task, Todo: "Fix it"?'
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(sent))
+        assert sent == [("Agent Workflow Harness", "Fix it")]
+
+
+async def test_dd_asks_then_cancels_the_task(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = record_statuses(monkeypatch)
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("d", "d")
+        assert question(app) == "Close PRE-336? Sets Canceled."
+        await pilot.press("n")
+        await pilot.pause()
+        assert sent == []
+        await pilot.press("d", "d", "y")
+        await wait_for(pilot, lambda: bool(sent))
+        assert sent == [("PRE-336", "Canceled")]
+        await wait_for(pilot, lambda: notes[-1] != CANCELLED)
+        assert notes[-1] == "PRE-336 closed (Canceled)"
+
+
+async def test_dd_is_refused_while_an_agent_runs(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = record_statuses(monkeypatch)
+    app = make_app()
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        app.store.set_jobs({"PRE-336": job("PRE-336", "running")})
+        await pilot.press("d", "d")
+        assert dialog(app) is None
+        assert notes[-1] == "PRE-336 has an agent running: stop it first (X)"
+        assert sent == []
+
+
 async def test_approve_asks_and_only_y_allows(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:

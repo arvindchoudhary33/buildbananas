@@ -59,6 +59,9 @@ def test_registry_problems(commands: tuple[Command, ...], message: str) -> None:
         ("qu", "quit", None),
         ("reject needs tests", "reject", "needs tests"),
         ("rej   spaced   note ", "reject", "spaced   note"),
+        ("new Fix the login", "new_task", "Fix the login"),
+        ("close-task", "close_task", None),
+        ("close", "close_chat", None),
     ],
 )
 def test_resolve(text: str, command: str, arg: str | None) -> None:
@@ -117,7 +120,16 @@ def test_approve_stops_at_the_last_stage() -> None:
 
 def test_writes_ask_first() -> None:
     asking = {command.id for command in COMMANDS if command.confirm}
-    assert asking == {"run", "cancel", "approve", "reject", "post", "comment"}
+    assert asking == {
+        "run",
+        "cancel",
+        "approve",
+        "reject",
+        "post",
+        "comment",
+        "new_task",
+        "close_task",
+    }
 
 
 @pytest.mark.parametrize(
@@ -148,12 +160,37 @@ def test_writes_ask_first() -> None:
             "needs tests",
             'Send PRE-1 back to design with "needs tests"?',
         ),
+        ("new_task", None, None, "New design task, Todo, titled:"),
+        ("new_task", None, "Fix it", 'New design task, Todo: "Fix it"?'),
+        ("close_task", issue(), None, "Close PRE-1? Sets Canceled."),
     ],
 )
-def test_questions(command: str, task: Issue, arg: str | None, question: str) -> None:
+def test_questions(
+    command: str, task: Issue | None, arg: str | None, question: str
+) -> None:
     confirm = COMMAND_BY_ID[command].confirm
     assert confirm is not None
     assert confirm(Context(task), arg) == question
+
+
+def test_new_task_needs_nothing() -> None:
+    assert COMMAND_BY_ID["new_task"].available(Context()) is None
+
+
+def test_close_availability() -> None:
+    close = COMMAND_BY_ID["close_task"].available
+    assert close(Context()) == "No task selected"
+    assert close(Context(issue())) is None
+    assert close(Context(issue(status="In Review"))) is None
+    assert close(Context(issue(), jobs={"PRE-1": "running"})) == (
+        "PRE-1 has an agent running: stop it first (X)"
+    )
+    assert close(Context(issue(), chat="PRE-1")) == (
+        "PRE-1 has a chat open: close it first (q in the chat)"
+    )
+    assert close(Context(issue(), chat="PRE-2")) is None
+    done = Issue("PRE-1", "Task", "Canceled", "canceled", "me", (), "", "u")
+    assert close(Context(done)) == "PRE-1 is Canceled"
 
 
 def test_chat_availability(tmp_path) -> None:

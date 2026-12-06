@@ -86,13 +86,13 @@ def test_keys_wrap_so_descriptions_and_names_stay_whole(
 
 def test_footer_lists_the_prefixes_from_the_keymap(tmp_path: Path) -> None:
     path = tmp_path / "keymap.toml"
-    assert "Pause after g, <C-w>, <Space>, z, y, d or c to see" in footer(
+    assert "Pause after g, <C-w>, <Space>, z, d, y or c to see" in footer(
         default_bindings(COMMANDS), path
     )
     path.write_text('[keys]\nrefresh = ["<F5>r"]\n', encoding="utf-8")
     bindings, errors = load_keymap(default_bindings(COMMANDS), path)
     assert errors == []
-    assert "Pause after g, <C-w>, <Space>, z, y, d, c or <F5> to see" in footer(
+    assert "Pause after g, <C-w>, <Space>, z, d, y, c or <F5> to see" in footer(
         bindings, path
     )
 
