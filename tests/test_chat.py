@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -127,7 +128,19 @@ def test_options_match_the_stage_limits() -> None:
         "preset": "claude_code",
         "append": "seed",
     }
-    assert options.env == {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+    assert options.env == {
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "383000",
+    }
+
+
+def test_a_task_chat_posts_its_compaction_summary_but_the_console_does_not() -> None:
+    task = json.loads(chat_options(replace(SETUP, identifier="PRE-1")).settings or "")
+    console = json.loads(chat_options(SETUP).settings or "")
+    assert set(task["hooks"]) == {"PreCompact", "PostCompact"}
+    post = task["hooks"]["PostCompact"][0]["hooks"][0]["command"]
+    assert post.endswith("post-compact PRE-1 chat")
+    assert set(console["hooks"]) == {"PreCompact"}
 
 
 def test_options_without_context_keep_the_default_prompt() -> None:

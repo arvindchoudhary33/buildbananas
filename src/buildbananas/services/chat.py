@@ -23,9 +23,10 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import McpSdkServerConfig, StreamEvent, SystemPromptPreset
 
-from buildbananas.core.jobs import JobState, context_text
+from buildbananas.core.jobs import HANDOFF_TOKENS, JobState, context_text
 from buildbananas.core.models import Comment, Issue, latest_handoff
 from buildbananas.core.stream import BUDGET_SUBTYPE, context_size, tool_summary
+from buildbananas.hooks import compaction_settings
 from buildbananas.services.console import (
     FILE_TOOLS,
     SERVER,
@@ -35,12 +36,12 @@ from buildbananas.services.console import (
     console_context,
 )
 from buildbananas.services.runner import (
+    AGENT_ENV,
     BUILD_ALLOWED,
     BUILD_BUDGET_USD,
     BUILD_TOOLS,
     DESIGN_SECTIONS,
     DESIGN_TOOLS,
-    HANDOFF_TOKENS,
     LINE_LIMIT,
     MAX_BUDGET_USD,
 )
@@ -188,6 +189,8 @@ class ChatSetup:
     fresh_context: str | None = None
     # Asks before the calls no allow rule covers; without it those are denied.
     can_use_tool: CanUseTool | None = None
+    # The task a compaction summary is posted on; the console has none.
+    identifier: str | None = None
 
 
 def chat_options(setup: ChatSetup) -> ClaudeAgentOptions:
@@ -209,7 +212,8 @@ def chat_options(setup: ChatSetup) -> ClaudeAgentOptions:
         max_budget_usd=setup.budget_usd,
         cwd=setup.cwd,
         include_partial_messages=True,
-        env={"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
+        env=AGENT_ENV,
+        settings=compaction_settings(setup.identifier, "chat"),
         extra_args={"restricted": None, "disable-slash-commands": None},
         max_buffer_size=LINE_LIMIT,
     )
@@ -607,7 +611,7 @@ def chat_context(issue: Issue, comments: Sequence[Comment]) -> str:
     discussion = "\n\n".join(
         f"{c.author}: {c.body}"
         for c in comments
-        if not c.is_handoff and not c.is_operator
+        if not c.is_handoff and not c.is_record
     )
     parts.append(f"# Comments, oldest first\n\n{discussion or '(none)'}")
     return "\n\n".join(parts)
@@ -647,6 +651,7 @@ async def open_task_chat(
         baseline_usd=start.baseline_usd,
         spent_usd=start.spent_usd,
         fresh_context=chat_context(issue, comments),
+        identifier=issue.identifier,
     )
     return await _open(root, path, start, setup, on_event, client_factory)
 

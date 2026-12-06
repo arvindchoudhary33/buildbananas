@@ -12,8 +12,11 @@ HANDOFF_PREFIX = "**["
 # The agents whose comments are a stage's handoff; other tagged comments are feedback.
 HANDOFF_ROLES = ("designer", "builder")
 CONSOLE_TAG = "**[console]**"
-# buildbananas' own record of a job that ended without a handoff; agents never see it.
+# Records agents never see: a job that ended without a handoff, the summary of an
+# agent's compacted context, and the handoff of one of your own sessions.
 OPERATOR_TAG = "**[operator]**"
+COMPACTION_TAG = "**[compaction]**"
+SESSION_HANDOFF_TAG = "**[session handoff]**"
 
 
 @dataclass(frozen=True)
@@ -54,8 +57,8 @@ class Comment:
         return any(self.body.startswith(handoff_tag(role)) for role in HANDOFF_ROLES)
 
     @property
-    def is_operator(self) -> bool:
-        return self.body.startswith(OPERATOR_TAG)
+    def is_record(self) -> bool:
+        return self.body.startswith((OPERATOR_TAG, COMPACTION_TAG, SESSION_HANDOFF_TAG))
 
 
 def split_discussion(comments: Sequence[Comment]) -> tuple[str | None, list[Comment]]:

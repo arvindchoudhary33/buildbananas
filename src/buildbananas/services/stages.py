@@ -46,7 +46,9 @@ async def design_stage(
 ) -> AgentResult:
     comments = await load_comments(issue)
     await mark_working(api_key, issue)
-    return await run_design(repo, build_design_prompt(issue, comments), on_event, inbox)
+    return await run_design(
+        repo, build_design_prompt(issue, comments), on_event, inbox, issue.identifier
+    )
 
 
 async def build_stage(
@@ -69,6 +71,7 @@ async def build_stage(
         build_build_prompt(issue, feedback, design),
         on_event,
         inbox,
+        issue.identifier,
     )
     return AgentResult(await handoff_text(worktree, result.text), result.cost_usd)
 

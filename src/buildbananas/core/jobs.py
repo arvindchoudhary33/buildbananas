@@ -174,6 +174,11 @@ def duration(seconds: float) -> str:
     return f"{minutes}m{rest:02d}s" if minutes else f"{rest}s"
 
 
+# Agents and your own sessions hand off here, below the auto-compact near 350k,
+# so a fresh session continues before claude summarizes the old one.
+HANDOFF_TOKENS = 300_000
+
+
 def context_text(tokens: int) -> str:
     size = f"{tokens // 1000}k" if tokens >= 1000 else str(tokens)
     return f"{size} context"

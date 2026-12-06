@@ -250,9 +250,7 @@ def last_note(
     """Feedback since this round, or else the note this round answers."""
 
     def notes(start: int, end: int) -> list[Comment]:
-        return [
-            c for c in comments[start:end] if not c.is_handoff and not c.is_operator
-        ]
+        return [c for c in comments[start:end] if not c.is_handoff and not c.is_record]
 
     latest = handoffs[-1]
     since = notes(latest + 1, len(comments))

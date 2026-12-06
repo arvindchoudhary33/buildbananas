@@ -8,9 +8,10 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from buildbananas.core.jobs import Steer
+from buildbananas.core.jobs import HANDOFF_TOKENS, Steer
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.stream import Outcome, Progress
+from buildbananas.hooks import compaction_settings
 
 # A big tool result arrives as one stream-json line; asyncio's default is 64 KiB.
 LINE_LIMIT = 16 * 1024 * 1024
@@ -48,8 +49,14 @@ CHECKS: ruff check ok; ruff format ok
 COMMIT: feat(build): run the build stage in a git worktree"""
 
 
-# Below the 350k auto-compact, so the agent hands off before claude summarizes it.
-HANDOFF_TOKENS = 300_000
+# Compaction is the fallback for a handoff that did not happen. Claude Code compacts
+# about 33k under this window, so near 350k.
+COMPACT_WINDOW = "383000"
+AGENT_ENV = {
+    # Otherwise `-p` can wait at exit for background work the agent started.
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": COMPACT_WINDOW,
+}
 HANDOFF_NOTE = """Your context is nearly full, so this session ends here and a fresh session continues the task. Stop working now and reply with a handoff for it instead of your final output: what you did, the decisions you made and why, the files you changed, what you checked, what is left, and any messages from the user still to act on."""
 CONTINUATION = (
     "\n\n# Your previous session ran out of context. Continue from its handoff\n\n"
@@ -79,7 +86,7 @@ class AgentResult:
 
 def _discussion(comments: Sequence[Comment]) -> str:
     return (
-        "\n\n".join(f"{c.author}: {c.body}" for c in comments if not c.is_operator)
+        "\n\n".join(f"{c.author}: {c.body}" for c in comments if not c.is_record)
         or "(none)"
     )
 
@@ -109,9 +116,16 @@ def build_build_prompt(issue: Issue, comments: Sequence[Comment], design: str) -
 
 
 async def run_design(
-    repo: str, prompt: str, on_event: OnEvent | None = None, inbox: Inbox | None = None
+    repo: str,
+    prompt: str,
+    on_event: OnEvent | None = None,
+    inbox: Inbox | None = None,
+    identifier: str | None = None,
 ) -> AgentResult:
-    return await _run(repo, prompt, DESIGN_TOOLS, MAX_BUDGET_USD, (), on_event, inbox)
+    settings = compaction_settings(identifier, "designer")
+    return await _run(
+        repo, prompt, DESIGN_TOOLS, MAX_BUDGET_USD, (), settings, on_event, inbox
+    )
 
 
 async def run_build(
@@ -119,9 +133,18 @@ async def run_build(
     prompt: str,
     on_event: OnEvent | None = None,
     inbox: Inbox | None = None,
+    identifier: str | None = None,
 ) -> AgentResult:
+    settings = compaction_settings(identifier, "builder")
     return await _run(
-        worktree, prompt, BUILD_TOOLS, BUILD_BUDGET_USD, BUILD_ALLOWED, on_event, inbox
+        worktree,
+        prompt,
+        BUILD_TOOLS,
+        BUILD_BUDGET_USD,
+        BUILD_ALLOWED,
+        settings,
+        on_event,
+        inbox,
     )
 
 
@@ -267,6 +290,7 @@ async def _run(
     tools: str,
     budget: str,
     allowed: tuple[str, ...],
+    settings: str,
     on_event: OnEvent | None,
     inbox: Inbox | None = None,
 ) -> AgentResult:
@@ -284,7 +308,7 @@ async def _run(
             if left <= 0:
                 raise AgentError(f"budget reached (${progress.cost_usd:.2f})")
             text, session = await _session(
-                cwd, brief, tools, f"{left:.2f}", allowed, on_event, progress,
+                cwd, brief, tools, f"{left:.2f}", allowed, settings, on_event, progress,
                 steers if pump else None, carry, unsent,
             )  # fmt: skip
             if not session.handed_off:
@@ -309,6 +333,7 @@ async def _session(
     tools: str,
     budget: str,
     allowed: tuple[str, ...],
+    settings: str,
     on_event: OnEvent | None,
     progress: Progress,
     steers: asyncio.Queue[Steer] | None,
@@ -316,7 +341,7 @@ async def _session(
     unsent: Sequence[Steer],
 ) -> tuple[str, Conversation]:
     try:
-        process = await _start(cwd, tools, budget, allowed)
+        process = await _start(cwd, tools, budget, allowed, settings)
     except OSError as error:
         raise AgentError(f"Could not start claude in {cwd}: {error}") from error
     assert process.stderr
@@ -413,7 +438,7 @@ def _failure(outcome: Outcome) -> str:
 
 
 async def _start(
-    cwd: str, tools: str, budget: str, allowed: tuple[str, ...]
+    cwd: str, tools: str, budget: str, allowed: tuple[str, ...], settings: str
 ) -> asyncio.subprocess.Process:
     return await asyncio.create_subprocess_exec(
         "claude",
@@ -426,6 +451,9 @@ async def _start(
         tools,
         *(("--allowedTools", ",".join(allowed)) if allowed else ()),
         "--strict-mcp-config",
+        # `--restricted` loads no user settings, so these hooks are the only ones.
+        "--settings",
+        settings,
         "--disable-slash-commands",
         "--permission-mode",
         "dontAsk",
@@ -435,8 +463,7 @@ async def _start(
         "stream-json",
         "--verbose",
         cwd=cwd,
-        # Otherwise `-p` can wait at exit for background work the agent started.
-        env={**os.environ, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
+        env={**os.environ, **AGENT_ENV},
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

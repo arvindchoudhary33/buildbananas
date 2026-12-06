@@ -72,7 +72,8 @@ def interrupted(*_) -> None:
 
 def main() -> None:
     signal.signal(signal.SIGINT, interrupted)
-    assert {"--input-format", "--replay-user-messages"} <= set(sys.argv)
+    assert {"--input-format", "--replay-user-messages", "--settings"} <= set(sys.argv)
+    assert os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "383000"
     mode = os.environ.get("FAKE_CLAUDE", "steer")
     emit({"type": "system", "subtype": "init", "session_id": "fake", "model": "fake"})
     first = read(GIVE_UP_SECONDS)
