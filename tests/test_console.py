@@ -27,7 +27,7 @@ class Host:
         self.repo = repo
         self.answer = True
         self.asked: list[tuple[str, str]] = []
-        self.done: list[tuple[str, str, str | None]] = []
+        self.done: list[tuple[str, str | None, str | None]] = []
         self.jobs: dict[str, str] = {}
         self.fail: str | None = None
         self.log: str | None = None
@@ -49,18 +49,19 @@ class Host:
     def job_log(self, identifier: str) -> str | None:
         return self.log
 
-    def context_for(self, issue: Issue) -> Context:
+    def context_for(self, issue: Issue | None) -> Context:
         return Context(issue, self.repo, self.jobs, None, None, True)
 
     async def ask(self, title: str, question: str) -> bool:
         self.asked.append((title, question))
         return self.answer
 
-    async def perform(self, command: str, issue: Issue, arg: str | None) -> str:
+    async def perform(self, command: str, issue: Issue | None, arg: str | None) -> str:
         if self.fail:
             raise ConsoleActionError(self.fail)
-        self.done.append((command, issue.identifier, arg))
-        return f"{command} {issue.identifier}"
+        identifier = issue.identifier if issue else None
+        self.done.append((command, identifier, arg))
+        return f"{command} {identifier}"
 
 
 @pytest.fixture
@@ -134,6 +135,8 @@ async def test_a_no_is_a_deny_claude_reads(console: ConsoleTools, host: Host) ->
         ("reject", {"task": "PRE-336"}, "mcp__console__reject needs a note."),
         ("comment", {"task": "PRE-336", "text": "  "}, "needs a text"),
         ("stop", {"task": "PRE-336"}, "PRE-336 has no agent running"),
+        ("new_task", {}, "mcp__console__new_task needs a title."),
+        ("close_task", {"task": "PRE-337"}, "PRE-337 is Done"),
     ],
 )
 async def test_a_write_that_cannot_run_is_refused_without_asking(
@@ -213,3 +216,32 @@ async def test_a_failed_write_is_an_error_result(
         "Linear rejected the comment",
         True,
     )
+
+
+async def test_new_task_needs_no_task(console: ConsoleTools, host: Host) -> None:
+    verdict = await console.can_use_tool(
+        "mcp__console__new_task", {"title": "Fix it"}, ASK
+    )
+    assert isinstance(verdict, PermissionResultAllow)
+    assert host.asked == [("New task", 'New design task, Todo: "Fix it"?')]
+    assert await call(console, "new_task", title=" Fix it ") == (
+        "new_task None",
+        False,
+    )
+    assert host.done == [("new_task", None, "Fix it")]
+
+
+async def test_close_task_asks_and_is_refused_while_an_agent_runs(
+    console: ConsoleTools, host: Host
+) -> None:
+    verdict = await console.can_use_tool(
+        "mcp__console__close_task", {"task": "PRE-364"}, ASK
+    )
+    assert isinstance(verdict, PermissionResultAllow)
+    assert host.asked == [("Close the task", "Close PRE-364? Sets Canceled.")]
+    host.jobs = {"PRE-364": "running"}
+    assert await call(console, "close_task", task="PRE-364") == (
+        "PRE-364 has an agent running: stop it first (X)",
+        True,
+    )
+    assert host.done == []

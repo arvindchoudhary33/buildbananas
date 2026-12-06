@@ -32,7 +32,7 @@ LOG_LINES = 60
 DENIED = "The user said no. Do not try it again unless they ask."
 
 CONSOLE_BRIEF = """You are the console of a staged workflow on the Linear project "{project}": tasks move through design, build and verify, with agents doing each stage and the user approving each step.
-The user asks about the tasks and asks you to act on them. Look with list_tasks, show_task and show_log, and the repository with Read, Grep and Glob. Act with run, stop, approve, reject and comment.
+The user asks about the tasks and asks you to act on them. Look with list_tasks, show_task and show_log, and the repository with Read, Grep and Glob. Act with run, stop, approve, reject, comment, new_task and close_task.
 Every action asks the user first. If they say no, accept it. Comments and notes you write are posted as the user's, tagged as written by the console: write them the way the user would want them posted.
 Keep replies short, in markdown."""
 
@@ -46,18 +46,24 @@ class ConsoleHost(Protocol):
     def agent(self, identifier: str) -> str | None: ...
     async def comments(self, issue: Issue) -> Sequence[Comment]: ...
     def job_log(self, identifier: str) -> str | None: ...
-    def context_for(self, issue: Issue) -> Context: ...
+    def context_for(self, issue: Issue | None) -> Context: ...
     async def ask(self, title: str, question: str) -> bool: ...
-    async def perform(self, command: str, issue: Issue, arg: str | None) -> str: ...
+    async def perform(
+        self, command: str, issue: Issue | None, arg: str | None
+    ) -> str: ...
 
 
 @dataclass(frozen=True)
 class Action:
-    """A write tool: the registry command it runs and the input field for its argument."""
+    """A write tool: the registry command it runs and the input field for its argument.
+
+    `task`: it acts on the task named in its `task` field.
+    """
 
     command: str
     description: str
     arg: str | None = None
+    task: bool = True
 
 
 ACTIONS = {
@@ -66,6 +72,8 @@ ACTIONS = {
     "approve": Action("approve", "Approve a task waiting at a gate: moves it to the next stage"),
     "reject": Action("reject", "Send a task waiting at a gate back to its stage, with a note", "note"),
     "comment": Action("comment", "Add a comment to a task", "text"),
+    "new_task": Action("new_task", "Create a task at the design stage, assigned to the user", "title", task=False),
+    "close_task": Action("close_task", "Close a task: sets it to Canceled"),
 }  # fmt: skip
 
 
@@ -132,13 +140,13 @@ def console_tools(
         return _text("\n".join(log.splitlines()[-LOG_LINES:]))
 
     def write_tool(name: str, action: Action) -> SdkMcpTool[Any]:
-        schema: dict[str, type] = {"task": str}
+        schema: dict[str, type] = {"task": str} if action.task else {}
         if action.arg:
             schema[action.arg] = str
 
         async def handler(args: dict[str, Any]) -> ToolResult:
-            issue = find(args.get("task"))
-            if issue is None:
+            issue = find(args.get("task")) if action.task else None
+            if action.task and issue is None:
                 return _missing(args.get("task"))
             # Checked again: the board can change while the user answers.
             command = commands[action.command]
@@ -184,8 +192,8 @@ def console_tools(
         action = ACTIONS.get(name.removeprefix(TOOL_PREFIX))
         if action is None or not name.startswith(TOOL_PREFIX):
             return PermissionResultDeny(message=f"The console cannot use {name}.")
-        issue = find(tool_input.get("task"))
-        if issue is None:
+        issue = find(tool_input.get("task")) if action.task else None
+        if action.task and issue is None:
             return PermissionResultDeny(message=_missing_text(tool_input.get("task")))
         arg = _arg(tool_input, action)
         if action.arg and arg is None:

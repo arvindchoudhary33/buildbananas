@@ -1031,6 +1031,31 @@ async def test_console_comments_are_tagged(
         assert posted == [("PRE-371", "**[console]** Add retries")]
 
 
+async def test_the_console_creates_and_closes_tasks(
+    chat_app, chats: Chats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[tuple[str, str]] = []
+
+    async def create_issue(api_key: str, project: str, title: str) -> str:
+        sent.append(("create", title))
+        return "PRE-500"
+
+    async def set_status(api_key: str, issue: Issue, status: str) -> None:
+        sent.append((issue.identifier, status))
+
+    monkeypatch.setattr(app_module, "create_issue", create_issue)
+    monkeypatch.setattr(app_module, "set_status", set_status)
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await console_opened(app, pilot)
+        tools = app_console_tools(app, chats)
+        created = await tools["new_task"].handler({"title": "Fix it"})
+        assert created["content"][0]["text"] == "Created PRE-500: Fix it"
+        closed = await tools["close_task"].handler({"task": "PRE-364"})
+        assert closed["content"][0]["text"] == "PRE-364 closed (Canceled)"
+        assert sent == [("create", "Fix it"), ("PRE-364", "Canceled")]
+
+
 async def test_the_comment_command_posts_untagged(
     chat_app, chats: Chats, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -178,16 +178,20 @@ class ConsoleHost:
         except OSError:
             return None
 
-    def context_for(self, issue: Issue) -> Context:
+    def context_for(self, issue: Issue | None) -> Context:
         return self.app.context_for(issue)
 
     async def ask(self, title: str, question: str) -> bool:
         return await self.app.ask_console(title, question)
 
-    async def perform(self, command: str, issue: Issue, arg: str | None) -> str:
+    async def perform(self, command: str, issue: Issue | None, arg: str | None) -> str:
         app = self.app
         try:
-            if command == "run":
+            if command == "new_task":
+                done = await app.created(arg or "")
+            elif issue is None:
+                raise ConsoleActionError(f"The console needs a task for {command}")
+            elif command == "run":
                 warning = await app.started(issue)
                 done = f"Started the {issue.stage} agent on {issue.identifier}"
                 done = f"{done}. {warning}" if warning else done
@@ -199,6 +203,8 @@ class ConsoleHost:
                 done = await app.rejected(issue, f"{CONSOLE_TAG} {arg}")
             elif command == "comment":
                 done = await app.commented(issue, f"{CONSOLE_TAG} {arg}")
+            elif command == "close_task":
+                done = await app.closed(issue)
             else:
                 raise ConsoleActionError(f"The console cannot run {command}")
         except (LinearError, JobControlError) as error:
