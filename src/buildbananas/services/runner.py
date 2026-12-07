@@ -21,25 +21,26 @@ MAX_BUDGET_USD = "40"
 BUILD_BUDGET_USD = "40"
 DESIGN_TOOLS = "Read,Grep,Glob"
 BUILD_TOOLS = "Read,Grep,Glob,Edit,Write,Bash"
-BUILD_ALLOWED = (
-    "Edit",
-    "Write",
-    "Bash(git status *)",
-    "Bash(git diff *)",
-    "Bash(git log *)",
-    "Bash(uvx ruff *)",
-)
+# Any command, so the agents can run whatever checks the project has. The user
+# commits, so git's writes are denied. Deny rules match a command as it is usually
+# written (`git -C . push` slips past), so they keep honest agents on track and are
+# no security boundary.
+GIT_WRITES = tuple(
+    f"Bash(git {command} *)"
+    for command in (
+        "add", "am", "apply", "branch -d", "branch -D", "branch -m", "branch -M",
+        "checkout", "cherry-pick", "clean", "commit", "merge", "mv", "pull", "push",
+        "rebase", "reset", "restore", "revert", "rm", "stash", "switch", "tag",
+        "update-ref", "worktree",
+    )
+)  # fmt: skip
+BUILD_ALLOWED = ("Edit", "Write", "Bash")
 # Bash without Edit or Write: the verifier runs the checks and changes nothing. A
 # command that changes files anyway fails the verification (`verification_text`).
 VERIFY_TOOLS = "Read,Grep,Glob,Bash"
-VERIFY_ALLOWED = (
-    "Bash(git status *)",
-    "Bash(git diff *)",
-    "Bash(git log *)",
-    "Bash(uvx ruff check *)",
-    "Bash(uvx ruff format --check *)",
-    "Bash(uv run pytest *)",
-)
+VERIFY_ALLOWED = ("Bash",)
+
+PROJECT_CHECKS = """Find out how this project checks itself before you run anything: read what it documents in CLAUDE.md, AGENTS.md, README, pyproject.toml, package.json, Makefile or justfile, and its CI config (such as .github/workflows). Run its linters, formatter check, type checker and tests the way it runs them, from the current directory."""
 
 DESIGN_SECTIONS = ("Approach", "Files to change", "Risks", "Open questions")
 
@@ -49,10 +50,10 @@ Read the repository (read-only) and write a design for the task below in markdow
 Be specific: name real files and functions you found. Keep it short. Reply with the design only."""
 
 
-BUILD_BRIEF = """You are the builder in a staged workflow. Implement the approved design below in the current directory, which is a git worktree for this task.
+BUILD_BRIEF = f"""You are the builder in a staged workflow. Implement the approved design below in the current directory, which is a git worktree for this task.
 - Stay inside the current directory. Do not touch files outside it.
 - Follow the repository's existing conventions and build only what the design asks for.
-- Before you finish, run the checks you are allowed to run (uvx ruff check ., uvx ruff format --check .) and fix what they report.
+- Before you finish, run the project's checks and fix what they report. {PROJECT_CHECKS}
 - Do not commit, push or switch branches. The user commits.
 - If the design is unclear, make the smallest sensible choice and say so in your summary.
 Reply with a short summary of what you changed and how you checked it. End with two last lines in this form: each check you ran with ok or fail, then a real commit subject:
@@ -60,11 +61,11 @@ CHECKS: ruff check ok; ruff format ok
 COMMIT: feat(build): run the build stage in a git worktree"""
 
 
-VERIFY_BRIEF = """You are the verifier in a staged workflow. A builder implemented the approved design below in the current directory, which is a git worktree for this task. Check that change. Do not change anything.
+VERIFY_BRIEF = f"""You are the verifier in a staged workflow. A builder implemented the approved design below in the current directory, which is a git worktree for this task. Check that change. Do not change anything.
 - You cannot edit files. Do not run anything that changes files, such as a formatter or a fixer: any change to the worktree fails the verification.
 - Read the change: git status lists every changed and new file, git diff HEAD shows the edits. Read new files in full.
 - Check it against the design and the task: everything the design asks for is there, and nothing it does not ask for.
-- Run the checks you are allowed to run: uvx ruff check ., uvx ruff format --check ., uv run pytest.
+- Run the project's checks, the formatter only in its check mode. {PROJECT_CHECKS}
 - Look for bugs, missing error handling, unhandled edge cases and missing tests.
 Reply with your findings: what you checked, and each problem with its file and what is wrong, most serious first. Say plainly when you found none. End with two last lines in this form: each check you ran with ok or fail, then pass or fail for the whole change:
 CHECKS: ruff check ok; ruff format ok; pytest ok
@@ -163,7 +164,7 @@ async def run_design(
 ) -> AgentResult:
     settings = compaction_settings(identifier, "designer")
     return await _run(
-        repo, prompt, DESIGN_TOOLS, MAX_BUDGET_USD, (), settings, on_event, inbox
+        repo, prompt, DESIGN_TOOLS, MAX_BUDGET_USD, (), (), settings, on_event, inbox
     )
 
 
@@ -181,6 +182,7 @@ async def run_build(
         BUILD_TOOLS,
         BUILD_BUDGET_USD,
         BUILD_ALLOWED,
+        GIT_WRITES,
         settings,
         on_event,
         inbox,
@@ -201,6 +203,7 @@ async def run_verify(
         VERIFY_TOOLS,
         MAX_BUDGET_USD,
         VERIFY_ALLOWED,
+        GIT_WRITES,
         settings,
         on_event,
         inbox,
@@ -349,6 +352,7 @@ async def _run(
     tools: str,
     budget: str,
     allowed: tuple[str, ...],
+    denied: tuple[str, ...],
     settings: str,
     on_event: OnEvent | None,
     inbox: Inbox | None = None,
@@ -367,7 +371,8 @@ async def _run(
             if left <= 0:
                 raise AgentError(f"budget reached (${progress.cost_usd:.2f})")
             text, session = await _session(
-                cwd, brief, tools, f"{left:.2f}", allowed, settings, on_event, progress,
+                cwd, brief, tools, f"{left:.2f}", allowed, denied, settings, on_event,
+                progress,
                 steers if pump else None, carry, unsent,
             )  # fmt: skip
             if not session.handed_off:
@@ -392,6 +397,7 @@ async def _session(
     tools: str,
     budget: str,
     allowed: tuple[str, ...],
+    denied: tuple[str, ...],
     settings: str,
     on_event: OnEvent | None,
     progress: Progress,
@@ -400,7 +406,7 @@ async def _session(
     unsent: Sequence[Steer],
 ) -> tuple[str, Conversation]:
     try:
-        process = await _start(cwd, tools, budget, allowed, settings)
+        process = await _start(cwd, tools, budget, allowed, denied, settings)
     except OSError as error:
         raise AgentError(f"Could not start claude in {cwd}: {error}") from error
     assert process.stderr
@@ -497,7 +503,12 @@ def _failure(outcome: Outcome) -> str:
 
 
 async def _start(
-    cwd: str, tools: str, budget: str, allowed: tuple[str, ...], settings: str
+    cwd: str,
+    tools: str,
+    budget: str,
+    allowed: tuple[str, ...],
+    denied: tuple[str, ...],
+    settings: str,
 ) -> asyncio.subprocess.Process:
     return await asyncio.create_subprocess_exec(
         "claude",
@@ -509,6 +520,7 @@ async def _start(
         "--tools",
         tools,
         *(("--allowedTools", ",".join(allowed)) if allowed else ()),
+        *(("--disallowedTools", ",".join(denied)) if denied else ()),
         "--strict-mcp-config",
         # `--restricted` loads no user settings, so these hooks are the only ones.
         "--settings",

@@ -294,3 +294,32 @@ async def test_reject_writes_nothing_when_the_build_label_is_missing(
     with pytest.raises(linear.LinearError, match="Missing in Linear: stage: build"):
         await linear.reject("key", verify, "The test fails")
     assert len(sent) == 1
+
+
+async def test_hand_on_posts_the_handoff_and_moves_the_task_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_writes(monkeypatch, team_refs())
+    build = issue(1, "Task", "build", "In Progress", "started")
+
+    await linear.hand_on("key", build, "builder", "Built it.", "verify")
+    assert sent[1]["input"] == {
+        "issueId": "PRE-1",
+        "body": "**[builder]**\n\nBuilt it.",
+    }
+    assert sent[2]["input"] == {
+        "stateId": "In Progress",
+        "removedLabelIds": ["id-build"],
+        "addedLabelIds": ["id-verify"],
+    }
+
+
+async def test_hand_on_writes_nothing_when_the_verify_label_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_writes(monkeypatch, team_refs(labels=("design", "build")))
+    build = issue(1, "Task", "build", "In Progress", "started")
+
+    with pytest.raises(linear.LinearError, match="Missing in Linear: stage: verify"):
+        await linear.hand_on("key", build, "builder", "Built it.", "verify")
+    assert len(sent) == 1

@@ -42,6 +42,7 @@ from buildbananas.services.runner import (
     BUILD_TOOLS,
     DESIGN_SECTIONS,
     DESIGN_TOOLS,
+    GIT_WRITES,
     LINE_LIMIT,
     MAX_BUDGET_USD,
 )
@@ -176,6 +177,7 @@ class ChatSetup:
     tools: tuple[str, ...]
     allowed: tuple[str, ...]
     budget_usd: float
+    denied: tuple[str, ...] = ()
     resume: str | None = None
     fork: bool = False
     # Appended to the system prompt of a chat that starts fresh.
@@ -201,6 +203,7 @@ def chat_options(setup: ChatSetup) -> ClaudeAgentOptions:
     return ClaudeAgentOptions(
         tools=list(setup.tools),
         allowed_tools=list(setup.allowed),
+        disallowed_tools=list(setup.denied),
         system_prompt=system_prompt,
         strict_mcp_config=True,
         mcp_servers=dict(setup.mcp_servers or {}),
@@ -627,9 +630,11 @@ async def open_task_chat(
     stage = issue.stage
     if stage == "design":
         cwd, tools, allowed, budget = repo, DESIGN_TOOLS, (), MAX_BUDGET_USD
+        denied: tuple[str, ...] = ()
     elif stage == "build":
         worktree = await ensure_worktree(repo, issue.identifier)
         cwd, tools, allowed = str(worktree.path), BUILD_TOOLS, BUILD_ALLOWED
+        denied = GIT_WRITES
         budget = BUILD_BUDGET_USD
     else:
         raise ChatError(f"{issue.identifier} is at stage {stage}: no chat for it yet")
@@ -640,6 +645,7 @@ async def open_task_chat(
         cwd=cwd,
         tools=tuple(tools.split(",")),
         allowed=allowed,
+        denied=denied,
         budget_usd=budget_usd or float(budget),
         resume=start.resume,
         fork=start.fork,

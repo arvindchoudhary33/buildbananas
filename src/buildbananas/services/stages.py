@@ -1,19 +1,28 @@
-"""Run one stage of a task: the agent, then the handoff to Linear.
+"""Run one stage of a task: the agent, then the handoff to Linear. A stage that
+needs no review runs the next one straight away (`RUNS_ON`).
 
 No Textual import, so the TUI and the detached job share it.
 """
 
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 
 from buildbananas.core.build_report import tree_of
 from buildbananas.core.models import (
+    STAGE_PREFIX,
     WORKING_STATUS,
     Comment,
     Issue,
     latest_handoff,
     role_of,
+    runs_on,
 )
-from buildbananas.services.linear import LinearError, finish_stage, set_status
+from buildbananas.services.linear import (
+    LinearError,
+    finish_stage,
+    hand_on,
+    set_status,
+)
 from buildbananas.services.runner import (
     AgentResult,
     Inbox,
@@ -33,11 +42,13 @@ from buildbananas.services.worktree import (
 )
 
 BUILD_CHANGED = (
-    "The worktree of {identifier} changed since its build was approved, so the "
-    "verifier would not check the approved code"
+    "The worktree of {identifier} changed since its build was handed off, so the "
+    "verifier would not check that code"
 )
 
 LoadComments = Callable[[Issue], Awaitable[list[Comment]]]
+# A fresh reader of the user's messages for each stage the job runs.
+Inboxes = Callable[[], Inbox]
 
 
 async def run_stage(
@@ -46,12 +57,42 @@ async def run_stage(
     issue: Issue,
     load_comments: LoadComments,
     on_event: OnEvent | None = None,
-    inbox: Inbox | None = None,
+    inboxes: Inboxes | None = None,
+    on_next: Callable[[str], None] | None = None,
 ) -> AgentResult:
+    """Run the task's stage and hand off; `on_next` hears of each stage run after it.
+
+    Returns the last stage's result, with what every stage cost.
+    """
     stage = STAGE_RUNNERS.get(issue.stage, design_stage)
+    inbox = inboxes() if inboxes else None
     result = await stage(api_key, repo, issue, load_comments, on_event, inbox)
-    await finish_stage(api_key, issue, role_of(issue.stage), result.text)
-    return result
+    role = role_of(issue.stage)
+    next_stage = runs_on(issue.stage)
+    if next_stage is None:
+        await finish_stage(api_key, issue, role, result.text)
+        return result
+    if on_next:
+        on_next(next_stage)
+    await hand_on(api_key, issue, role, result.text, next_stage)
+    following = await run_stage(
+        api_key,
+        repo,
+        moved(issue, next_stage),
+        load_comments,
+        on_event,
+        inboxes,
+        on_next,
+    )
+    return AgentResult(following.text, result.cost_usd + following.cost_usd)
+
+
+def moved(issue: Issue, stage: str) -> Issue:
+    """The task as `hand_on` left it in Linear."""
+    labels = tuple(
+        label for label in issue.labels if not label.startswith(STAGE_PREFIX)
+    )
+    return replace(issue, status=WORKING_STATUS, labels=(STAGE_PREFIX + stage, *labels))
 
 
 async def design_stage(

@@ -285,16 +285,20 @@ def test_s_with_a_design_chat_open_finishes_it_and_starts_the_build() -> None:
     )
 
 
-def test_s_with_a_build_chat_open_hands_the_build_off() -> None:
+def test_s_with_a_build_chat_open_hands_the_build_off_to_the_verifier() -> None:
     ctx = Context(issue(stage="build"), chat="PRE-1")
     assert step_texts(ctx) == [
         "Write the final build summary",
         "Post it on Linear as the builder handoff",
+        "Approve: build → verify, with its worktree checked",
         "Close the chat",
+        "Start the verifier",
     ]
     confirm = COMMAND_BY_ID["run"].confirm
     assert confirm is not None
-    assert confirm(ctx, None).startswith("Finish the build of PRE-1 and hand it off?")
+    assert confirm(ctx, None).startswith(
+        "Finish the build of PRE-1 and start its verification?"
+    )
 
 
 def test_s_on_a_design_at_the_gate_approves_it_and_starts_the_build() -> None:

@@ -513,6 +513,7 @@ async def test_open_task_chat_starts_fresh_then_continues(
     assert options.cwd == "/repo"
     assert options.tools == ["Read", "Grep", "Glob"]
     assert options.allowed_tools == []
+    assert options.disallowed_tools == []
     assert options.max_budget_usd == 40.0
     assert options.resume is None
     assert "New design" in options.system_prompt["append"]
@@ -676,6 +677,7 @@ async def test_build_chat_runs_in_the_worktree(
     assert options.cwd == str(tmp_path / "wt" / "PRE-1")
     assert options.tools == ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]
     assert "Edit" in options.allowed_tools
+    assert "Bash(git commit *)" in options.disallowed_tools
     assert options.max_budget_usd == 40.0
     await session.close()
 

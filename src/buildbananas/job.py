@@ -67,6 +67,10 @@ class Job:
         )
         self.slot: int | None = None
         self.cancelled = False
+        # What the stages before the current one cost, when the job runs several.
+        self.spent_usd = 0.0
+        # Shared by every stage's inbox, so no stage is sent a message twice.
+        self.inbox_offset = 0
         folder = job_folder(root, identifier)
         # Before the state is saved: once the TUI sees this job it may send to it.
         (folder / INBOX_FILE).unlink(missing_ok=True)
@@ -146,14 +150,23 @@ class Job:
             issue,
             load_comments,
             self.on_event,
-            self.inbox(),
+            self.inbox,
+            self.next_stage,
         )
 
+    def next_stage(self, stage: str) -> None:
+        # Saved before Linear moves the task, so the TUI sees the job at the new
+        # stage first. The cost so far already counts every stage before.
+        self.spent_usd = self.state.cost_usd or self.spent_usd
+        self.stage = stage
+        self.state.stage = stage
+        self.save()
+        self.write_log(f"running {stage}")
+
     async def inbox(self) -> AsyncIterator[Steer]:
-        offset = 0
         while True:
-            steers, offset = await asyncio.to_thread(
-                read_steers, self.root, self.state.identifier, offset
+            steers, self.inbox_offset = await asyncio.to_thread(
+                read_steers, self.root, self.state.identifier, self.inbox_offset
             )
             for steer in steers:
                 self.write_log(f"message from the user: {steer.text}")
@@ -195,7 +208,8 @@ class Job:
         state.cache_creation_tokens = progress.cache_creation_tokens
         state.context_tokens = progress.context_tokens
         state.output_tokens = progress.output_tokens
-        state.cost_usd = progress.cost_usd
+        if progress.cost_usd is not None:
+            state.cost_usd = self.spent_usd + progress.cost_usd
         state.session_id = progress.session_id
         self.save()
 

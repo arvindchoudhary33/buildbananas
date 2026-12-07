@@ -5,9 +5,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import issue
+from conftest import issue, job
 
 from buildbananas.core.build_report import tree_line, tree_of, verdict_of
+from buildbananas.core.jobs import superseded
 from buildbananas.core.models import Comment, Issue
 from buildbananas.services import stages
 from buildbananas.services.linear import LinearError
@@ -122,7 +123,7 @@ async def test_the_verifier_does_not_start_on_a_changed_worktree(
     async def load(_: Issue) -> list[Comment]:
         return comments
 
-    with pytest.raises(WorktreeError, match="changed since its build was approved"):
+    with pytest.raises(WorktreeError, match="changed since its build was handed off"):
         await stages.verify_stage("key", str(repo), VERIFY, load)
     assert (runs, statuses) == ([], [])
 
@@ -170,3 +171,96 @@ def test_the_builder_reads_the_verifier_findings_as_feedback() -> None:
     ]
     assert [c.created_at for c in comments if c.is_feedback] == ["2", "3"]
     assert [c.is_handoff for c in comments] == [True, True, False, False]
+
+
+async def test_a_build_runs_on_into_its_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, worktree, comments = await built(tmp_path)
+    comments = comments[:1]
+    runs, _ = fake_verifier(monkeypatch, "Checked it.\nVERDICT: pass")
+    handed: list[tuple[str, str, str]] = []
+    posted: list[tuple[str, str, str]] = []
+    nexts: list[str] = []
+    inboxes: list[int] = []
+
+    async def run_build(worktree, prompt, on_event, inbox, identifier) -> AgentResult:
+        await asyncio.to_thread((Path(worktree) / "app.py").write_text, "v2\n")
+        return AgentResult("Built it.\nCOMMIT: feat: setup", 1.0)
+
+    async def hand_on(api_key: str, task: Issue, role: str, text: str, stage: str):
+        handed.append((task.stage, role, stage))
+        comments.append(Comment("bot", f"**[{role}]**\n\n{text}", "2"))
+
+    async def finish_stage(api_key: str, task: Issue, role: str, text: str) -> None:
+        posted.append((task.stage, task.status, role))
+
+    async def load(_: Issue) -> list[Comment]:
+        return list(comments)
+
+    def inbox():
+        inboxes.append(len(inboxes))
+        return None
+
+    monkeypatch.setattr(stages, "run_build", run_build)
+    monkeypatch.setattr(stages, "hand_on", hand_on)
+    monkeypatch.setattr(stages, "finish_stage", finish_stage)
+    build = issue(1, "Add a setup screen", "build", "In Progress", "started")
+
+    result = await stages.run_stage(
+        "key", str(repo), build, load, inboxes=inbox, on_next=nexts.append
+    )
+
+    assert handed == [("build", "builder", "verify")]
+    assert nexts == ["verify"]
+    assert [cwd for cwd, _ in runs] == [str(worktree)]
+    assert posted == [("verify", "In Progress", "verifier")]
+    assert inboxes == [0, 1]
+    assert verdict_of(result.text) is True
+    assert result.cost_usd == 1.5
+
+
+async def test_a_design_stops_for_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posted: list[str] = []
+    nexts: list[str] = []
+
+    async def run_design(repo, prompt, on_event, inbox, identifier) -> AgentResult:
+        return AgentResult("## Approach\nA screen.", 0.2)
+
+    async def finish_stage(api_key: str, task: Issue, role: str, text: str) -> None:
+        posted.append(role)
+
+    async def set_status(api_key: str, task: Issue, status: str) -> None:
+        pass
+
+    async def load(_: Issue) -> list[Comment]:
+        return []
+
+    monkeypatch.setattr(stages, "run_design", run_design)
+    monkeypatch.setattr(stages, "finish_stage", finish_stage)
+    monkeypatch.setattr(stages, "set_status", set_status)
+    design = issue(1, "Add a setup screen", "design")
+
+    await stages.run_stage("key", str(tmp_path), design, load, on_next=nexts.append)
+
+    assert (posted, nexts) == (["designer"], [])
+
+
+@pytest.mark.parametrize(
+    ("job_stage", "issue_stage", "stops"),
+    [
+        ("build", "build", False),
+        ("verify", "build", False),
+        ("build", "verify", False),
+        ("design", "build", True),
+        ("verify", "design", True),
+    ],
+)
+def test_a_job_handing_on_is_not_superseded(
+    job_stage: str, issue_stage: str, stops: bool
+) -> None:
+    running = job("PRE-1", "running", job_stage)
+    task = issue(1, "Task", issue_stage, "In Progress", "started")
+    assert (superseded(running, task) is not None) is stops

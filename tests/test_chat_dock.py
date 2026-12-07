@@ -17,7 +17,7 @@ from sdk_fakes import FakeClient, result, text, tool, usage
 from textual.widgets import Markdown, Static
 
 from buildbananas.core.build_report import tree_of
-from buildbananas.core.models import Comment, Issue
+from buildbananas.core.models import STAGES, Comment, Issue
 from buildbananas.services import chat as chat_module
 from buildbananas.services.chat import ChatError, final_prompt
 from buildbananas.services.console import DENIED
@@ -1437,10 +1437,13 @@ def steps(monkeypatch: pytest.MonkeyPatch, posts: Posts) -> Steps:
 
     async def approve(api_key: str, issue: Issue) -> str:
         steps.approved.append(issue.identifier)
+        next_stage = STAGES[STAGES.index(issue.stage) + 1]
         steps.move(
-            issue.identifier, status="In Progress", labels=("stage: build", "Feature")
+            issue.identifier,
+            status="In Progress",
+            labels=(f"stage: {next_stage}", "Feature"),
         )
-        return "build"
+        return next_stage
 
     async def start_job(root, issue: Issue) -> None:
         steps.started.append((issue.identifier, issue.stage))
@@ -1565,24 +1568,33 @@ async def test_closing_the_chat_stops_the_steps(
         assert posts.posted == steps.started == []
 
 
-async def test_s_in_a_build_chat_hands_the_build_off(
+async def test_s_in_a_build_chat_hands_the_build_off_to_the_verifier(
     make_app,
     chats: Chats,
     steps: Steps,
     posts: Posts,
     worktrees: list[str],
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    checked: list[str] = []
+
+    async def check_handoff(repo: str, identifier: str, handoff: str | None) -> None:
+        checked.append(identifier)
+
+    monkeypatch.setattr(app_module, "check_handoff", check_handoff)
     app = steps_app(make_app, steps, tmp_path)
     async with app.run_test(size=(120, 36)) as pilot:
         await build_chat(app, pilot)
         notes = notes_of(app)
         question = await press_s(app, pilot)
         assert question == (
-            "Finish the build of PRE-304 and hand it off?\n\n"
+            "Finish the build of PRE-304 and start its verification?\n\n"
             "1. Write the final build summary\n"
             "2. Post it on Linear as the builder handoff\n"
-            "3. Close the chat"
+            "3. Approve: build → verify, with its worktree checked\n"
+            "4. Close the chat\n"
+            "5. Start the verifier"
         )
         await pilot.press("y")
         await wait_for(pilot, lambda: len(chats.client.sent) == 1)
@@ -1590,11 +1602,12 @@ async def test_s_in_a_build_chat_hands_the_build_off(
         await wait_for(pilot, lambda: bool(notes) and notes[-1].startswith("PRE-304:"))
         assert notes[-1] == (
             "PRE-304: wrote the final build summary, posted the builder handoff, "
-            "closed the chat"
+            "approved the build, closed the chat, started the verifier"
         )
         assert posts.posted == [
             ("PRE-304", "builder", f"{BUILD_FINAL}\n\n(git status of bb/PRE-304)")
         ]
         await wait_for(pilot, lambda: chats.client.disconnected)
         assert not app.chat_dock.is_open
-        assert steps.approved == steps.started == []
+        assert checked == steps.approved == ["PRE-304"]
+        assert steps.started == [("PRE-304", "verify")]

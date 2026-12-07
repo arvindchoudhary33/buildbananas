@@ -6,6 +6,8 @@ STAGES = ("design", "build", "verify")
 ROLES = {"design": "designer", "build": "builder", "verify": "verifier"}
 # Sending a verification back reworks the build it checked.
 SENT_BACK_TO = {"verify": "build"}
+# A stage that needs no review of its own: its job runs the next stage straight away.
+RUNS_ON = {"build": "verify"}
 GATE_STATUS = "In Review"
 WORKING_STATUS = "In Progress"
 # Where a task goes when its agent stopped without a handoff.
@@ -95,6 +97,10 @@ def role_of(stage: str) -> str:
 
 def sent_back_to(stage: str) -> str:
     return SENT_BACK_TO.get(stage, stage)
+
+
+def runs_on(stage: str) -> str | None:
+    return RUNS_ON.get(stage)
 
 
 def handoff_tag(role: str) -> str:

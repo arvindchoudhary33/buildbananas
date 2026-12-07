@@ -374,6 +374,28 @@ async def finish_stage(api_key: str, issue: Issue, role: str, text: str) -> None
     await set_status(api_key, issue, GATE_STATUS)
 
 
+async def hand_on(api_key: str, issue: Issue, role: str, text: str, stage: str) -> None:
+    """Post the handoff and move the task on to `stage`, In Progress, with no review."""
+    # Before the comment, so a missing status or label writes nothing.
+    update = await _move_to(api_key, issue, stage)
+    posted = await graphql(
+        api_key,
+        COMMENT_MUTATION,
+        {
+            "input": {
+                "issueId": issue.identifier,
+                "body": f"{handoff_tag(role)}\n\n{text}",
+            }
+        },
+    )
+    if not posted["commentCreate"]["success"]:
+        raise LinearError(f"Linear rejected the handoff comment for {issue.identifier}")
+    try:
+        await _update(api_key, issue, update)
+    except LinearError as error:
+        raise LinearError(f"Handoff posted, but {error}") from error
+
+
 async def record_stop(api_key: str, identifier: str, note: str) -> None:
     """Leave a trace of a job that ended without a handoff, and free its task.
 
