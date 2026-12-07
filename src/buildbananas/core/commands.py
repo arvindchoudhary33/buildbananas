@@ -152,7 +152,7 @@ GATE_STEPS = {
 def run_steps(ctx: Context) -> tuple[Step, ...]:
     """What `s` does on the selected task, in order.
 
-    An open chat is finished first, and a design waiting at the gate approved.
+    An open chat is finished first, and a stage waiting at the gate approved.
     """
     issue = _selected(ctx)
     role = role_of(issue.stage)
@@ -172,9 +172,8 @@ def run_steps(ctx: Context) -> tuple[Step, ...]:
         f"posted the {role} handoff",
     )
     written = () if ctx.final_stage == issue.stage else (write,)
-    if issue.stage == "build":
-        return (*written, post, CLOSE_CHAT)
-    return (*written, post, APPROVE_DESIGN, CLOSE_CHAT, START_BUILDER)
+    approve, start_next = GATE_STEPS[issue.stage]
+    return (*written, post, approve, CLOSE_CHAT, start_next)
 
 
 def numbered(question: str, steps: tuple[str, ...]) -> str:
@@ -262,15 +261,9 @@ def _confirm_run(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
     steps = run_steps(ctx)
     if len(steps) > 1:
-        if issue.identifier != ctx.chat:
-            then = "the build" if issue.stage == "design" else "its verification"
-            question = (
-                f"Approve the {issue.stage} of {issue.identifier} and start {then}?"
-            )
-        elif issue.stage == "build":
-            question = f"Finish the build of {issue.identifier} and hand it off?"
-        else:
-            question = f"Finish the design of {issue.identifier} and start the build?"
+        then = "the build" if issue.stage == "design" else "its verification"
+        verb = "Approve" if issue.identifier != ctx.chat else "Finish"
+        question = f"{verb} the {issue.stage} of {issue.identifier} and start {then}?"
         return numbered(question, tuple(step.text for step in steps))
     role = role_of(issue.stage)
     question = f"Run the {role} on {issue.identifier}? Sets {WORKING_STATUS}."

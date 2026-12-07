@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
-from buildbananas.core.models import Issue, role_of
+from buildbananas.core.models import Issue, role_of, runs_on
 
 # The job writes a heartbeat every 10 s.
 HEARTBEAT_STALE_SECONDS = 60
@@ -122,9 +122,15 @@ def superseded(job: Job, issue: Issue | None) -> str | None:
         return None
     if issue.closed:
         return f"superseded: {issue.identifier} is {issue.status}"
-    if issue.stage != job.state.stage:
+    if issue.stage != job.state.stage and not handing_on(issue.stage, job.state.stage):
         return f"superseded: stage is now {issue.stage}"
     return None
+
+
+def handing_on(issue_stage: str, job_stage: str) -> bool:
+    """The job is moving the task on to the stage it runs next, and Linear or the
+    job's file has not caught up yet."""
+    return job_stage == runs_on(issue_stage) or issue_stage == runs_on(job_stage)
 
 
 def shown(job: Job, issue: Issue) -> bool:
