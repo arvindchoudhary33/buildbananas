@@ -1,0 +1,172 @@
+"""The verify stage: the verifier checks exactly the approved build, in its worktree."""
+
+import asyncio
+import subprocess
+from pathlib import Path
+
+import pytest
+from conftest import issue
+
+from buildbananas.core.build_report import tree_line, tree_of, verdict_of
+from buildbananas.core.models import Comment, Issue
+from buildbananas.services import stages
+from buildbananas.services.linear import LinearError
+from buildbananas.services.runner import AgentResult
+from buildbananas.services.worktree import (
+    WorktreeError,
+    ensure_worktree,
+    handoff_text,
+)
+
+VERIFY = issue(1, "Add a setup screen", "verify", "In Progress", "started")
+
+
+def git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+    )
+
+
+async def built(tmp_path: Path) -> tuple[Path, Path, list[Comment]]:
+    """A repo whose PRE-1 worktree holds the approved build, and its comments."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "app.py").write_text("v1\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "start")
+    worktree = await ensure_worktree(str(repo), "PRE-1")
+    (worktree.path / "app.py").write_text("v2\n")
+    build = await handoff_text(worktree, "Built it.\nCOMMIT: feat: setup")
+    comments = [
+        Comment("bot", "**[designer]**\n\n## Approach\nA screen.", "1"),
+        Comment("bot", f"**[builder]**\n\n{build}", "2"),
+        Comment("arvind", "Mind the empty state.", "3"),
+        Comment("bot", "**[operator]** The builder stopped.", "4"),
+    ]
+    return repo, worktree.path, comments
+
+
+def fake_verifier(
+    monkeypatch: pytest.MonkeyPatch, reply: str, edit: Path | None = None
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """The verifier answers `reply`, after writing to `edit` when given."""
+    runs: list[tuple[str, str]] = []
+    statuses: list[str] = []
+
+    async def run_verify(worktree, prompt, on_event, inbox, identifier) -> AgentResult:
+        runs.append((worktree, prompt))
+        if edit:
+            await asyncio.to_thread(edit.write_text, "reformatted\n")
+        return AgentResult(reply, 0.5)
+
+    async def set_status(api_key: str, task: Issue, status: str) -> None:
+        statuses.append(status)
+
+    monkeypatch.setattr(stages, "run_verify", run_verify)
+    monkeypatch.setattr(stages, "set_status", set_status)
+    return runs, statuses
+
+
+async def test_the_verifier_runs_in_the_worktree_and_hands_off_its_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, worktree, comments = await built(tmp_path)
+    approved = tree_of(comments[1].body)
+    runs, statuses = fake_verifier(
+        monkeypatch, "Checked it.\nCHECKS: pytest ok\nVERDICT: pass"
+    )
+
+    async def load(_: Issue) -> list[Comment]:
+        return comments
+
+    result = await stages.verify_stage("key", str(repo), VERIFY, load)
+
+    assert statuses == []
+    [(cwd, prompt)] = runs
+    assert cwd == str(worktree)
+    assert "# Approved design\n\n**[designer]**" in prompt
+    assert "# Approved build: the builder's summary\n\n**[builder]**" in prompt
+    assert "arvind: Mind the empty state." in prompt
+    assert "The builder stopped" not in prompt
+    assert verdict_of(result.text) is True
+    assert tree_line(approved or "") in result.text
+    assert result.cost_usd == 0.5
+
+
+async def test_a_verifier_that_edits_the_worktree_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, worktree, comments = await built(tmp_path)
+    fake_verifier(monkeypatch, "Fixed the format.\nVERDICT: pass", worktree / "app.py")
+
+    async def load(_: Issue) -> list[Comment]:
+        return comments
+
+    result = await stages.verify_stage("key", str(repo), VERIFY, load)
+
+    assert verdict_of(result.text) is False
+    assert "The worktree changed while the verifier ran" in result.text
+
+
+async def test_the_verifier_does_not_start_on_a_changed_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, worktree, comments = await built(tmp_path)
+    runs, statuses = fake_verifier(monkeypatch, "VERDICT: pass")
+    (worktree / "app.py").write_text("v3\n")
+
+    async def load(_: Issue) -> list[Comment]:
+        return comments
+
+    with pytest.raises(WorktreeError, match="changed since its build was approved"):
+        await stages.verify_stage("key", str(repo), VERIFY, load)
+    assert (runs, statuses) == ([], [])
+
+
+async def test_the_verifier_needs_a_design_and_a_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, comments = await built(tmp_path)
+    runs, _ = fake_verifier(monkeypatch, "VERDICT: pass")
+
+    async def load(_: Issue) -> list[Comment]:
+        return comments[:1]
+
+    with pytest.raises(LinearError, match="no design and build to verify"):
+        await stages.verify_stage("key", str(repo), VERIFY, load)
+    assert runs == []
+
+
+async def test_run_stage_posts_the_verifier_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, comments = await built(tmp_path)
+    fake_verifier(monkeypatch, "VERDICT: pass")
+    posted: list[tuple[str, str]] = []
+
+    async def finish_stage(api_key: str, task: Issue, role: str, text: str) -> None:
+        posted.append((role, text))
+
+    async def load(_: Issue) -> list[Comment]:
+        return comments
+
+    monkeypatch.setattr(stages, "finish_stage", finish_stage)
+    await stages.run_stage("key", str(repo), VERIFY, load)
+    [(role, text)] = posted
+    assert role == "verifier"
+    assert verdict_of(text) is True
+
+
+def test_the_builder_reads_the_verifier_findings_as_feedback() -> None:
+    comments = [
+        Comment("bot", "**[builder]**\n\nBuilt it.", "1"),
+        Comment("bot", "**[verifier]**\n\nThe test is missing.", "2"),
+        Comment("arvind", "Add the test.", "3"),
+        Comment("bot", "**[operator]** The builder stopped.", "4"),
+    ]
+    assert [c.created_at for c in comments if c.is_feedback] == ["2", "3"]
+    assert [c.is_handoff for c in comments] == [True, True, False, False]

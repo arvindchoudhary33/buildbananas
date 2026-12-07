@@ -13,12 +13,14 @@ from pathlib import Path
 from buildbananas.core.build_report import (
     CHECKS_LABEL,
     CHECKS_LINE,
+    VERDICT_LINE,
     FileChange,
     branch_line,
     changes_table,
     commands_block,
     tree_line,
     tree_of,
+    verdict_line,
 )
 
 WORKTREES_DIR = ".buildbananas-worktrees"
@@ -28,6 +30,10 @@ LOCK_POLL_SECONDS = 0.05
 BINARY_SNIFF_BYTES = 8000
 BRANCH_PREFIX = "bb/"
 COMMIT_LINE = re.compile(r"^COMMIT:\s*(.+?)\s*$", re.MULTILINE)
+HANDOFF_CHANGED = (
+    "The worktree of {identifier} changed since its handoff: press Ctrl-s in its "
+    "chat to post the changes, or send it back with x"
+)
 
 # `git worktree add` takes a repo-wide lock and fails when two run at once.
 _git_lock = asyncio.Lock()
@@ -143,8 +149,13 @@ async def handoff_text(worktree: Worktree, agent_text: str) -> str:
     )
 
 
-async def check_handoff(repo: str, identifier: str, handoff: str | None) -> None:
-    """Raise unless the worktree holds exactly the code the build handoff describes."""
+async def check_handoff(
+    repo: str, identifier: str, handoff: str | None, changed: str = HANDOFF_CHANGED
+) -> None:
+    """Raise unless the worktree holds exactly the code the handoff describes.
+
+    `changed` says what to do when it does not, with `{identifier}` filled in.
+    """
     if handoff is None:
         raise WorktreeError(f"{identifier} has no build handoff to approve")
     tree = tree_of(handoff)
@@ -159,10 +170,32 @@ async def check_handoff(repo: str, identifier: str, handoff: str | None) -> None
             f"{identifier} has no worktree at {path}, so its build cannot be checked"
         )
     if await worktree_tree(path) != tree:
-        raise WorktreeError(
-            f"The worktree of {identifier} changed since its handoff: press Ctrl-s "
-            "in its chat to post the changes, or send it back with x"
+        raise WorktreeError(changed.format(identifier=identifier))
+
+
+async def verification_text(worktree: Worktree, agent_text: str, approved: str) -> str:
+    """The verifier's handoff. It fails when the agent did not say pass, or when the
+    worktree is no longer the `approved` tree: then it checked other code than that.
+    """
+    verdicts = VERDICT_LINE.findall(agent_text)
+    said = verdicts[-1].lower().strip(" .*") if verdicts else None
+    checks = CHECKS_LINE.findall(agent_text)
+    summary = CHECKS_LINE.sub("", VERDICT_LINE.sub("", agent_text)).strip()
+    tree = await worktree_tree(worktree.path)
+    problems = []
+    if said not in ("pass", "fail"):
+        problems.append("The verifier gave no VERDICT line, so this counts as a fail.")
+    if tree != approved:
+        changes = "\n".join(await changes_between(worktree.path, approved, tree))
+        problems.append(
+            f"The worktree changed while the verifier ran (tree `{tree}`, approved "
+            f"`{approved}`), so it did not check the approved build:\n\n"
+            f"```\n{changes}\n```"
         )
+    lines = [verdict_line(said == "pass" and not problems), tree_line(tree)]
+    if checks:
+        lines.append(f"{CHECKS_LABEL} {checks[-1]}")
+    return "\n\n".join([summary, "\n".join(lines), *problems])
 
 
 async def worktree_tree(path: Path) -> str:

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from buildbananas.core.jobs import JobState, Steer, stop_note
-from buildbananas.core.models import Comment, Issue
+from buildbananas.core.models import STAGES, Comment, Issue
 from buildbananas.core.settings import SettingsError, read_settings
 from buildbananas.core.stream import Progress
 from buildbananas.services.linear import (
@@ -44,7 +44,6 @@ from buildbananas.state.job_files import (
     slots_folder,
 )
 
-STAGES = ("design", "build")
 HEARTBEAT_SECONDS = 10
 SLOT_POLL_SECONDS = 1
 RECORD_SECONDS = 20

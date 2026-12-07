@@ -9,14 +9,24 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from buildbananas.core.build_report import FileChange, changes_of, checks_of
+from buildbananas.core.build_report import (
+    VERDICT_LABEL,
+    FileChange,
+    changes_of,
+    checks_of,
+    verdict_of,
+)
+from buildbananas.core.commands import has_stage_chat
 from buildbananas.core.jobs import DIED, Job, context_text, duration
 from buildbananas.core.models import (
+    DONE_STATUS,
     GATE_STATUS,
     STAGES,
     Comment,
     Issue,
     handoff_tag,
+    role_of,
+    sent_back_to,
 )
 from buildbananas.services.runner import DESIGN_SECTIONS
 from buildbananas.ui.board_rows import short_age, stage_name
@@ -93,10 +103,6 @@ class Card:
     steps: tuple[Step, ...] = ()
     # (command id, label): the keys come from the keymap.
     actions: tuple[tuple[str, str], ...] = ()
-
-
-def role_of(stage: str) -> str:
-    return "builder" if stage == "build" else "designer"
 
 
 def card(
@@ -202,7 +208,7 @@ def gate_card(
 ) -> Card:
     stage = issue.stage
     title = f"{stage_name(stage).capitalize()} ready for your review"
-    actions = gate_actions(stage)
+    actions = gate_actions(issue)
     if comments is None:
         signal = (
             Signal(f"! Could not load the handoff: {problem}", "error")
@@ -227,6 +233,8 @@ def gate_card(
     detail = f"round {rounds}" if rounds > 1 else ""
     if role == "builder":
         signals, sections = build_parts(handoff)
+    elif role == "verifier":
+        signals, sections = verify_parts(handoff)
     else:
         signals, sections = design_parts(handoff)
     if note and note.label.startswith("Your note on"):
@@ -234,12 +242,19 @@ def gate_card(
     return Card(title, "bright", detail, signals, note, sections, actions=actions)
 
 
-def gate_actions(stage: str) -> tuple[tuple[str, str], ...]:
-    actions: list[tuple[str, str]] = []
-    if stage in STAGES[:-1]:
-        actions.append(("approve", f"approve → {STAGES[STAGES.index(stage) + 1]}"))
-    actions.append(("reject", "send back with a note"))
-    if stage in ("design", "build"):
+def gate_actions(issue: Issue) -> tuple[tuple[str, str], ...]:
+    stage = issue.stage
+    position = STAGES.index(stage) + 1 if stage in STAGES else 0
+    if position == len(STAGES):
+        actions = [("approve", f"approve → {DONE_STATUS}")]
+    elif position:
+        actions = [("approve", f"approve → {STAGES[position]}")]
+    else:
+        actions = []
+    back = sent_back_to(stage)
+    to = "" if back == stage else f" to {back}"
+    actions.append(("reject", f"send back{to} with a note"))
+    if has_stage_chat(issue):
         actions.append(("chat", "discuss in chat"))
     return tuple(actions)
 
@@ -322,6 +337,30 @@ def build_parts(handoff: str) -> tuple[tuple[Signal, ...], tuple[Section, ...]]:
     return tuple(signals), tuple(sections)
 
 
+def verify_parts(handoff: str) -> tuple[tuple[Signal, ...], tuple[Section, ...]]:
+    findings = handoff.split(VERDICT_LABEL)[0].strip()
+    passed = verdict_of(handoff)
+    verdict = {
+        True: Signal("✓ verified", "work"),
+        False: Signal("✗ verification failed", "error"),
+        None: Signal("? no verdict", "muted"),
+    }[passed]
+    checks = [
+        Signal(f"{mark} {check.name}", tone)
+        for check in checks_of(handoff)
+        for mark, tone in [CHECK_MARKS[check.passed]]
+    ]
+    sections = [Section("Findings", one_line(findings), more=rest(findings))]
+    # What `verification_text` adds below the verdict lines, when it failed the run.
+    _, _, after = handoff.partition(VERDICT_LABEL)
+    _, _, problems = after.partition("\n\n")
+    if problems.strip():
+        sections.append(
+            Section("Why it failed", one_line(problems), "error", more=rest(problems))
+        )
+    return (verdict, *checks), tuple(sections)
+
+
 def ready_card(issue: Issue) -> Card:
     stage = issue.stage
     signals = [
@@ -330,8 +369,9 @@ def ready_card(issue: Issue) -> Card:
         else Signal("✓ nothing blocking", "work")
     ]
     actions: tuple[tuple[str, str], ...] = ()
-    if stage in ("design", "build"):
-        actions = (("run", f"run the {role_of(stage)}"), ("chat", "chat"))
+    if stage in STAGES:
+        run = ("run", f"run the {role_of(stage)}")
+        actions = (run, ("chat", "chat")) if has_stage_chat(issue) else (run,)
     else:
         signals.append(Signal(f"! {stage_name(stage)} has no agent yet", "muted"))
     return Card(

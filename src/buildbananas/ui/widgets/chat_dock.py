@@ -15,7 +15,7 @@ from textual.widgets import Markdown, Static
 from textual.widgets.markdown import MarkdownStream
 
 from buildbananas.core.jobs import context_text
-from buildbananas.core.models import Issue
+from buildbananas.core.models import Issue, role_of
 from buildbananas.services.chat import (
     STOPPED,
     ChatClosed,
@@ -296,7 +296,7 @@ class ChatDock(Vertical):
 
     @property
     def role(self) -> str:
-        return "builder" if self.stage == "build" else "designer"
+        return role_of(self.stage)
 
     def refresh_header(self) -> None:
         if self.console:

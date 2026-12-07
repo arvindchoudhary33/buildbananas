@@ -29,6 +29,17 @@ BUILD_ALLOWED = (
     "Bash(git log *)",
     "Bash(uvx ruff *)",
 )
+# Bash without Edit or Write: the verifier runs the checks and changes nothing. A
+# command that changes files anyway fails the verification (`verification_text`).
+VERIFY_TOOLS = "Read,Grep,Glob,Bash"
+VERIFY_ALLOWED = (
+    "Bash(git status *)",
+    "Bash(git diff *)",
+    "Bash(git log *)",
+    "Bash(uvx ruff check *)",
+    "Bash(uvx ruff format --check *)",
+    "Bash(uv run pytest *)",
+)
 
 DESIGN_SECTIONS = ("Approach", "Files to change", "Risks", "Open questions")
 
@@ -47,6 +58,17 @@ BUILD_BRIEF = """You are the builder in a staged workflow. Implement the approve
 Reply with a short summary of what you changed and how you checked it. End with two last lines in this form: each check you ran with ok or fail, then a real commit subject:
 CHECKS: ruff check ok; ruff format ok
 COMMIT: feat(build): run the build stage in a git worktree"""
+
+
+VERIFY_BRIEF = """You are the verifier in a staged workflow. A builder implemented the approved design below in the current directory, which is a git worktree for this task. Check that change. Do not change anything.
+- You cannot edit files. Do not run anything that changes files, such as a formatter or a fixer: any change to the worktree fails the verification.
+- Read the change: git status lists every changed and new file, git diff HEAD shows the edits. Read new files in full.
+- Check it against the design and the task: everything the design asks for is there, and nothing it does not ask for.
+- Run the checks you are allowed to run: uvx ruff check ., uvx ruff format --check ., uv run pytest.
+- Look for bugs, missing error handling, unhandled edge cases and missing tests.
+Reply with your findings: what you checked, and each problem with its file and what is wrong, most serious first. Say plainly when you found none. End with two last lines in this form: each check you ran with ok or fail, then pass or fail for the whole change:
+CHECKS: ruff check ok; ruff format ok; pytest ok
+VERDICT: pass"""
 
 
 # Compaction is the fallback for a handoff that did not happen. Claude Code compacts
@@ -115,6 +137,23 @@ def build_build_prompt(issue: Issue, comments: Sequence[Comment], design: str) -
     )
 
 
+def build_verify_prompt(
+    issue: Issue, comments: Sequence[Comment], design: str, build: str
+) -> str:
+    discussion = _discussion(comments)
+    return (
+        f"{VERIFY_BRIEF}\n\n"
+        f"# Task {issue.identifier}: {issue.title}\n\n"
+        f"{issue.description or '(no description)'}\n\n"
+        f"# Approved design\n\n"
+        f"{design}\n\n"
+        f"# Approved build: the builder's summary\n\n"
+        f"{build}\n\n"
+        f"# Comments, oldest first\n\n"
+        f"{discussion}"
+    )
+
+
 async def run_design(
     repo: str,
     prompt: str,
@@ -142,6 +181,26 @@ async def run_build(
         BUILD_TOOLS,
         BUILD_BUDGET_USD,
         BUILD_ALLOWED,
+        settings,
+        on_event,
+        inbox,
+    )
+
+
+async def run_verify(
+    worktree: str,
+    prompt: str,
+    on_event: OnEvent | None = None,
+    inbox: Inbox | None = None,
+    identifier: str | None = None,
+) -> AgentResult:
+    settings = compaction_settings(identifier, "verifier")
+    return await _run(
+        worktree,
+        prompt,
+        VERIFY_TOOLS,
+        MAX_BUDGET_USD,
+        VERIFY_ALLOWED,
         settings,
         on_event,
         inbox,

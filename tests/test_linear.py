@@ -203,3 +203,94 @@ def test_project_refs_bounds_every_list() -> None:
     lists = re.findall(r"(\w+)(\([^)]*\))?\s*\{\s*nodes", linear.PROJECT_REFS_QUERY)
     assert [name for name, _ in lists] == ["projects", "teams", "states", "labels"]
     assert all("first:" in args for _, args in lists)
+
+
+def team_refs(labels: tuple[str, ...] = ("design", "build", "verify")) -> dict:
+    states = ("In Progress", "In Review", "Done")
+    return {
+        "issue": {
+            "team": {
+                "states": {"nodes": [{"id": s, "name": s} for s in states]},
+                "labels": {
+                    "nodes": [{"id": f"id-{n}", "name": f"stage: {n}"} for n in labels]
+                },
+            }
+        }
+    }
+
+
+def serve_writes(monkeypatch: pytest.MonkeyPatch, refs: dict) -> list[dict]:
+    """Answers the refs query with `refs`, and accepts every write."""
+    sent: list[dict] = []
+
+    async def graphql(api_key: str, query: str, variables: dict) -> dict:
+        sent.append(variables)
+        if query == linear.TEAM_REFS_QUERY:
+            return refs
+        if query == linear.COMMENT_MUTATION:
+            return {"commentCreate": {"success": True}}
+        return {"issueUpdate": {"success": True}}
+
+    monkeypatch.setattr(linear, "graphql", graphql)
+    return sent
+
+
+async def test_approve_moves_the_task_to_the_next_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_writes(monkeypatch, team_refs())
+    build = issue(1, "Task", "build", "In Review", "started")
+
+    assert await linear.approve("key", build) == "verify"
+    assert sent[-1]["input"] == {
+        "stateId": "In Progress",
+        "removedLabelIds": ["id-build"],
+        "addedLabelIds": ["id-verify"],
+    }
+
+
+async def test_approving_the_verification_marks_the_task_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_writes(monkeypatch, team_refs())
+    verify = issue(1, "Task", "verify", "In Review", "started")
+
+    assert await linear.approve("key", verify) == "Done"
+    assert sent[-1]["input"] == {"stateId": "Done"}
+
+
+async def test_reject_keeps_the_stage_and_sets_in_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_writes(monkeypatch, team_refs())
+    design = issue(1, "Task", "design", "In Review", "started")
+
+    assert await linear.reject("key", design, "More detail") == "design"
+    assert sent[1]["input"] == {"issueId": "PRE-1", "body": "More detail"}
+    assert sent[2]["input"] == {"stateId": "In Progress"}
+
+
+async def test_rejecting_the_verification_sends_the_task_back_to_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_writes(monkeypatch, team_refs())
+    verify = issue(1, "Task", "verify", "In Review", "started")
+
+    assert await linear.reject("key", verify, "The test fails") == "build"
+    assert sent[1]["input"] == {"issueId": "PRE-1", "body": "The test fails"}
+    assert sent[2]["input"] == {
+        "stateId": "In Progress",
+        "removedLabelIds": ["id-verify"],
+        "addedLabelIds": ["id-build"],
+    }
+
+
+async def test_reject_writes_nothing_when_the_build_label_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_writes(monkeypatch, team_refs(labels=("design", "verify")))
+    verify = issue(1, "Task", "verify", "In Review", "started")
+
+    with pytest.raises(linear.LinearError, match="Missing in Linear: stage: build"):
+        await linear.reject("key", verify, "The test fails")
+    assert len(sent) == 1

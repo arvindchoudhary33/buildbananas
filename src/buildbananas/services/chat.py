@@ -24,7 +24,7 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import McpSdkServerConfig, StreamEvent, SystemPromptPreset
 
 from buildbananas.core.jobs import HANDOFF_TOKENS, JobState, context_text
-from buildbananas.core.models import Comment, Issue, latest_handoff
+from buildbananas.core.models import Comment, Issue, latest_handoff, role_of
 from buildbananas.core.stream import BUDGET_SUBTYPE, context_size, tool_summary
 from buildbananas.hooks import compaction_settings
 from buildbananas.services.console import (
@@ -595,7 +595,7 @@ def final_problem(stage: str, text: str) -> str | None:
 
 def chat_context(issue: Issue, comments: Sequence[Comment]) -> str:
     """What a fresh chat knows: the task, the stage's current output and the comments."""
-    role = "builder" if issue.stage == "build" else "designer"
+    role = role_of(issue.stage)
     parts = [CHAT_BRIEF.format(role=role, stage=issue.stage)]
     if role == "builder":
         parts.append(BUILD_RULES)
@@ -608,11 +608,7 @@ def chat_context(issue: Issue, comments: Sequence[Comment]) -> str:
         parts.append(f"# Approved design\n\n{design or '(none)'}")
     output = latest_handoff(comments, role)
     parts.append(f"# Current {issue.stage} output\n\n{output or '(none yet)'}")
-    discussion = "\n\n".join(
-        f"{c.author}: {c.body}"
-        for c in comments
-        if not c.is_handoff and not c.is_record
-    )
+    discussion = "\n\n".join(f"{c.author}: {c.body}" for c in comments if c.is_feedback)
     parts.append(f"# Comments, oldest first\n\n{discussion or '(none)'}")
     return "\n\n".join(parts)
 

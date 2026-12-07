@@ -42,11 +42,14 @@ from buildbananas.core.jobs import DIED, STOPPED, Job, describe, stop_note, supe
 from buildbananas.core.models import (
     CANCELED_STATUS,
     CONSOLE_TAG,
+    DONE_STATUS,
     GATE_STATUS,
     OPERATOR_TAG,
+    STAGES,
     Comment,
     Issue,
     latest_handoff,
+    role_of,
 )
 from buildbananas.core.settings import DEFAULT_STALL_MINUTES
 from buildbananas.services.chat import (
@@ -136,6 +139,10 @@ PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body", CHAT: "#chat-input"}
 
 Handler = Callable[[int | None, str | None], None]
 CANCELLED = "Nothing changed"
+VERIFIED_CHANGED = (
+    "The worktree of {identifier} changed since it was verified: send it back to "
+    "build with x"
+)
 NO_FOLDS = "Nothing to fold in the chat"
 
 
@@ -1030,7 +1037,7 @@ class BuildBananasApp(App):
                             assert final is not None
                             await self.handed_off(identifier, issue.stage, final)
                         case "approve":
-                            issue = await self.approved_design(identifier)
+                            issue = await self.approved_gate(identifier)
                         case "close_chat":
                             if dock.identifier == identifier:
                                 self.close_chat()
@@ -1094,17 +1101,18 @@ class BuildBananasApp(App):
         dock.final = reply
         return reply
 
-    async def approved_design(self, identifier: str) -> Issue:
-        """Approve the design as Linear has it now; returns the task in build."""
+    async def approved_gate(self, identifier: str) -> Issue:
+        """Approve the stage as Linear has it now; returns the task at the next one."""
         issue = self.store.issues.get(identifier)
         if issue is None:
             raise StepError(f"{identifier} is no longer on the board")
         await self.approved(issue)
+        next_stage = STAGES[STAGES.index(issue.stage) + 1]
         moved = self.store.issues.get(identifier)
-        if moved is None or moved.stage != "build":
+        if moved is None or moved.stage != next_stage:
             raise StepError(
-                f"Linear does not show {identifier} in build yet: "
-                "refresh with R, then press s to start the builder"
+                f"Linear does not show {identifier} in {next_stage} yet: refresh with "
+                f"R, then press s to start the {role_of(next_stage)}"
             )
         return moved
 
@@ -1237,7 +1245,7 @@ class BuildBananasApp(App):
     def notify_ended(self, job: Job) -> None:
         state = job.state
         cost = f" (${state.cost_usd:.2f})" if state.cost_usd is not None else ""
-        role = "builder" if state.stage == "build" else "designer"
+        role = role_of(state.stage)
         opens = f" · {key} to open" if (key := self.key_for("next_decision")) else ""
         if job.status == "done":
             self.notify(f"{state.identifier} {state.stage} ready{cost}{opens}")
@@ -1775,26 +1783,34 @@ class BuildBananasApp(App):
         self.notify(done + (self.after_decision(decided) if decided else ""))
 
     async def approved(self, issue: Issue) -> str:
-        if issue.stage == "build":
-            await self.check_build(issue)
-        next_stage = await approve(self.api_key, issue)
+        if issue.stage in ("build", "verify"):
+            await self.check_worktree(issue)
+        moved = await approve(self.api_key, issue)
         await self.load_issues()
-        return f"{issue.identifier} approved, now in {next_stage}"
+        if moved == DONE_STATUS:
+            return f"{issue.identifier} approved, now {DONE_STATUS}"
+        return f"{issue.identifier} approved, now in {moved}"
 
-    async def check_build(self, issue: Issue) -> None:
+    async def check_worktree(self, issue: Issue) -> None:
         """Approve passes only the code Linear describes, never later edits."""
         if not self.repo:
             raise WorktreeError(
-                f"No repo is set, so the build of {issue.identifier} cannot be checked"
+                f"No repo is set, so the {issue.stage} of {issue.identifier} "
+                "cannot be checked"
             )
-        handoff = latest_handoff(await self.fetch_comments(issue), "builder")
-        await check_handoff(self.repo, issue.identifier, handoff)
+        comments = await self.fetch_comments(issue)
+        if issue.stage == "build":
+            handoff = latest_handoff(comments, "builder")
+            await check_handoff(self.repo, issue.identifier, handoff)
+        else:
+            handoff = latest_handoff(comments, "verifier")
+            await check_handoff(self.repo, issue.identifier, handoff, VERIFIED_CHANGED)
 
     async def rejected(self, issue: Issue, comment: str) -> str:
-        await reject(self.api_key, issue, comment)
+        back = await reject(self.api_key, issue, comment)
         self.reload_comments(issue, group=f"comments-{issue.identifier}")
         await self.load_issues()
-        return f"{issue.identifier} sent back to {issue.stage}"
+        return f"{issue.identifier} sent back to {back}"
 
     def after_decision(self, issue: Issue) -> str:
         """Move on to the next task that needs you, unless you already moved."""

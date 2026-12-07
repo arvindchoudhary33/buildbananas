@@ -95,10 +95,13 @@ def test_run_availability(tmp_path) -> None:
     assert "already has an agent" in (
         run(Context(issue(), repo, {"PRE-1": "running"})) or ""
     )
-    assert "design and build" in (run(Context(issue(stage="verify"), repo, {})) or "")
+    assert run(Context(issue(stage="verify"), repo, {})) is None
+    assert run(Context(issue(stage="-"), repo, {})) == "PRE-1 has no stage label"
     assert run(Context(issue(status="In Review"), repo, {})) is None
-    assert run(Context(issue("In Review", "build"), repo, {})) == (
-        "The build of PRE-1 is In Review: approve it with a, or send it back with x"
+    assert run(Context(issue("In Review", "build"), repo, {})) is None
+    assert run(Context(issue("In Review", "verify"), repo, {})) == (
+        "The verification of PRE-1 is In Review: approve it with a (Done), "
+        "or send it back to build with x"
     )
     assert "approve or reject" in (run(Context(issue(status="Done"), repo, {})) or "")
     assert run(Context(issue(), repo, {}, finishing=frozenset({"PRE-1"}))) == (
@@ -115,14 +118,10 @@ def test_gate_availability(command: str) -> None:
     assert "no stage label" in (available(Context(issue("In Review", "-"))) or "")
 
 
-def test_approve_stops_at_the_last_stage() -> None:
-    available = COMMAND_BY_ID["approve"].available
-    assert available(Context(issue("In Review", "verify"))) == (
-        "Verify is the last stage. Marking Done is up to you."
-    )
-    assert (
-        COMMAND_BY_ID["reject"].available(Context(issue("In Review", "verify"))) is None
-    )
+def test_verify_at_the_gate_can_be_approved_or_sent_back() -> None:
+    verify = Context(issue("In Review", "verify"))
+    assert COMMAND_BY_ID["approve"].available(verify) is None
+    assert COMMAND_BY_ID["reject"].available(verify) is None
 
 
 def test_writes_ask_first() -> None:
@@ -155,6 +154,32 @@ def test_writes_ask_first() -> None:
             issue("In Review", "build"),
             None,
             "Approve PRE-1: build → verify, status In Progress?",
+        ),
+        (
+            "approve",
+            issue("In Review", "verify"),
+            None,
+            "Approve PRE-1: verify → Done?",
+        ),
+        (
+            "reject",
+            issue("In Review", "verify"),
+            "fix the test",
+            'Send PRE-1 back to build with "fix the test"?',
+        ),
+        (
+            "run",
+            issue(stage="verify"),
+            None,
+            "Run the verifier on PRE-1? Sets In Progress.",
+        ),
+        (
+            "run",
+            issue("In Review", "build"),
+            None,
+            "Approve the build of PRE-1 and start its verification?\n\n"
+            "1. Approve: build → verify, with its worktree checked\n"
+            "2. Start the verifier",
         ),
         (
             "reject",

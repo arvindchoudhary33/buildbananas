@@ -5,6 +5,7 @@ import httpx
 
 from buildbananas.core.models import (
     CLOSED_STATUS_TYPES,
+    DONE_STATUS,
     GATE_STATUS,
     NEW_STATUS,
     OPERATOR_TAG,
@@ -16,6 +17,7 @@ from buildbananas.core.models import (
     Issue,
     gate_problem,
     handoff_tag,
+    sent_back_to,
 )
 
 API_URL = "https://api.linear.app/graphql"
@@ -219,48 +221,26 @@ def check_gate(issue: Issue) -> None:
 
 
 async def approve(api_key: str, issue: Issue) -> str:
+    """Move the task on to its next stage, or past the last one to Done.
+
+    Returns the stage it moved to, or `DONE_STATUS`.
+    """
     check_gate(issue)
     position = STAGES.index(issue.stage) + 1
     if position == len(STAGES):
-        raise LinearError("Verify is the last stage. Marking Done is up to you.")
+        await set_status(api_key, issue, DONE_STATUS)
+        return DONE_STATUS
     next_stage = STAGES[position]
-
-    data = await graphql(api_key, TEAM_REFS_QUERY, {"issue": issue.identifier})
-    team = data["issue"]["team"]
-    states = {node["name"]: node["id"] for node in team["states"]["nodes"]}
-    labels = {node["name"]: node["id"] for node in team["labels"]["nodes"]}
-    wanted = {
-        WORKING_STATUS: states.get(WORKING_STATUS),
-        STAGE_PREFIX + issue.stage: labels.get(STAGE_PREFIX + issue.stage),
-        STAGE_PREFIX + next_stage: labels.get(STAGE_PREFIX + next_stage),
-    }
-    missing = [name for name, found in wanted.items() if not found]
-    if missing:
-        raise LinearError(f"Missing in Linear: {', '.join(missing)}")
-
-    update = {
-        "stateId": wanted[WORKING_STATUS],
-        "removedLabelIds": [wanted[STAGE_PREFIX + issue.stage]],
-        "addedLabelIds": [wanted[STAGE_PREFIX + next_stage]],
-    }
-    result = await graphql(
-        api_key, UPDATE_MUTATION, {"issue": issue.identifier, "input": update}
-    )
-    if not result["issueUpdate"]["success"]:
-        raise LinearError(f"Linear rejected the update for {issue.identifier}")
+    await _update(api_key, issue, await _move_to(api_key, issue, next_stage))
     return next_stage
 
 
-async def reject(api_key: str, issue: Issue, comment: str) -> None:
+async def reject(api_key: str, issue: Issue, comment: str) -> str:
+    """Send the task back with `comment`; returns the stage it went back to."""
     check_gate(issue)
-
-    data = await graphql(api_key, TEAM_REFS_QUERY, {"issue": issue.identifier})
-    states = {
-        node["name"]: node["id"] for node in data["issue"]["team"]["states"]["nodes"]
-    }
-    if WORKING_STATUS not in states:
-        raise LinearError(f"Missing in Linear: {WORKING_STATUS}")
-
+    back = sent_back_to(issue.stage)
+    # Before the comment, so a missing status or label writes nothing.
+    update = await _move_to(api_key, issue, back)
     posted = await graphql(
         api_key,
         COMMENT_MUTATION,
@@ -268,16 +248,40 @@ async def reject(api_key: str, issue: Issue, comment: str) -> None:
     )
     if not posted["commentCreate"]["success"]:
         raise LinearError(f"Linear rejected the comment for {issue.identifier}")
+    try:
+        await _update(api_key, issue, update)
+    except LinearError as error:
+        raise LinearError(f"Comment posted, but {error}") from error
+    return back
 
+
+async def _move_to(api_key: str, issue: Issue, stage: str) -> dict[str, object]:
+    """The update that sets In Progress at `stage`, swapping the stage label."""
+    data = await graphql(api_key, TEAM_REFS_QUERY, {"issue": issue.identifier})
+    team = data["issue"]["team"]
+    states = {node["name"]: node["id"] for node in team["states"]["nodes"]}
+    labels = {node["name"]: node["id"] for node in team["labels"]["nodes"]}
+    wanted = {WORKING_STATUS: states.get(WORKING_STATUS)}
+    if stage != issue.stage:
+        for name in (STAGE_PREFIX + issue.stage, STAGE_PREFIX + stage):
+            wanted[name] = labels.get(name)
+    missing = [name for name, found in wanted.items() if not found]
+    if missing:
+        raise LinearError(f"Missing in Linear: {', '.join(missing)}")
+
+    update: dict[str, object] = {"stateId": wanted[WORKING_STATUS]}
+    if stage != issue.stage:
+        update["removedLabelIds"] = [wanted[STAGE_PREFIX + issue.stage]]
+        update["addedLabelIds"] = [wanted[STAGE_PREFIX + stage]]
+    return update
+
+
+async def _update(api_key: str, issue: Issue, update: dict[str, object]) -> None:
     result = await graphql(
-        api_key,
-        UPDATE_MUTATION,
-        {"issue": issue.identifier, "input": {"stateId": states[WORKING_STATUS]}},
+        api_key, UPDATE_MUTATION, {"issue": issue.identifier, "input": update}
     )
     if not result["issueUpdate"]["success"]:
-        raise LinearError(
-            f"Comment posted, but Linear rejected the status change for {issue.identifier}"
-        )
+        raise LinearError(f"Linear rejected the update for {issue.identifier}")
 
 
 async def fetch_comments(api_key: str, issue: Issue) -> list[Comment]:

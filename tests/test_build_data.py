@@ -19,6 +19,8 @@ from buildbananas.core.build_report import (
     parse_checks,
     tree_line,
     tree_of,
+    verdict_line,
+    verdict_of,
 )
 from buildbananas.core.jobs import Activity, JobState, activity
 from buildbananas.services import jobs as jobs_module
@@ -30,6 +32,7 @@ from buildbananas.services.worktree import (
     ensure_worktree,
     file_changes,
     handoff_text,
+    verification_text,
     worktree_tree,
 )
 from buildbananas.state import job_files
@@ -162,6 +165,82 @@ async def test_approve_checks_the_worktree_against_the_handoff(tmp_path: Path) -
         await check_handoff(str(repo), "PRE-1", None)
     with pytest.raises(WorktreeError, match="no worktree"):
         await check_handoff(str(repo), "PRE-2", handoff)
+
+
+async def test_a_custom_message_says_what_to_do_when_the_worktree_changed(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "app.py").write_text("v1\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "start")
+    worktree = await ensure_worktree(str(repo), "PRE-1")
+    (worktree.path / "app.py").write_text("v2\n")
+    handoff = await handoff_text(worktree, "Built it.")
+    (worktree.path / "app.py").write_text("v3\n")
+    with pytest.raises(WorktreeError, match=r"^PRE-1 moved on$"):
+        await check_handoff(str(repo), "PRE-1", handoff, "{identifier} moved on")
+
+
+def test_the_verdict_reads_back() -> None:
+    assert verdict_of(f"Fine.\n\n{verdict_line(True)}") is True
+    assert verdict_of(f"{verdict_line(True)}\n{verdict_line(False)}") is False
+    assert verdict_of("**Verdict:** maybe") is None
+    assert verdict_of("no verdict") is None
+
+
+async def test_a_verification_passes_when_the_verifier_says_pass(
+    tmp_path: Path,
+) -> None:
+    repo = repo_with_changes(tmp_path)
+    approved = await worktree_tree(repo)
+    text = await verification_text(
+        Worktree(repo, "bb/PRE-1"),
+        "All good.\nCHECKS: ruff check ok; pytest ok\nVERDICT: pass",
+        approved,
+    )
+    assert text == (
+        f"All good.\n\n{verdict_line(True)}\n{tree_line(approved)}\n"
+        "**Checks:** ruff check ok; pytest ok"
+    )
+    assert verdict_of(text) is True
+    assert tree_of(text) == approved
+    assert checks_of(text) == (Check("ruff check", True), Check("pytest", True))
+
+
+@pytest.mark.parametrize(
+    ("reply", "why"),
+    [
+        ("A bug in kept.py.\nVERDICT: fail", None),
+        ("Looks fine.", "The verifier gave no VERDICT line"),
+        ("Looks fine.\nVERDICT: probably", "The verifier gave no VERDICT line"),
+    ],
+)
+async def test_a_verification_fails_unless_it_says_pass(
+    tmp_path: Path, reply: str, why: str | None
+) -> None:
+    repo = repo_with_changes(tmp_path)
+    approved = await worktree_tree(repo)
+    text = await verification_text(Worktree(repo, "bb/PRE-1"), reply, approved)
+    assert verdict_of(text) is False
+    assert "VERDICT:" not in text
+    assert (why in text) if why else text.endswith(tree_line(approved))
+
+
+async def test_a_verifier_that_changed_the_worktree_fails(tmp_path: Path) -> None:
+    repo = repo_with_changes(tmp_path)
+    approved = await worktree_tree(repo)
+    (repo / "kept.py").write_text("formatted\n")
+    text = await verification_text(
+        Worktree(repo, "bb/PRE-1"), "All good.\nVERDICT: pass", approved
+    )
+    tree = await worktree_tree(repo)
+    assert verdict_of(text) is False
+    assert tree_of(text) == tree
+    assert f"tree `{tree}`, approved `{approved}`" in text
+    assert text.endswith("```\nM kept.py\n```")
 
 
 async def test_changes_between_list_what_moved_since_the_handoff(

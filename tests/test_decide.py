@@ -137,10 +137,13 @@ def test_a_build_round_shows_its_summary_stat_and_commit() -> None:
     assert shown.actions[0] == ("approve", "approve → verify")
 
 
-def test_verify_cannot_be_approved_here() -> None:
+def test_verify_at_the_gate_approves_to_done_or_goes_back_to_build() -> None:
     verify = issue(6, "Check", "verify", "In Review", "started")
     actions = card(verify, None, []).actions
-    assert actions == (("reject", "send back with a note"),)
+    assert actions == (
+        ("approve", "approve → Done"),
+        ("reject", "send back to build with a note"),
+    )
 
 
 def test_a_running_agent() -> None:
@@ -199,8 +202,11 @@ def test_a_task_ready_to_start() -> None:
     blocked = card(replace(todo, blockers=("PRE-410",)), None, None)
     assert blocked.signals == (Signal("! blocked by PRE-410", "review"),)
     verify = card(SAMPLE[7], None, None)
-    assert verify.actions == ()
-    assert Signal("! verify has no agent yet", "muted") in verify.signals
+    assert verify.actions == (("run", "run the verifier"),)
+    assert verify.signals == (Signal("✓ nothing blocking", "work"),)
+    unknown = card(replace(todo, labels=()), None, None)
+    assert unknown.actions == ()
+    assert Signal("! no stage has no agent yet", "muted") in unknown.signals
 
 
 def test_a_closed_task() -> None:
@@ -240,3 +246,39 @@ def test_an_agent_lists_what_it_did_last() -> None:
     died = replace(job("PRE-364", "failed"), error=DIED, activity=calls)
     assert card(SAMPLE[2], died, None, now=1000.0).steps_label == "What it did last"
     assert card(SAMPLE[2], job("PRE-364", "running"), None).steps == ()
+
+
+def test_a_verification_shows_its_verdict_checks_and_findings() -> None:
+    verify = issue(6, "Check", "verify", "In Review", "started")
+    handoff = comment(
+        "**[verifier]**\n\nAll good.\n\nRan every check.\n\n"
+        "**Verdict:** pass\n**Tree:** `abc123`\n**Checks:** ruff check ok; pytest ok"
+    )
+    shown = card(verify, None, [handoff])
+    assert shown.verdict == "Verify ready for your review"
+    assert shown.signals == (
+        Signal("✓ verified", "work"),
+        Signal("✓ ruff check", "work"),
+        Signal("✓ pytest", "work"),
+    )
+    assert shown.sections == (
+        Section("Findings", "All good.", more="Ran every check."),
+    )
+
+
+def test_a_failed_verification_says_why() -> None:
+    verify = issue(6, "Check", "verify", "In Review", "started")
+    handoff = comment(
+        "**[verifier]**\n\nFixed the format.\n\n**Verdict:** fail\n**Tree:** `def`"
+        "\n\nThe worktree changed while the verifier ran (tree `def`, approved `abc`)"
+        ", so it did not check the approved build:\n\n```\nM app.py\n```"
+    )
+    shown = card(verify, None, [handoff])
+    assert shown.signals == (Signal("✗ verification failed", "error"),)
+    assert shown.sections[1] == Section(
+        "Why it failed",
+        "The worktree changed while the verifier ran (tree def, approved abc), "
+        "so it did not check the approved build:",
+        "error",
+        more="M app.py",
+    )

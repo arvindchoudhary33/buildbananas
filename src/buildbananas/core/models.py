@@ -3,16 +3,21 @@ from dataclasses import dataclass
 
 STAGE_PREFIX = "stage: "
 STAGES = ("design", "build", "verify")
+ROLES = {"design": "designer", "build": "builder", "verify": "verifier"}
+# Sending a verification back reworks the build it checked.
+SENT_BACK_TO = {"verify": "build"}
 GATE_STATUS = "In Review"
 WORKING_STATUS = "In Progress"
 # Where a task goes when its agent stopped without a handoff.
 STOPPED_STATUS = "Todo"
 NEW_STATUS = "Todo"
 CANCELED_STATUS = "Canceled"
+# Where approving the last stage puts the task.
+DONE_STATUS = "Done"
 CLOSED_STATUS_TYPES = ("completed", "canceled")
 HANDOFF_PREFIX = "**["
 # The agents whose comments are a stage's handoff; other tagged comments are feedback.
-HANDOFF_ROLES = ("designer", "builder")
+HANDOFF_ROLES = tuple(ROLES.values())
 CONSOLE_TAG = "**[console]**"
 # Records agents never see: a job that ended without a handoff, the summary of an
 # agent's compacted context, and the handoff of one of your own sessions.
@@ -59,6 +64,15 @@ class Comment:
         return any(self.body.startswith(handoff_tag(role)) for role in HANDOFF_ROLES)
 
     @property
+    def is_verification(self) -> bool:
+        return self.body.startswith(handoff_tag("verifier"))
+
+    @property
+    def is_feedback(self) -> bool:
+        """What an agent reworking a stage reads: your notes, and the verifier's findings."""
+        return (not self.is_handoff or self.is_verification) and not self.is_record
+
+    @property
     def is_record(self) -> bool:
         return self.body.startswith((OPERATOR_TAG, COMPACTION_TAG, SESSION_HANDOFF_TAG))
 
@@ -73,6 +87,14 @@ def split_discussion(comments: Sequence[Comment]) -> tuple[str | None, list[Comm
         else:
             feedback.append(comment)
     return handoff, feedback
+
+
+def role_of(stage: str) -> str:
+    return ROLES.get(stage, "designer")
+
+
+def sent_back_to(stage: str) -> str:
+    return SENT_BACK_TO.get(stage, stage)
 
 
 def handoff_tag(role: str) -> str:

@@ -7,7 +7,7 @@ from textual import events
 from textual.widgets import Input, Markdown, Static
 
 from buildbananas.core.commands import COMMANDS
-from buildbananas.core.models import Issue
+from buildbananas.core.models import Comment, Issue
 from buildbananas.services.worktree import WorktreeError
 from buildbananas.state.store import Filter
 from buildbananas.ui import app as app_module
@@ -80,8 +80,9 @@ def record_approvals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def record_rejects(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     sent: list[tuple[str, str]] = []
 
-    async def reject(api_key: str, issue: Issue, comment: str) -> None:
+    async def reject(api_key: str, issue: Issue, comment: str) -> str:
         sent.append((issue.identifier, comment))
+        return issue.stage
 
     monkeypatch.setattr(app_module, "reject", reject)
     return sent
@@ -1096,6 +1097,163 @@ async def test_a_build_that_changed_since_its_handoff_is_not_approved(
         await wait_for(pilot, lambda: problem in notes)
         assert checked == ["PRE-304"]
         assert approved == []
+
+
+def verify_at_gate(
+    make_app, monkeypatch: pytest.MonkeyPatch, problem: str | None = None
+) -> tuple[BuildBananasApp, list[tuple[str, str]]]:
+    """PRE-390's verification waits at the gate; the worktree check finds `problem`."""
+    checked: list[tuple[str, str]] = []
+
+    async def check_handoff(
+        repo: str, identifier: str, handoff: str | None, changed: str = ""
+    ) -> None:
+        assert handoff is not None
+        checked.append((handoff.split("\n")[0], changed.format(identifier=identifier)))
+        if problem:
+            raise WorktreeError(problem)
+
+    async def fetch_comments(api_key: str, issue: Issue) -> list[Comment]:
+        return [
+            Comment("bot", "**[builder]**\n\nBuilt it.", "2026-12-01T10:00:00Z"),
+            Comment("bot", "**[verifier]**\n\nAll good.", "2026-12-01T11:00:00Z"),
+        ]
+
+    monkeypatch.setattr(app_module, "check_handoff", check_handoff)
+    issues = [
+        replace(i, status="In Review") if i.identifier == "PRE-390" else i
+        for i in SAMPLE
+    ]
+    app = make_app(issues=issues)
+    monkeypatch.setattr(app_module, "fetch_comments", fetch_comments)
+    app.repo = "/repo"
+    return app, checked
+
+
+async def test_approving_the_verification_checks_it_and_marks_done(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, checked = verify_at_gate(make_app, monkeypatch)
+    approved: list[str] = []
+
+    async def approve(api_key: str, issue: Issue) -> str:
+        approved.append(issue.identifier)
+        return "Done"
+
+    monkeypatch.setattr(app_module, "approve", approve)
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await select_task(pilot, await loaded(app, pilot), "PRE-390")
+        await pilot.press("a")
+        assert question(app) == "Approve PRE-390: verify → Done?"
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(approved))
+        assert checked == [
+            (
+                "**[verifier]**",
+                "The worktree of PRE-390 changed since it was verified: send it "
+                "back to build with x",
+            )
+        ]
+        await wait_for(pilot, lambda: bool(notes))
+        assert notes[-1].startswith("PRE-390 approved, now Done")
+
+
+async def test_a_verification_whose_worktree_changed_is_not_approved(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    problem = "The worktree of PRE-390 changed since it was verified"
+    app, _ = verify_at_gate(make_app, monkeypatch, problem)
+    approved = record_approvals(monkeypatch)
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await select_task(pilot, await loaded(app, pilot), "PRE-390")
+        await pilot.press("a", "y")
+        await wait_for(pilot, lambda: problem in notes)
+        assert approved == []
+
+
+async def test_sending_the_verification_back_returns_it_to_build(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = verify_at_gate(make_app, monkeypatch)
+    sent: list[tuple[str, str]] = []
+
+    async def reject(api_key: str, issue: Issue, comment: str) -> str:
+        sent.append((issue.identifier, comment))
+        return "build"
+
+    monkeypatch.setattr(app_module, "reject", reject)
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await select_task(pilot, await loaded(app, pilot), "PRE-390")
+        await pilot.press("x")
+        assert question(app) == "Send PRE-390 back to build with this note:"
+        await pilot.press(*"fix the test", "enter")
+        await wait_for(pilot, lambda: bool(notes))
+        assert sent == [("PRE-390", "fix the test")]
+        assert notes[-1].startswith("PRE-390 sent back to build")
+
+
+async def test_s_on_a_build_at_the_gate_approves_and_starts_the_verifier(
+    make_app, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    issues = [
+        replace(i, status="In Review") if i.identifier == "PRE-304" else i
+        for i in SAMPLE
+    ]
+    checked: list[str] = []
+    started: list[tuple[str, str]] = []
+
+    async def check_handoff(repo: str, identifier: str, handoff: str | None) -> None:
+        checked.append(identifier)
+
+    async def approve(api_key: str, task: Issue) -> str:
+        at = next(i for i, t in enumerate(issues) if t.identifier == task.identifier)
+        issues[at] = replace(
+            task, status="In Progress", labels=("stage: verify", "Feature")
+        )
+        return "verify"
+
+    async def start_job(root, task: Issue) -> None:
+        started.append((task.identifier, task.stage))
+
+    monkeypatch.setattr(app_module, "check_handoff", check_handoff)
+    monkeypatch.setattr(app_module, "approve", approve)
+    monkeypatch.setattr(app_module, "start_job", start_job)
+    app = make_app(issues=issues)
+    app.repo = str(tmp_path)
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await select_task(pilot, await loaded(app, pilot), "PRE-304")
+        await pilot.press("s")
+        assert question(app) == (
+            "Approve the build of PRE-304 and start its verification?\n\n"
+            "1. Approve: build → verify, with its worktree checked\n"
+            "2. Start the verifier"
+        )
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(started))
+        assert checked == ["PRE-304"]
+        assert started == [("PRE-304", "verify")]
+        await wait_for(pilot, lambda: notes[-1].startswith("PRE-304:"))
+        assert notes[-1] == "PRE-304: approved the build, started the verifier"
+
+
+async def test_s_on_a_verification_at_the_gate_says_approve_or_send_back(
+    make_app, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    app, _ = verify_at_gate(make_app, monkeypatch)
+    app.repo = str(tmp_path)
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await select_task(pilot, await loaded(app, pilot), "PRE-390")
+        await pilot.press("s")
+        assert app.question is None
+        assert notes[-1] == (
+            "The verification of PRE-390 is In Review: approve it with a (Done), "
+            "or send it back to build with x"
+        )
 
 
 async def test_approving_a_design_checks_no_worktree(

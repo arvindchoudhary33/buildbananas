@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from buildbananas.core.jobs import Job, Steer, context_text
+from buildbananas.core.models import role_of
 from buildbananas.services.chat import (
     ChatError,
     ChatEvent,
@@ -31,17 +32,13 @@ POLL_SECONDS = 0.5
 READ = "The agent read this."
 
 
-def role(stage: str) -> str:
-    return "builder" if stage == "build" else "designer"
-
-
 class JobSteer:
     def __init__(
         self, root: Path, identifier: str, stage: str, on_event: OnChatEvent
     ) -> None:
         self.root = root
         self.identifier = identifier
-        self.role = role(stage)
+        self.role = role_of(stage)
         self.on_event = on_event
         # The agent's turns belong to the job: there is no reply here to interrupt.
         self.busy = False
