@@ -18,7 +18,7 @@ from textual.notifications import SeverityLevel
 from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import Input, Static
+from textual.widgets import Input
 
 from buildbananas.core.build_report import branch_of, commands_of
 from buildbananas.core.commands import (
@@ -110,7 +110,7 @@ from buildbananas.ui.widgets.chat_input import ChatInput
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.detail import LOG, Detail
 from buildbananas.ui.widgets.help_screen import HelpScreen, footer, help_sections
-from buildbananas.ui.widgets.question_line import QuestionLine
+from buildbananas.ui.widgets.question_dialog import QuestionDialog
 from buildbananas.ui.widgets.status_line import StatusLine
 from buildbananas.ui.widgets.toast import ToastBar
 from buildbananas.ui.widgets.which_key import WhichKey
@@ -236,9 +236,6 @@ class BuildBananasApp(App):
         height: 1fr;
     }
     #status { dock: bottom; height: auto; }
-    #question-row { height: auto; display: none; }
-    #panes *:disabled { opacity: 1; }
-    #question-gap { width: 36%; }
     """
 
     def __init__(
@@ -392,7 +389,6 @@ class BuildBananasApp(App):
         self._key_timers: list[Timer] = []
         self._which_key_options: tuple[Option, ...] = ()
         self._return_pane = BOARD
-        self._question_pane = BOARD
         self._filter_before = Filter()
         self._pane: str | None = None
         self.zoomed = False
@@ -407,16 +403,12 @@ class BuildBananasApp(App):
         yield WhichKey()
         yield ToastBar()
         with Vertical(id="status"):
-            # Lined up under the workspace, as the question is about what it shows.
-            with Horizontal(id="question-row"):
-                yield Static(id="question-gap")
-                yield QuestionLine()
             yield StatusLine(self.store)
             yield CommandLine()
 
     @property
-    def question(self) -> QuestionLine:
-        return self.query_one(QuestionLine)
+    def question(self) -> QuestionDialog | None:
+        return self.screen if isinstance(self.screen, QuestionDialog) else None
 
     def notify(
         self,
@@ -516,21 +508,18 @@ class BuildBananasApp(App):
         # Under the kitty keyboard protocol Ctrl-[ is its own key, not Escape as in vim.
         if isinstance(event, events.Key) and event.key == CTRL_BRACKET:
             event = events.Key("escape", "\x1b")
-        # Sees every key before bindings and the focused widget; modal screens keep their own keys.
-        if (
-            isinstance(event, events.Key)
-            and not event.is_forwarded
-            and not isinstance(self.screen, ModalScreen)
-        ):
-            toasts = self.query_one(ToastBar)
-            if toasts.sticky:
-                toasts.hide()
+        # Sees every key before bindings and the focused widget; other modal screens keep their own keys.
+        if isinstance(event, events.Key) and not event.is_forwarded:
             question = self.question
-            if question.take_key(event) if question.is_open else self.handle_key(event):
-                self.app_focus = True
-                event.stop()
-                event.prevent_default()
-                return
+            if question or not isinstance(self.screen, ModalScreen):
+                toasts = self.query_one(ToastBar)
+                if toasts.sticky:
+                    toasts.hide()
+                if question.take_key(event) if question else self.handle_key(event):
+                    self.app_focus = True
+                    event.stop()
+                    event.prevent_default()
+                    return
         if isinstance(event, events.MouseEvent) and self.hits_removed_widget(event):
             return
         await super().on_event(event)
@@ -649,20 +638,12 @@ class BuildBananasApp(App):
         wants_note: bool,
         on_answer: Callable[[str | None], None],
     ) -> None:
-        self._question_pane = self.focused_pane() or BOARD
-        # Clicks wait too, so the question stays about the task it names.
-        self.query_one("#panes").disabled = True
         self.keys.enter(Mode.CONFIRM)
-        self.query_one("#question-row").display = True
-        self.question.ask(title, text, wants_note, on_answer)
+        self.push_screen(QuestionDialog(title, text, wants_note), on_answer)
         self.refresh_status_line()
 
     def close_question(self) -> None:
-        self.query_one("#question-row").display = False
-        self.query_one("#panes").disabled = False
         self.keys.enter(Mode.NORMAL)
-        # The note field had the focus; give it back to where you were.
-        self.pane_target(self._question_pane).focus()
         self.refresh_status_line()
 
     def answered(self, question: Question, reply: str | None) -> None:
@@ -840,12 +821,12 @@ class BuildBananasApp(App):
 
     def apply_zoom(self) -> None:
         pane = self._pane
+        # The workspace, even while a dialog or help sits over it.
+        screen = self.default_screen
         if pane is not None and (self.zoomed or self.narrow):
-            self.screen.maximize(self.query_one(f"#{pane}"), container=False)
+            screen.maximize(self.query_one(f"#{pane}"), container=False)
         else:
-            self.screen.minimize()
-        # One pane fills the window, so the question spans it too.
-        self.query_one("#question-gap").display = self.screen.maximized is None
+            screen.minimize()
         self.refresh_status_line()
 
     def escape(self) -> None:
@@ -1202,7 +1183,6 @@ class BuildBananasApp(App):
         if (
             not self.console_questions
             or self.keys.mode is not Mode.NORMAL
-            or self.question.is_open
             or isinstance(self.screen, ModalScreen)
         ):
             return False

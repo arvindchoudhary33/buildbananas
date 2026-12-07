@@ -94,10 +94,16 @@ def test_decide_a_running_agent(
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
 
 
-def test_a_question_under_the_workspace(make_app, snap_compare) -> None:
+@pytest.mark.parametrize("size", [WIDE, NARROW], ids=["wide", "narrow"])
+def test_a_question_with_a_note(make_app, snap_compare, size: tuple[int, int]) -> None:
     app = make_app()
     keys = ("x", *"needs a test")
-    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
+    assert snap_compare(app, terminal_size=size, run_before=settled(app, *keys))
+
+
+def test_a_yes_or_no_question(make_app, snap_compare) -> None:
+    app = make_app()
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "a"))
 
 
 def test_a_warning_toast(make_app, snap_compare) -> None:

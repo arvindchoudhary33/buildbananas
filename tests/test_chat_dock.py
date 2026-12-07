@@ -286,7 +286,7 @@ async def test_a_second_q_asks_before_quitting(chat_app, chats: Chats) -> None:
         await pilot.press("escape", "q", "q")
         await wait_for(pilot, lambda: chats.client.disconnected)
         assert not dock.display
-        assert app.question.is_open
+        assert app.question is not None
         await pilot.press("n")
         assert exits == []
 
@@ -706,7 +706,7 @@ async def finalize(app: BuildBananasApp, pilot, chats: Chats, reply: str) -> Non
 
 
 async def confirm_shown(app: BuildBananasApp, pilot) -> None:
-    await wait_for(pilot, lambda: app.question.is_open)
+    await wait_for(pilot, lambda: app.question is not None)
 
 
 async def test_ctrl_s_posts_the_final_design(
@@ -751,7 +751,7 @@ async def test_a_reply_missing_sections_is_not_posted(
             "chat--notice:Not posted: the reply is missing ## Risks. "
             "Ask for it, then press Ctrl-s again."
         )
-        assert not app.question.is_open
+        assert app.question is None
         assert dock.final is None
         assert posts.posted == []
 
@@ -765,7 +765,7 @@ async def test_ctrl_s_after_a_cancel_reuses_the_checked_reply(
         await finalize(app, pilot, chats, FINAL)
         await confirm_shown(app, pilot)
         await pilot.press("n")
-        await wait_for(pilot, lambda: not app.question.is_open)
+        await wait_for(pilot, lambda: app.question is None)
         assert posts.posted == []
         await pilot.press("ctrl+s")
         await confirm_shown(app, pilot)
@@ -828,7 +828,7 @@ async def test_a_stopped_final_turn_is_not_checked(
         chats.client.push(text(FINAL), result(0.3, terminal_reason="aborted_streaming"))
         await wait_for(pilot, lambda: transcript(dock)[-1] == "chat--notice:Stopped.")
         await pilot.pause()
-        assert not app.question.is_open
+        assert app.question is None
         assert dock.final is None
 
 
@@ -939,7 +939,7 @@ async def test_a_final_that_arrives_while_typing_waits_for_ctrl_s(
         await wait_for(
             pilot, lambda: transcript(dock)[-1].startswith("chat--notice:Ready")
         )
-        assert not app.question.is_open
+        assert app.question is None
         assert dock.input.text == "hi"
         await pilot.press("escape", "ctrl+s")
         await confirm_shown(app, pilot)
@@ -993,7 +993,7 @@ async def test_a_console_write_asks_like_the_key(
         await console_opened(app, pilot)
         await pilot.press("escape")
         verdict = ask_tool(chats, "approve", task="PRE-336")
-        await wait_for(pilot, lambda: app.question.is_open)
+        await wait_for(pilot, lambda: app.question is not None)
         question = app.question.query_one("#question-text", Static).render()
         assert str(question) == "Approve PRE-336: design → build, status In Progress?"
         await pilot.press("y")
@@ -1026,10 +1026,10 @@ async def test_a_console_question_waits_while_typing(chat_app, chats: Chats) -> 
                 in transcript(dock)
             ),
         )
-        assert not app.question.is_open
+        assert app.question is None
         assert dock.input.text == "hi"
         await pilot.press("escape")
-        await wait_for(pilot, lambda: app.question.is_open)
+        await wait_for(pilot, lambda: app.question is not None)
         await pilot.press("n")
         assert await verdict == PermissionResultDeny(message=DENIED)
 
@@ -1107,7 +1107,7 @@ async def test_the_comment_command_posts_untagged(
         await pilot.press(":")
         await press_text(pilot, "comment Looks good")
         await pilot.press("enter")
-        await wait_for(pilot, lambda: app.question.is_open)
+        await wait_for(pilot, lambda: app.question is not None)
         await pilot.press("y")
         await wait_for(pilot, lambda: bool(posted))
         assert posted == [("PRE-336", "Looks good")]
