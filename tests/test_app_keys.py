@@ -1910,3 +1910,49 @@ async def test_gx_opens_the_task_in_linear(make_app) -> None:
         await loaded(app, pilot)
         await pilot.press("g", "x")
         assert opened == ["https://linear.app/x/PRE-336"]
+
+
+def job_on_336_at(monkeypatch: pytest.MonkeyPatch, stage: str, linear_stage: str):
+    """PRE-336 is cached at design; its job runs `stage`; Linear has `linear_stage`."""
+    stopped: list[str] = []
+
+    async def cancel_job(root, identifier: str, reason: str = "cancelled") -> None:
+        stopped.append(reason)
+
+    async def read_jobs(root, stall_minutes: int) -> dict:
+        return {"PRE-336": job("PRE-336", "running", stage)}
+
+    async def fetch_issue(api_key: str, identifier: str) -> Issue:
+        cached = next(i for i in SAMPLE if i.identifier == identifier)
+        return replace(cached, labels=(f"stage: {linear_stage}", "Feature"))
+
+    monkeypatch.setattr(app_module, "cancel_job", cancel_job)
+    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(app_module, "fetch_issue", fetch_issue)
+    return stopped
+
+
+async def test_a_job_on_a_task_changed_outside_the_tui_keeps_running(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stopped = job_on_336_at(monkeypatch, "build", linear_stage="build")
+    issues = list(SAMPLE)
+    app = make_app(issues=issues)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        issues[0] = replace(issues[0], labels=("stage: build", "Feature"))
+        await wait_for(pilot, lambda: "PRE-336" in app.store.busy)
+        await wait_for(pilot, lambda: app.store.issues["PRE-336"].stage == "build")
+        await app.load_jobs()
+        assert stopped == []
+
+
+async def test_a_job_linear_moved_past_is_stopped(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stopped = job_on_336_at(monkeypatch, "build", linear_stage="design")
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await wait_for(pilot, lambda: bool(stopped))
+        assert stopped == ["superseded: stage is now design"]

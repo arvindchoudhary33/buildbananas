@@ -78,6 +78,7 @@ from buildbananas.services.linear import (
     close_client,
     create_issue,
     fetch_comments,
+    fetch_issue,
     fetch_issues,
     finish_stage,
     record_stop,
@@ -1215,9 +1216,20 @@ class BuildBananasApp(App):
         if self.store.sync.source != "live":
             return
         for identifier, job in jobs.items():
-            reason = superseded(job, self.store.issues.get(identifier))
-            if reason and identifier not in self.stopping:
+            if identifier in self.stopping:
+                continue
+            if not superseded(job, self.store.issues.get(identifier)):
+                continue
+            # The board refreshes only after your own actions, so a task changed
+            # elsewhere looks moved on: ask Linear before stopping its job.
+            try:
+                issue = await fetch_issue(self.api_key, identifier)
+            except LinearError:
+                continue
+            if reason := superseded(job, issue):
                 await self.stop_agent(identifier, reason)
+            else:
+                self.run_worker(self.load_issues(), group="issues", exclusive=True)
 
     async def announce(self, jobs: dict[str, Job]) -> None:
         """Tell once how each job ended, including jobs that ended while the TUI was closed."""
