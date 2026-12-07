@@ -50,6 +50,17 @@ class Context:
     console: bool = False
     # The dock sends to the agent of the chat task's running job.
     steering: bool = False
+    # Tasks partway through the steps one `s` started.
+    finishing: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class Step:
+    """One thing a command does; `id` tells the app which, `done` reports it."""
+
+    id: str
+    text: str
+    done: str
 
 
 def _always(_: Context) -> str | None:
@@ -85,37 +96,93 @@ def _repo_problem(ctx: Context) -> str | None:
     return None
 
 
+def _role(stage: str) -> str:
+    return "builder" if stage == "build" else "designer"
+
+
+def _finishing(ctx: Context, identifier: str) -> str | None:
+    if identifier in ctx.finishing:
+        return f"{identifier} is partway through its steps: wait for them to finish"
+    return None
+
+
 def _can_run(ctx: Context) -> str | None:
     issue = ctx.issue
     if not issue:
         return "No task selected"
+    if problem := _finishing(ctx, issue.identifier):
+        return problem
     if issue.identifier in ctx.jobs:
         return f"{issue.identifier} already has an agent ({ctx.jobs[issue.identifier]})"
-    if issue.identifier == ctx.chat:
-        return f"{issue.identifier} has a chat open: close it first (q in the chat)"
     if problem := _repo_problem(ctx):
         return problem
     if issue.stage not in ("design", "build"):
         return "Only the design and build stages can run so far"
+    if issue.identifier == ctx.chat:
+        return None
+    if issue.status == GATE_STATUS and issue.stage == "design":
+        return None
+    if issue.status == GATE_STATUS:
+        return (
+            f"The build of {issue.identifier} is {GATE_STATUS}: "
+            "approve it with a, or send it back with x"
+        )
     if issue.status not in ("Todo", WORKING_STATUS):
         return f"{issue.identifier} is {issue.status}: approve or reject it first"
     return None
 
 
+FINAL_NAMES = {"design": "design", "build": "build summary"}
+APPROVE_DESIGN = Step("approve", "Approve: design → build", "approved the design")
+CLOSE_CHAT = Step("close_chat", "Close the chat", "closed the chat")
+START_BUILDER = Step("start", "Start the builder", "started the builder")
+
+
+def run_steps(ctx: Context) -> tuple[Step, ...]:
+    """What `s` does on the selected task, in order.
+
+    An open chat is finished first, and a design waiting at the gate approved.
+    """
+    issue = _selected(ctx)
+    role = _role(issue.stage)
+    start = Step("start", f"Start the {role}", f"started the {role}")
+    if issue.identifier != ctx.chat:
+        if issue.status == GATE_STATUS:
+            return (APPROVE_DESIGN, START_BUILDER)
+        return (start,)
+    write = Step(
+        "write",
+        f"Write the final {FINAL_NAMES[issue.stage]}",
+        f"wrote the final {FINAL_NAMES[issue.stage]}",
+    )
+    post = Step(
+        "post",
+        f"Post it on Linear as the {role} handoff",
+        f"posted the {role} handoff",
+    )
+    written = () if ctx.final_stage == issue.stage else (write,)
+    if issue.stage == "build":
+        return (*written, post, CLOSE_CHAT)
+    return (*written, post, APPROVE_DESIGN, CLOSE_CHAT, START_BUILDER)
+
+
+def numbered(question: str, steps: tuple[str, ...]) -> str:
+    lines = "\n".join(f"{number}. {step}" for number, step in enumerate(steps, 1))
+    return f"{question}\n\n{lines}"
+
+
+def has_stage_chat(issue: Issue) -> bool:
+    """An open design or build task; `c` on any other asks the console about it."""
+    return issue.stage in ("design", "build") and not issue.closed
+
+
 def _can_chat(ctx: Context) -> str | None:
-    issue = ctx.issue
-    if not issue:
+    if not ctx.issue:
         return "No task selected"
     # A task with a job running opens on its agent, to steer it.
-    if issue.identifier in ctx.jobs:
+    if ctx.issue.identifier in ctx.jobs:
         return None
-    if problem := _repo_problem(ctx):
-        return problem
-    if issue.stage not in ("design", "build"):
-        return "Only the design and build stages have a chat so far"
-    if issue.closed:
-        return f"{issue.identifier} is {issue.status}"
-    return None
+    return _repo_problem(ctx)
 
 
 def _chat_open(ctx: Context) -> str | None:
@@ -128,7 +195,7 @@ def _task_chat_open(ctx: Context) -> str | None:
     if ctx.steering:
         return "The agent is still working and posts its own handoff when it finishes"
     if ctx.chat:
-        return None
+        return _finishing(ctx, ctx.chat)
     if ctx.console:
         return "The console has no handoff to post: use c on a task"
     return "No chat is open: press c on a task"
@@ -151,7 +218,7 @@ def _final_ready(ctx: Context) -> str | None:
 
 
 def _confirm_post(ctx: Context, _: str | None) -> str:
-    role = "builder" if ctx.final_stage == "build" else "designer"
+    role = _role(ctx.final_stage or "")
     return (
         f"Post the chat's final {ctx.final_stage} as the {role} handoff on "
         f"{ctx.chat} and set {GATE_STATUS}?"
@@ -173,9 +240,7 @@ def _can_close(ctx: Context) -> str | None:
         return "No task selected"
     if issue.closed:
         return f"{issue.identifier} is {issue.status}"
-    if issue.identifier in ctx.jobs:
-        return f"{issue.identifier} has an agent running: stop it first (X)"
-    return None
+    return _finishing(ctx, issue.identifier)
 
 
 def _at_gate(ctx: Context) -> str | None:
@@ -194,7 +259,16 @@ def _can_approve(ctx: Context) -> str | None:
 
 def _confirm_run(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
-    role = "builder" if issue.stage == "build" else "designer"
+    steps = run_steps(ctx)
+    if len(steps) > 1:
+        if issue.identifier != ctx.chat:
+            question = f"Approve the design of {issue.identifier} and start the build?"
+        elif issue.stage == "build":
+            question = f"Finish the build of {issue.identifier} and hand it off?"
+        else:
+            question = f"Finish the design of {issue.identifier} and start the build?"
+        return numbered(question, tuple(step.text for step in steps))
+    role = _role(issue.stage)
     question = f"Run the {role} on {issue.identifier}? Sets {WORKING_STATUS}."
     # Warn, never refuse: Linear relations are often stale.
     if issue.blockers:
@@ -238,9 +312,21 @@ def _confirm_new(_: Context, title: str | None) -> str:
 
 def _confirm_close(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
-    if issue.identifier == ctx.chat:
-        return f"Close {issue.identifier}? Closes its chat and sets {CANCELED_STATUS}."
+    steps = close_steps(ctx)
+    if len(steps) > 1:
+        return numbered(f"Close {issue.identifier}?", steps)
     return f"Close {issue.identifier}? Sets {CANCELED_STATUS}."
+
+
+def close_steps(ctx: Context) -> tuple[str, ...]:
+    issue = _selected(ctx)
+    stop = ("Stop its agent and wait for it to end",)
+    chat = ("Close its chat",)
+    return (
+        *(stop if issue.identifier in ctx.jobs else ()),
+        f"Set {CANCELED_STATUS}",
+        *(chat if issue.identifier == ctx.chat else ()),
+    )
 
 
 def _confirm_quit(_: Context, __: str | None) -> str:
@@ -344,7 +430,7 @@ COMMANDS = (
         WORKSPACE,
         (BOARD, DETAIL),
         ("c",),
-        "chat, or steer a running agent",
+        "chat, steer, or ask the console",
         ("chat",),
         available=_can_chat,
     ),

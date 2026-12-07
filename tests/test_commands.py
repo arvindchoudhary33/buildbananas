@@ -6,8 +6,10 @@ from buildbananas.core.commands import (
     Command,
     CommandLineError,
     Context,
+    has_stage_chat,
     registry_problems,
     resolve,
+    run_steps,
 )
 from buildbananas.core.models import Issue
 
@@ -94,8 +96,13 @@ def test_run_availability(tmp_path) -> None:
         run(Context(issue(), repo, {"PRE-1": "running"})) or ""
     )
     assert "design and build" in (run(Context(issue(stage="verify"), repo, {})) or "")
-    assert "approve or reject" in (
-        run(Context(issue(status="In Review"), repo, {})) or ""
+    assert run(Context(issue(status="In Review"), repo, {})) is None
+    assert run(Context(issue("In Review", "build"), repo, {})) == (
+        "The build of PRE-1 is In Review: approve it with a, or send it back with x"
+    )
+    assert "approve or reject" in (run(Context(issue(status="Done"), repo, {})) or "")
+    assert run(Context(issue(), repo, {}, finishing=frozenset({"PRE-1"}))) == (
+        "PRE-1 is partway through its steps: wait for them to finish"
     )
 
 
@@ -175,11 +182,15 @@ def test_questions(
     assert confirm(Context(task), arg) == question
 
 
-def test_closing_a_task_says_it_closes_its_chat() -> None:
+def test_closing_a_task_lists_what_else_it_does() -> None:
     confirm = COMMAND_BY_ID["close_task"].confirm
     assert confirm is not None
     assert confirm(Context(issue(), chat="PRE-1"), None) == (
-        "Close PRE-1? Closes its chat and sets Canceled."
+        "Close PRE-1?\n\n1. Set Canceled\n2. Close its chat"
+    )
+    assert confirm(Context(issue(), jobs={"PRE-1": "running"}, chat="PRE-1"), None) == (
+        "Close PRE-1?\n\n1. Stop its agent and wait for it to end\n"
+        "2. Set Canceled\n3. Close its chat"
     )
 
 
@@ -192,8 +203,9 @@ def test_close_availability() -> None:
     assert close(Context()) == "No task selected"
     assert close(Context(issue())) is None
     assert close(Context(issue(status="In Review"))) is None
-    assert close(Context(issue(), jobs={"PRE-1": "running"})) == (
-        "PRE-1 has an agent running: stop it first (X)"
+    assert close(Context(issue(), jobs={"PRE-1": "running"})) is None
+    assert close(Context(issue(), finishing=frozenset({"PRE-1"}))) == (
+        "PRE-1 is partway through its steps: wait for them to finish"
     )
     assert close(Context(issue(), chat="PRE-1")) is None
     done = Issue("PRE-1", "Task", "Canceled", "canceled", "me", (), "", "u")
@@ -210,17 +222,66 @@ def test_chat_availability(tmp_path) -> None:
     # On a running job, c opens on its agent to steer it.
     assert chat(Context(issue(), repo, {"PRE-1": "running"})) is None
     assert "BUILDBANANAS_REPO" in (chat(Context(issue(), None)) or "")
-    assert "have a chat" in (chat(Context(issue(stage="verify"), repo)) or "")
+    # Any other task asks the console about it.
+    assert chat(Context(issue(stage="verify"), repo)) is None
     done = Issue("PRE-1", "Task", "Done", "completed", "me", ("stage: build",), "", "u")
-    assert chat(Context(done, repo)) == "PRE-1 is Done"
+    assert chat(Context(done, repo)) is None
+    assert has_stage_chat(issue())
+    assert has_stage_chat(issue(status="In Review", stage="build"))
+    assert not has_stage_chat(issue(stage="verify"))
+    assert not has_stage_chat(issue(stage="-"))
+    assert not has_stage_chat(done)
 
 
-def test_run_is_refused_while_the_task_has_a_chat(tmp_path) -> None:
-    run = COMMAND_BY_ID["run"].available
-    assert "has a chat open" in (
-        run(Context(issue(), str(tmp_path), chat="PRE-1")) or ""
+def step_texts(ctx: Context) -> list[str]:
+    return [step.text for step in run_steps(ctx)]
+
+
+def test_s_with_a_design_chat_open_finishes_it_and_starts_the_build() -> None:
+    ctx = Context(issue(), chat="PRE-1")
+    assert step_texts(ctx) == [
+        "Write the final design",
+        "Post it on Linear as the designer handoff",
+        "Approve: design → build",
+        "Close the chat",
+        "Start the builder",
+    ]
+    written = Context(issue(), chat="PRE-1", final_stage="design")
+    assert step_texts(written)[0] == "Post it on Linear as the designer handoff"
+    confirm = COMMAND_BY_ID["run"].confirm
+    assert confirm is not None
+    assert confirm(ctx, None) == (
+        "Finish the design of PRE-1 and start the build?\n\n"
+        "1. Write the final design\n"
+        "2. Post it on Linear as the designer handoff\n"
+        "3. Approve: design → build\n"
+        "4. Close the chat\n"
+        "5. Start the builder"
     )
-    assert run(Context(issue(), str(tmp_path), chat="PRE-2")) is None
+
+
+def test_s_with_a_build_chat_open_hands_the_build_off() -> None:
+    ctx = Context(issue(stage="build"), chat="PRE-1")
+    assert step_texts(ctx) == [
+        "Write the final build summary",
+        "Post it on Linear as the builder handoff",
+        "Close the chat",
+    ]
+    confirm = COMMAND_BY_ID["run"].confirm
+    assert confirm is not None
+    assert confirm(ctx, None).startswith("Finish the build of PRE-1 and hand it off?")
+
+
+def test_s_on_a_design_at_the_gate_approves_it_and_starts_the_build() -> None:
+    ctx = Context(issue(status="In Review"))
+    assert step_texts(ctx) == ["Approve: design → build", "Start the builder"]
+    confirm = COMMAND_BY_ID["run"].confirm
+    assert confirm is not None
+    assert confirm(ctx, None) == (
+        "Approve the design of PRE-1 and start the build?\n\n"
+        "1. Approve: design → build\n2. Start the builder"
+    )
+    assert step_texts(Context(issue(), chat="PRE-2")) == ["Start the designer"]
 
 
 def test_chat_window_commands_need_an_open_chat() -> None:

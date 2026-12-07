@@ -32,8 +32,11 @@ from buildbananas.core.commands import (
     Command,
     CommandLineError,
     Context,
+    Step,
+    has_stage_chat,
     registry_problems,
     resolve,
+    run_steps,
 )
 from buildbananas.core.jobs import DIED, STOPPED, Job, describe, stop_note, superseded
 from buildbananas.core.models import (
@@ -125,12 +128,19 @@ PENDING_TIMEOUT = 2.5
 NARROW_WIDTH = 100
 VIEW_SAVE_INTERVAL = 2.0
 JOB_POLL_INTERVAL = 2.0
+# A job gets TimeoutStopSec (60s) to stop, then a few seconds to record it.
+STOP_WAIT_SECONDS = 90.0
+STOP_POLL_SECONDS = 0.5
 CTRL_BRACKET = "ctrl+left_square_bracket"
 PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body", CHAT: "#chat-input"}
 
 Handler = Callable[[int | None, str | None], None]
 CANCELLED = "Nothing changed"
 NO_FOLDS = "Nothing to fold in the chat"
+
+
+class StepError(Exception):
+    """A step that cannot go on; the message says why, and what to do."""
 
 
 @dataclass(frozen=True)
@@ -197,8 +207,7 @@ class ConsoleHost:
             elif issue is None:
                 raise ConsoleActionError(f"The console needs a task for {command}")
             elif command == "run":
-                warning = await app.started(issue)
-                done = f"Started the {issue.stage} agent on {issue.identifier}"
+                done, warning = await app.ran(issue)
                 done = f"{done}. {warning}" if warning else done
             elif command == "cancel":
                 done = await app.stopped(issue.identifier, "stopped from the console")
@@ -212,7 +221,7 @@ class ConsoleHost:
                 done = await app.closed(issue)
             else:
                 raise ConsoleActionError(f"The console cannot run {command}")
-        except (LinearError, JobControlError, WorktreeError) as error:
+        except (LinearError, JobControlError, WorktreeError, StepError) as error:
             raise ConsoleActionError(str(error)) from error
         app.notify(done)
         return done
@@ -280,6 +289,9 @@ class BuildBananasApp(App):
         self.polling = False
         self.poll_warned = False
         self.stopping: set[str] = set()
+        self.finishing: set[str] = set()
+        # The step waiting for the final the chat of that generation writes.
+        self._final_waiter: tuple[int, asyncio.Future[str | None]] | None = None
         self.notified: dict[str, float] = {}
         self.keymap_path = keymap_path or default_path()
         bindings, self.keymap_errors = load_keymap(
@@ -610,6 +622,7 @@ class BuildBananasApp(App):
             dock.stage if dock.final else None,
             dock.console,
             dock.steering,
+            frozenset(self.finishing),
         )
 
     def dispatch(
@@ -781,6 +794,9 @@ class BuildBananasApp(App):
         )
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
+        # Shutting down removes the widgets, and focus moves as each one goes.
+        if not self.is_running:
+            return
         command_line = self.query_one(CommandLine)
         if command_line.is_open and event.widget not in command_line.query(Input):
             self.close_command_line(restore_focus=False)
@@ -962,7 +978,12 @@ class BuildBananasApp(App):
     def action_close_task(self) -> None:
         issue = self.highlighted_issue()
         if issue:
-            self.run_worker(self.linear_action(self.closed(issue)), exclusive=True)
+            # Its own group: closing may wait for an agent to stop.
+            self.run_worker(
+                self.linear_action(self.closed(issue)),
+                group=f"close-{issue.identifier}",
+                exclusive=True,
+            )
 
     def action_run(self) -> None:
         issue = self.highlighted_issue()
@@ -975,12 +996,117 @@ class BuildBananasApp(App):
 
     async def run_agent(self, issue: Issue) -> None:
         try:
-            warning = await self.started(issue)
-        except JobControlError as error:
+            done, warning = await self.ran(issue)
+        except (StepError, JobControlError) as error:
             self.notify(str(error), severity="error")
             return
         if warning:
-            self.notify(warning, severity="warning")
+            self.notify(f"{done}. {warning}", severity="warning")
+        else:
+            self.notify(done)
+
+    async def ran(self, issue: Issue) -> tuple[str, str | None]:
+        """Take the steps `s` asked about on `issue`.
+
+        Returns what they did, and a warning from starting the agent.
+        """
+        steps = run_steps(self.context_for(issue))
+        identifier = issue.identifier
+        dock = self.chat_dock
+        final = dock.final if dock.identifier == identifier else None
+        warning: str | None = None
+        self.finishing.add(identifier)
+        try:
+            for number, step in enumerate(steps, 1):
+                if len(steps) > 1:
+                    self.note_step(
+                        identifier, f"Step {number} of {len(steps)}: {step.text}"
+                    )
+                try:
+                    match step.id:
+                        case "write":
+                            final = await self.write_final()
+                        case "post":
+                            assert final is not None
+                            await self.handed_off(identifier, issue.stage, final)
+                        case "approve":
+                            issue = await self.approved_design(identifier)
+                        case "close_chat":
+                            if dock.identifier == identifier:
+                                self.close_chat()
+                        case "start":
+                            warning = await self.started(issue)
+                except (
+                    StepError,
+                    ChatError,
+                    JobControlError,
+                    LinearError,
+                    WorktreeError,
+                ) as error:
+                    if len(steps) == 1:
+                        raise
+                    raise StepError(stopped_at(steps, number, error)) from error
+        finally:
+            self.finishing.discard(identifier)
+        if len(steps) == 1:
+            done = f"Started the {issue.stage} agent on {identifier}"
+        else:
+            done = f"{identifier}: {', '.join(step.done for step in steps)}"
+        return done, warning
+
+    def note_step(self, identifier: str, text: str) -> None:
+        if self.chat_dock.identifier == identifier:
+            self.chat_dock.note(text)
+
+    async def write_final(self) -> str:
+        """Ask the open chat for its final version, and check it."""
+        dock = self.chat_dock
+        problem = dock.problem()
+        if problem or dock.session is None:
+            raise StepError(problem or "")
+        if dock.busy:
+            raise StepError(
+                "The chat is still answering: wait, or stop it with Esc, "
+                "then press s again"
+            )
+        session, stage = dock.session, dock.stage
+        waiter: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+        self._final_waiter = (dock.generation, waiter)
+        dock.finalizing = True
+        dock.final = None
+        try:
+            await session.send(final_prompt(stage))
+            dock.refresh_header()
+            reply = await waiter
+        except ChatError:
+            if dock.session is session:
+                dock.finalizing = False
+            raise
+        finally:
+            self._final_waiter = None
+        if reply is None:
+            raise StepError("The chat stopped before it wrote the final: press s again")
+        if missing := final_problem(stage, reply):
+            raise StepError(
+                f"The reply is missing {missing}: ask the chat for it, "
+                "then press s again"
+            )
+        dock.final = reply
+        return reply
+
+    async def approved_design(self, identifier: str) -> Issue:
+        """Approve the design as Linear has it now; returns the task in build."""
+        issue = self.store.issues.get(identifier)
+        if issue is None:
+            raise StepError(f"{identifier} is no longer on the board")
+        await self.approved(issue)
+        moved = self.store.issues.get(identifier)
+        if moved is None or moved.stage != "build":
+            raise StepError(
+                f"Linear does not show {identifier} in build yet: "
+                "refresh with R, then press s to start the builder"
+            )
+        return moved
 
     async def started(self, issue: Issue) -> str | None:
         """Start the stage agent; returns a warning to show, if any."""
@@ -1011,6 +1137,19 @@ class BuildBananasApp(App):
             self.stopping.discard(identifier)
             raise
         return f"Stopping the agent on {identifier}: {reason}"
+
+    async def until_stopped(self, identifier: str) -> None:
+        """Wait for the job to end, so nothing it records lands after you."""
+        try:
+            async with asyncio.timeout(STOP_WAIT_SECONDS):
+                while identifier in self.store.busy:
+                    self.poll_jobs()
+                    await asyncio.sleep(STOP_POLL_SECONDS)
+        except TimeoutError:
+            raise JobControlError(
+                f"The agent on {identifier} did not stop within "
+                f"{STOP_WAIT_SECONDS:.0f}s, so {identifier} was not closed"
+            ) from None
 
     def poll_jobs(self) -> None:
         if not self.polling:
@@ -1114,6 +1253,10 @@ class BuildBananasApp(App):
         issue = self.highlighted_issue()
         if issue is None:
             return
+        steering = issue.identifier in self.store.busy
+        if not steering and not has_stage_chat(issue):
+            self.ask_console_about(issue)
+            return
         dock = self.chat_dock
         if dock.identifier == issue.identifier:
             self.focus_pane(CHAT)
@@ -1126,12 +1269,21 @@ class BuildBananasApp(App):
             )
             return
         self.close_chat()
-        steering = issue.identifier in self.store.busy
         generation = dock.show(issue, steering)
         self.focus_pane(CHAT)
         self.enter_insert()
         start = self.start_steering if steering else self.start_chat
         self.run_worker(start(issue, generation), group="chat", exit_on_error=False)
+
+    def ask_console_about(self, issue: Issue) -> None:
+        """Open the console with a message about `issue` started, to finish and send."""
+        self.open_console(None)
+        field = self.chat_input
+        if not self.chat_dock.console or field.text.strip():
+            return
+        field.text = f"About {issue.identifier}: "
+        field.go(len(field.text))
+        self.enter_insert()
 
     def open_console(self, arg: str | None) -> None:
         if arg not in (None, "new"):
@@ -1280,6 +1432,8 @@ class BuildBananasApp(App):
             self.leave_insert()
         if dock.console:
             self.drop_console_questions()
+        if self._final_waiter and not self._final_waiter[1].done():
+            self._final_waiter[1].set_result(None)
         opened = self.take_chat_tree()
         session = dock.hide()
         self.show_workspace(DETAIL)
@@ -1427,6 +1581,13 @@ class BuildBananasApp(App):
         dock = self.chat_dock
         if message.generation != dock.generation:
             return
+        waiting = self._final_waiter
+        if waiting and waiting[0] == message.generation:
+            if not waiting[1].done():
+                waiting[1].set_result(message.reply)
+            return
+        if message.reply is None:
+            return
         missing = final_problem(dock.stage, message.reply)
         if missing:
             dock.note(
@@ -1452,6 +1613,19 @@ class BuildBananasApp(App):
             )
 
     async def post_handoff(self, identifier: str, stage: str, final: str) -> None:
+        try:
+            await self.handed_off(identifier, stage, final)
+        except StepError as error:
+            self.notify(f"{error}. Nothing was posted.", severity="error")
+            return
+        except (WorktreeError, LinearError) as error:
+            self.notify(str(error), severity="error")
+            return
+        role = "builder" if stage == "build" else "designer"
+        self.notify(f"{identifier}: posted the {role} handoff from the chat")
+
+    async def handed_off(self, identifier: str, stage: str, final: str) -> None:
+        """Post the chat's final as the stage's handoff, which sets the gate."""
         issue = self.store.issues.get(identifier)
         problem = None
         if issue is None:
@@ -1461,31 +1635,24 @@ class BuildBananasApp(App):
         elif identifier in self.store.busy:
             problem = f"{identifier} has an agent running"
         if problem or issue is None:
-            self.notify(f"{problem}. Nothing was posted.", severity="error")
-            return
+            raise StepError(problem)
         role = "builder" if stage == "build" else "designer"
-        try:
-            text = final
-            if role == "builder":
-                assert self.repo is not None
-                worktree = await ensure_worktree(self.repo, identifier)
+        text = final
+        if role == "builder":
+            assert self.repo is not None
+            worktree = await ensure_worktree(self.repo, identifier)
+            try:
                 text = await handoff_text(worktree, final)
-            await finish_stage(self.api_key, issue, role, text)
-        except NoChangesError:
-            self.notify(
-                f"{identifier}: the worktree has no uncommitted changes, "
-                "so there is no build to hand off. Nothing was posted.",
-                severity="error",
-            )
-            return
-        except (WorktreeError, LinearError) as error:
-            self.notify(str(error), severity="error")
-            return
+            except NoChangesError as error:
+                raise StepError(
+                    f"{identifier}: the worktree has no uncommitted changes, "
+                    "so there is no build to hand off"
+                ) from error
+        await finish_stage(self.api_key, issue, role, text)
         dock = self.chat_dock
         if dock.identifier == identifier and dock.final == final:
             dock.final = None
             dock.note(f"Posted as the {role} handoff. {identifier} is {GATE_STATUS}.")
-        self.notify(f"{identifier}: posted the {role} handoff from the chat")
         self.reload_comments(issue, group=f"comments-{identifier}")
         await self.load_issues()
 
@@ -1602,7 +1769,7 @@ class BuildBananasApp(App):
         """`decided` moves you on to the next task that needs you once it worked."""
         try:
             done = await action
-        except (LinearError, WorktreeError) as error:
+        except (LinearError, WorktreeError, JobControlError) as error:
             self.notify(str(error), severity="error")
             return
         self.notify(done + (self.after_decision(decided) if decided else ""))
@@ -1651,11 +1818,20 @@ class BuildBananasApp(App):
         return done
 
     async def closed(self, issue: Issue) -> str:
-        await set_status(self.api_key, issue, CANCELED_STATUS)
-        if self.chat_dock.identifier == issue.identifier:
+        identifier = issue.identifier
+        self.finishing.add(identifier)
+        try:
+            if identifier in self.store.busy:
+                self.notify(f"Stopping the agent on {identifier}, then closing it…")
+                await self.stopped(identifier, "stopped to close the task")
+                await self.until_stopped(identifier)
+            await set_status(self.api_key, issue, CANCELED_STATUS)
+        finally:
+            self.finishing.discard(identifier)
+        if self.chat_dock.identifier == identifier:
             self.close_chat()
         await self.load_issues()
-        return f"{issue.identifier} closed ({CANCELED_STATUS})"
+        return f"{identifier} closed ({CANCELED_STATUS})"
 
     def load_cache(self) -> None:
         cached = self.cache.load_issues()
@@ -1725,3 +1901,11 @@ class BuildBananasApp(App):
                 )
             else:
                 self.detail.show_problem(issue.identifier, str(error))
+
+
+def stopped_at(steps: tuple[Step, ...], number: int, error: Exception) -> str:
+    step = steps[number - 1]
+    reason = str(error).rstrip(".")
+    text = f"Stopped at step {number} of {len(steps)} ({step.text}): {reason}"
+    done = [s.done for s in steps[: number - 1]]
+    return f"{text}. Done before it: {', '.join(done)}." if done else text

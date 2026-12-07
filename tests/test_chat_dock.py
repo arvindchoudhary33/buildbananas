@@ -12,7 +12,7 @@ from claude_agent_sdk import (
     SessionMessage,
     ToolPermissionContext,
 )
-from conftest import DISCUSSION, job, wait_for
+from conftest import DISCUSSION, SAMPLE, job, wait_for
 from sdk_fakes import FakeClient, result, text, tool, usage
 from textual.widgets import Markdown, Static
 
@@ -306,7 +306,7 @@ async def test_dd_closes_the_task_and_its_open_chat(
         dock = await opened(app, pilot)
         await pilot.press("escape", "ctrl+w", "h", "d", "d")
         question = app.question.query_one("#question-text", Static).render()
-        assert str(question) == "Close PRE-336? Closes its chat and sets Canceled."
+        assert str(question) == "Close PRE-336?\n\n1. Set Canceled\n2. Close its chat"
         await pilot.press("y")
         await wait_for(pilot, lambda: chats.client.disconnected)
         assert sent == [("PRE-336", "Canceled")]
@@ -323,19 +323,16 @@ async def test_ctrl_w_q_closes_the_chat(chat_app, chats: Chats) -> None:
         assert not dock.display
 
 
-async def test_s_is_refused_on_a_chat_or_a_running_agent(
-    chat_app, chats: Chats
-) -> None:
+async def test_s_is_refused_on_a_running_agent(chat_app, chats: Chats) -> None:
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
-        await opened(app, pilot)
+        await loaded(app, pilot)
         notes = notes_of(app)
-        await pilot.press("escape", "ctrl+w", "h", "s")
-        assert notes[-1] == "PRE-336 has a chat open: close it first (q in the chat)"
-        await pilot.press("ctrl+w", "j", "q", "ctrl+w", "h", "j")
+        await pilot.press("j")
         app.store.set_jobs({"PRE-371": job("PRE-371", "running")})
         await pilot.press("s")
         assert notes[-1].startswith("PRE-371 already has an agent")
+        assert app.question is None
 
 
 async def test_c_on_another_task_moves_the_chat(chat_app, chats: Chats) -> None:
@@ -1085,6 +1082,46 @@ async def test_capital_c_opens_the_console(chat_app, chats: Chats) -> None:
         assert "Agent Workflow Harness" in options.system_prompt["append"]
 
 
+def select(app: BuildBananasApp, identifier: str) -> None:
+    app.board.move_to(
+        next(
+            i
+            for i, r in enumerate(app.board.rows)
+            if getattr(r, "key", "") == identifier
+        )
+    )
+
+
+async def test_c_on_a_task_without_a_stage_chat_asks_the_console(
+    chat_app, chats: Chats
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await loaded(app, pilot)
+        select(app, "PRE-390")
+        await pilot.press("c")
+        dock = app.chat_dock
+        await wait_for(pilot, lambda: dock.state == "open")
+        assert dock.console
+        assert chats.opened == []
+        assert dock.input.text == "About PRE-390: "
+        assert app.keys.mode is Mode.INSERT
+        await press_text(pilot, "what is left?")
+        assert dock.input.text == "About PRE-390: what is left?"
+
+
+async def test_c_keeps_a_draft_in_the_open_console(chat_app, chats: Chats) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await console_opened(app, pilot)
+        await press_text(pilot, "draft")
+        await pilot.press("escape", "ctrl+w", "h")
+        select(app, "PRE-390")
+        await pilot.press("c")
+        assert dock.input.text == "draft"
+        assert len(chats.clients) == 1
+
+
 async def test_a_console_write_asks_like_the_key(
     chat_app, chats: Chats, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1375,3 +1412,189 @@ async def test_c_on_a_running_task_steers_its_agent(
         assert notes[-1] == (
             "The designer has finished: close with q, then c chats about its output"
         )
+
+
+class Steps:
+    """Linear and the jobs as the steps of `s` change them."""
+
+    def __init__(self, issues: list[Issue]) -> None:
+        self.issues = issues
+        self.approved: list[str] = []
+        self.started: list[tuple[str, str]] = []
+
+    def move(self, identifier: str, **changes) -> None:
+        at = next(i for i, t in enumerate(self.issues) if t.identifier == identifier)
+        self.issues[at] = dataclasses.replace(self.issues[at], **changes)
+
+
+@pytest.fixture
+def steps(monkeypatch: pytest.MonkeyPatch, posts: Posts) -> Steps:
+    steps = Steps(list(SAMPLE))
+
+    async def finish_stage(api_key: str, issue: Issue, role: str, text: str) -> None:
+        posts.posted.append((issue.identifier, role, text))
+        steps.move(issue.identifier, status="In Review", status_type="started")
+
+    async def approve(api_key: str, issue: Issue) -> str:
+        steps.approved.append(issue.identifier)
+        steps.move(
+            issue.identifier, status="In Progress", labels=("stage: build", "Feature")
+        )
+        return "build"
+
+    async def start_job(root, issue: Issue) -> None:
+        steps.started.append((issue.identifier, issue.stage))
+
+    monkeypatch.setattr(app_module, "finish_stage", finish_stage)
+    monkeypatch.setattr(app_module, "approve", approve)
+    monkeypatch.setattr(app_module, "start_job", start_job)
+    return steps
+
+
+def steps_app(make_app, steps: Steps, tmp_path: Path) -> BuildBananasApp:
+    app = make_app(issues=steps.issues)
+    app.repo = str(tmp_path)
+    return app
+
+
+async def press_s(app: BuildBananasApp, pilot) -> str:
+    await pilot.press("escape", "s")
+    await confirm_shown(app, pilot)
+    return str(app.question.query_one("#question-text", Static).render())
+
+
+async def test_s_in_a_design_chat_finishes_it_and_starts_the_build(
+    make_app, chats: Chats, steps: Steps, posts: Posts, tmp_path: Path
+) -> None:
+    app = steps_app(make_app, steps, tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        notes = notes_of(app)
+        assert await press_s(app, pilot) == (
+            "Finish the design of PRE-336 and start the build?\n\n"
+            "1. Write the final design\n"
+            "2. Post it on Linear as the designer handoff\n"
+            "3. Approve: design → build\n"
+            "4. Close the chat\n"
+            "5. Start the builder"
+        )
+        await pilot.press("y")
+        await wait_for(pilot, lambda: len(chats.client.sent) == 1)
+        assert chats.client.sent == [final_prompt("design")]
+        assert app.context().finishing == {"PRE-336"}
+        await wait_for(
+            pilot,
+            lambda: (
+                "chat--notice:Step 1 of 5: Write the final design" in transcript(dock)
+            ),
+        )
+        chats.client.push(text(FINAL), result(0.3))
+        await wait_for(pilot, lambda: bool(steps.started))
+        assert posts.posted == [("PRE-336", "designer", FINAL)]
+        assert steps.approved == ["PRE-336"]
+        assert steps.started == [("PRE-336", "build")]
+        await wait_for(pilot, lambda: chats.client.disconnected)
+        assert not dock.is_open
+        assert app.question is None
+        await wait_for(pilot, lambda: notes[-1].startswith("PRE-336:"))
+        assert notes[-1] == (
+            "PRE-336: wrote the final design, posted the designer handoff, "
+            "approved the design, closed the chat, started the builder"
+        )
+        assert app.context().finishing == frozenset()
+
+
+async def test_s_reuses_a_final_the_chat_already_wrote(
+    make_app, chats: Chats, steps: Steps, posts: Posts, tmp_path: Path
+) -> None:
+    app = steps_app(make_app, steps, tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await opened(app, pilot)
+        await finalize(app, pilot, chats, FINAL)
+        await confirm_shown(app, pilot)
+        await pilot.press("n")
+        await wait_for(pilot, lambda: app.question is None)
+        question = await press_s(app, pilot)
+        assert (
+            question.splitlines()[2] == "1. Post it on Linear as the designer handoff"
+        )
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(steps.started))
+        assert len(chats.client.sent) == 1
+        assert posts.posted == [("PRE-336", "designer", FINAL)]
+
+
+async def test_s_stops_when_the_final_misses_a_section(
+    make_app, chats: Chats, steps: Steps, posts: Posts, tmp_path: Path
+) -> None:
+    app = steps_app(make_app, steps, tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        dock = await opened(app, pilot)
+        notes = notes_of(app)
+        await press_s(app, pilot)
+        await pilot.press("y")
+        await wait_for(pilot, lambda: len(chats.client.sent) == 1)
+        chats.client.push(text(FINAL.replace("## Risks", "Risks")), result(0.3))
+        await wait_for(pilot, lambda: bool(notes) and notes[-1].startswith("Stopped"))
+        assert notes[-1] == (
+            "Stopped at step 1 of 5 (Write the final design): The reply is missing "
+            "## Risks: ask the chat for it, then press s again"
+        )
+        assert dock.is_open
+        assert dock.final is None
+        assert posts.posted == steps.approved == steps.started == []
+        assert app.context().finishing == frozenset()
+
+
+async def test_closing_the_chat_stops_the_steps(
+    make_app, chats: Chats, steps: Steps, posts: Posts, tmp_path: Path
+) -> None:
+    app = steps_app(make_app, steps, tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await opened(app, pilot)
+        notes = notes_of(app)
+        await press_s(app, pilot)
+        await pilot.press("y")
+        await wait_for(pilot, lambda: len(chats.client.sent) == 1)
+        await pilot.press("q")
+        await wait_for(pilot, lambda: any(n.startswith("Stopped") for n in notes))
+        assert (
+            "Stopped at step 1 of 5 (Write the final design): The chat stopped "
+            "before it wrote the final: press s again"
+        ) in notes
+        assert posts.posted == steps.started == []
+
+
+async def test_s_in_a_build_chat_hands_the_build_off(
+    make_app,
+    chats: Chats,
+    steps: Steps,
+    posts: Posts,
+    worktrees: list[str],
+    tmp_path: Path,
+) -> None:
+    app = steps_app(make_app, steps, tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await build_chat(app, pilot)
+        notes = notes_of(app)
+        question = await press_s(app, pilot)
+        assert question == (
+            "Finish the build of PRE-304 and hand it off?\n\n"
+            "1. Write the final build summary\n"
+            "2. Post it on Linear as the builder handoff\n"
+            "3. Close the chat"
+        )
+        await pilot.press("y")
+        await wait_for(pilot, lambda: len(chats.client.sent) == 1)
+        chats.client.push(text(BUILD_FINAL), result(0.3))
+        await wait_for(pilot, lambda: bool(notes) and notes[-1].startswith("PRE-304:"))
+        assert notes[-1] == (
+            "PRE-304: wrote the final build summary, posted the builder handoff, "
+            "closed the chat"
+        )
+        assert posts.posted == [
+            ("PRE-304", "builder", f"{BUILD_FINAL}\n\n(git status of bb/PRE-304)")
+        ]
+        await wait_for(pilot, lambda: chats.client.disconnected)
+        assert not app.chat_dock.is_open
+        assert steps.approved == steps.started == []
