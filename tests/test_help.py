@@ -105,7 +105,7 @@ def test_search_keeps_rows_with_every_word() -> None:
         ("Workspace", ["next tab"]),
     ]
     assert [r.keys for s in search_sections(sections, "<c-w>o") for r in s.rows] == [
-        "f / <C-w>o / <Space>wo"
+        "f / <C-w>o / <C-w>z / <Space>wo / <Space>wz"
     ]
     assert search_sections(sections, "nothing like this") == []
     assert search_sections(sections, "  ") == sections

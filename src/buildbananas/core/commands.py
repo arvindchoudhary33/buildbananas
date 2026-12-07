@@ -311,7 +311,7 @@ COMMANDS = (
         "zoom",
         WINDOWS,
         (GLOBAL,),
-        ("f", "<C-w>o", "<Space>wo"),
+        ("f", "<C-w>o", "<C-w>z", "<Space>wo", "<Space>wz"),
         "zoom pane, or unzoom",
         ("zoom",),
     ),

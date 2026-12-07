@@ -982,6 +982,17 @@ async def test_zoom_and_escape(make_app) -> None:
         assert app.focused_pane() == "board"
 
 
+@pytest.mark.parametrize("prefix", [("ctrl+w",), ("space", "w")])
+async def test_z_after_a_pane_prefix_toggles_zoom(make_app, prefix) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press(*prefix, "z")
+        assert app.screen.maximized is app.board
+        await pilot.press(*prefix, "z")
+        assert app.screen.maximized is None
+
+
 async def test_f_toggles_zoom(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
