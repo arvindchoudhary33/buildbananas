@@ -61,9 +61,12 @@ class ChatDock(Vertical):
             self.item = item
 
     class Finalized(Message):
-        """The turn asked for by Ctrl-s ended with a reply, still to be checked."""
+        """The turn that asked for the final ended, with its reply still to check.
 
-        def __init__(self, generation: int, reply: str) -> None:
+        The reply is None when the turn stopped, failed or a message cut it short.
+        """
+
+        def __init__(self, generation: int, reply: str | None) -> None:
             super().__init__()
             self.generation = generation
             self.reply = reply
@@ -172,7 +175,7 @@ class ChatDock(Vertical):
 
     def said(self, text: str) -> None:
         # Anything sent changes what the chat would finalize.
-        self.finalizing = False
+        self.final_ended(None)
         self.final = None
         self.post_message(self.Update(self.generation, text))
 
@@ -240,6 +243,7 @@ class ChatDock(Vertical):
             await log.mount(notice_line(item.text))
         elif isinstance(item, ChatClosed):
             await self.end_stream()
+            self.final_ended(None)
             self.state = "ended"
             self.stopping = False
             await log.mount(
@@ -277,10 +281,13 @@ class ChatDock(Vertical):
         if reply:
             self.last_reply = reply
         self._reply = []
+        ok = reply and not event.stopped and not event.error
+        self.final_ended(reply if ok else None)
+
+    def final_ended(self, reply: str | None) -> None:
         if self.finalizing:
             self.finalizing = False
-            if reply and not event.stopped and not event.error:
-                self.post_message(self.Finalized(self.generation, reply))
+            self.post_message(self.Finalized(self.generation, reply))
 
     async def end_stream(self) -> None:
         stream, self._stream = self._stream, None
