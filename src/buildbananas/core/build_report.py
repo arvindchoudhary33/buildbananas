@@ -1,5 +1,5 @@
-"""The parts of a build handoff the TUI reads back: the checks, the changed files,
-the branch, the tree and the commit commands.
+"""The parts of a build or verify handoff the TUI reads back: the checks, the changed
+files, the branch, the tree, the commit commands and the verdict.
 
 One module writes and parses each, so the handoff and its readers agree.
 """
@@ -19,6 +19,9 @@ BRANCH_LABEL = "**Branch:**"
 BRANCH = re.compile(rf"^{re.escape(BRANCH_LABEL)} `(.+)`$", re.MULTILINE)
 TREE_LABEL = "**Tree:**"
 TREE = re.compile(rf"^{re.escape(TREE_LABEL)} `([0-9a-f]+)`$", re.MULTILINE)
+VERDICT_LINE = re.compile(r"^VERDICT:\s*(.+?)\s*$", re.MULTILINE)
+VERDICT_LABEL = "**Verdict:**"
+VERDICT = re.compile(rf"^{re.escape(VERDICT_LABEL)} (pass|fail)$", re.MULTILINE)
 COMMANDS = re.compile(r"^```fish\n(.*?)\n```$", re.MULTILINE | re.DOTALL)
 
 
@@ -92,6 +95,16 @@ def tree_of(handoff: str) -> str | None:
     """The git tree of the worktree the handoff describes."""
     found = TREE.findall(handoff)
     return found[-1] if found else None
+
+
+def verdict_line(passed: bool) -> str:
+    return f"{VERDICT_LABEL} {'pass' if passed else 'fail'}"
+
+
+def verdict_of(handoff: str) -> bool | None:
+    """Whether the verification passed; None when the handoff has no verdict."""
+    found = VERDICT.findall(handoff)
+    return found[-1] == "pass" if found else None
 
 
 def commands_block(commands: str) -> str:

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from buildbananas.core.models import (
     CANCELED_STATUS,
+    DONE_STATUS,
     GATE_STATUS,
     NEW_STATUS,
     STAGES,
@@ -16,6 +17,8 @@ from buildbananas.core.models import (
     WORKING_STATUS,
     Issue,
     gate_problem,
+    role_of,
+    sent_back_to,
 )
 
 GLOBAL = "global"
@@ -96,10 +99,6 @@ def _repo_problem(ctx: Context) -> str | None:
     return None
 
 
-def _role(stage: str) -> str:
-    return "builder" if stage == "build" else "designer"
-
-
 def _finishing(ctx: Context, identifier: str) -> str | None:
     if identifier in ctx.finishing:
         return f"{identifier} is partway through its steps: wait for them to finish"
@@ -116,16 +115,16 @@ def _can_run(ctx: Context) -> str | None:
         return f"{issue.identifier} already has an agent ({ctx.jobs[issue.identifier]})"
     if problem := _repo_problem(ctx):
         return problem
-    if issue.stage not in ("design", "build"):
-        return "Only the design and build stages can run so far"
+    if issue.stage not in STAGES:
+        return f"{issue.identifier} has no stage label"
     if issue.identifier == ctx.chat:
         return None
-    if issue.status == GATE_STATUS and issue.stage == "design":
+    if issue.status == GATE_STATUS and issue.stage in GATE_STEPS:
         return None
     if issue.status == GATE_STATUS:
         return (
-            f"The build of {issue.identifier} is {GATE_STATUS}: "
-            "approve it with a, or send it back with x"
+            f"The verification of {issue.identifier} is {GATE_STATUS}: approve it "
+            f"with a ({DONE_STATUS}), or send it back to build with x"
         )
     if issue.status not in ("Todo", WORKING_STATUS):
         return f"{issue.identifier} is {issue.status}: approve or reject it first"
@@ -136,6 +135,18 @@ FINAL_NAMES = {"design": "design", "build": "build summary"}
 APPROVE_DESIGN = Step("approve", "Approve: design → build", "approved the design")
 CLOSE_CHAT = Step("close_chat", "Close the chat", "closed the chat")
 START_BUILDER = Step("start", "Start the builder", "started the builder")
+# What `s` does on a task waiting at a gate it can pass: approve, then run the next agent.
+GATE_STEPS = {
+    "design": (APPROVE_DESIGN, START_BUILDER),
+    "build": (
+        Step(
+            "approve",
+            "Approve: build → verify, with its worktree checked",
+            "approved the build",
+        ),
+        Step("start", "Start the verifier", "started the verifier"),
+    ),
+}
 
 
 def run_steps(ctx: Context) -> tuple[Step, ...]:
@@ -144,11 +155,11 @@ def run_steps(ctx: Context) -> tuple[Step, ...]:
     An open chat is finished first, and a design waiting at the gate approved.
     """
     issue = _selected(ctx)
-    role = _role(issue.stage)
+    role = role_of(issue.stage)
     start = Step("start", f"Start the {role}", f"started the {role}")
     if issue.identifier != ctx.chat:
         if issue.status == GATE_STATUS:
-            return (APPROVE_DESIGN, START_BUILDER)
+            return GATE_STEPS[issue.stage]
         return (start,)
     write = Step(
         "write",
@@ -218,7 +229,7 @@ def _final_ready(ctx: Context) -> str | None:
 
 
 def _confirm_post(ctx: Context, _: str | None) -> str:
-    role = _role(ctx.final_stage or "")
+    role = role_of(ctx.final_stage or "")
     return (
         f"Post the chat's final {ctx.final_stage} as the {role} handoff on "
         f"{ctx.chat} and set {GATE_STATUS}?"
@@ -247,28 +258,21 @@ def _at_gate(ctx: Context) -> str | None:
     return gate_problem(ctx.issue) if ctx.issue else "No task selected"
 
 
-def _can_approve(ctx: Context) -> str | None:
-    problem = _at_gate(ctx)
-    if problem or not ctx.issue:
-        return problem
-    last = STAGES[-1]
-    if ctx.issue.stage == last:
-        return f"{last.capitalize()} is the last stage. Marking Done is up to you."
-    return None
-
-
 def _confirm_run(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
     steps = run_steps(ctx)
     if len(steps) > 1:
         if issue.identifier != ctx.chat:
-            question = f"Approve the design of {issue.identifier} and start the build?"
+            then = "the build" if issue.stage == "design" else "its verification"
+            question = (
+                f"Approve the {issue.stage} of {issue.identifier} and start {then}?"
+            )
         elif issue.stage == "build":
             question = f"Finish the build of {issue.identifier} and hand it off?"
         else:
             question = f"Finish the design of {issue.identifier} and start the build?"
         return numbered(question, tuple(step.text for step in steps))
-    role = _role(issue.stage)
+    role = role_of(issue.stage)
     question = f"Run the {role} on {issue.identifier}? Sets {WORKING_STATUS}."
     # Warn, never refuse: Linear relations are often stale.
     if issue.blockers:
@@ -286,6 +290,8 @@ def _confirm_cancel(ctx: Context, _: str | None) -> str:
 
 def _confirm_approve(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
+    if issue.stage == STAGES[-1]:
+        return f"Approve {issue.identifier}: {issue.stage} → {DONE_STATUS}?"
     next_stage = STAGES[STAGES.index(issue.stage) + 1]
     return (
         f"Approve {issue.identifier}: {issue.stage} → {next_stage}, "
@@ -295,7 +301,7 @@ def _confirm_approve(ctx: Context, _: str | None) -> str:
 
 def _confirm_reject(ctx: Context, note: str | None) -> str:
     issue = _selected(ctx)
-    start = f"Send {issue.identifier} back to {issue.stage}"
+    start = f"Send {issue.identifier} back to {sent_back_to(issue.stage)}"
     return f"{start} with this note:" if note is None else f'{start} with "{note}"?'
 
 
@@ -471,7 +477,7 @@ COMMANDS = (
         ("a",),
         "approve",
         ("approve",),
-        available=_can_approve,
+        available=_at_gate,
         confirm=_confirm_approve,
     ),
     Command(

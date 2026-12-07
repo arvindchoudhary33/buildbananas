@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
-from buildbananas.core.models import Issue
+from buildbananas.core.models import Issue, role_of
 
 # The job writes a heartbeat every 10 s.
 HEARTBEAT_STALE_SECONDS = 60
@@ -161,7 +161,7 @@ def describe(job: Job, now: float) -> str:
 
 
 def stop_note(state: JobState, reason: str) -> str:
-    role = "builder" if state.stage == "build" else "designer"
+    role = role_of(state.stage)
     return f"The {role} stopped without a handoff: {reason}{_cost(state.cost_usd)}"
 
 
