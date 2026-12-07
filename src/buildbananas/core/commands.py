@@ -444,6 +444,15 @@ COMMANDS = (
         available=_can_console,
     ),
     Command(
+        "setup",
+        WORKSPACE,
+        (BOARD, DETAIL),
+        (),
+        "set up the role guides",
+        ("setup",),
+        available=_can_console,
+    ),
+    Command(
         "run",
         TASK,
         (GLOBAL,),

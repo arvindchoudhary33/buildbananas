@@ -15,8 +15,10 @@ from buildbananas.services.console import (
     DENIED,
     ConsoleActionError,
     ConsoleTools,
+    console_context,
     console_tools,
 )
+from buildbananas.services.guides import read_guide
 
 COMMANDS_BY_ID = {command.id: command for command in COMMANDS}
 ASK = ToolPermissionContext()
@@ -251,3 +253,60 @@ async def test_close_task_asks_and_says_it_stops_a_running_agent(
             "2. Set Canceled",
         ),
     ]
+
+
+async def test_write_guide_asks_then_writes_the_guide(
+    console: ConsoleTools, host: Host
+) -> None:
+    tool_input = {"role": "Verifier", "text": "# Checks\n\nuv run pytest\n"}
+    verdict = await console.can_use_tool("mcp__console__write_guide", tool_input, ASK)
+    assert isinstance(verdict, PermissionResultAllow)
+    assert host.asked == [
+        (
+            "Write a project guide",
+            "Write the verifier guide to .buildbananas/verifier.md (3 lines)? "
+            "It is new.",
+        )
+    ]
+    assert await call(console, "write_guide", **tool_input) == (
+        "Wrote .buildbananas/verifier.md. The verifier reads it from its next run "
+        "on. The user commits it.",
+        False,
+    )
+    assert read_guide(host.repo, "verifier") == "# Checks\n\nuv run pytest"
+    await console.can_use_tool("mcp__console__write_guide", tool_input, ASK)
+    assert host.asked[-1][1].endswith("It replaces the one there.")
+
+
+@pytest.mark.parametrize(
+    ("tool_input", "message"),
+    [
+        ({"role": "tester", "text": "x"}, "No such role: tester"),
+        ({"role": "builder", "text": "  \n"}, "The guide is empty."),
+    ],
+)
+async def test_write_guide_refuses_without_asking(
+    console: ConsoleTools, host: Host, tool_input: dict, message: str
+) -> None:
+    verdict = await console.can_use_tool("mcp__console__write_guide", tool_input, ASK)
+    assert isinstance(verdict, PermissionResultDeny)
+    assert verdict.message.startswith(message)
+    assert host.asked == []
+
+
+async def test_a_guide_you_say_no_to_is_not_written(
+    console: ConsoleTools, host: Host
+) -> None:
+    host.answer = False
+    verdict = await console.can_use_tool(
+        "mcp__console__write_guide", {"role": "builder", "text": "x"}, ASK
+    )
+    assert isinstance(verdict, PermissionResultDeny)
+    assert verdict.message == DENIED
+    assert read_guide(host.repo, "builder") is None
+
+
+def test_the_console_knows_where_the_guides_are() -> None:
+    brief = console_context("Agent Workflow Harness")
+    assert ".buildbananas/<role>.md (designer, builder, verifier)" in brief
+    assert "write_guide" in brief

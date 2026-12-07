@@ -61,6 +61,7 @@ from buildbananas.services.chat import (
     open_task_chat,
 )
 from buildbananas.services.console import (
+    SETUP_REQUEST,
     ConsoleActionError,
     console_tools,
 )
@@ -345,6 +346,7 @@ class BuildBananasApp(App):
             "reject": lambda _, note: self.action_reject(note or ""),
             "chat": lambda *_: self.open_chat(),
             "console": lambda _, arg: self.open_console(arg),
+            "setup": lambda *_: self.prefill_console(SETUP_REQUEST),
             "comment": lambda _, text: self.action_comment(text or ""),
             "new_task": lambda _, title: self.action_new_task(title or ""),
             "close_task": lambda *_: self.action_close_task(),
@@ -813,7 +815,9 @@ class BuildBananasApp(App):
         command_line = self.query_one(CommandLine)
         if command_line.is_open and event.widget not in command_line.query(Input):
             self.close_command_line(restore_focus=False)
-        if self.keys.mode is Mode.INSERT and event.widget is not self.chat_input:
+        # Where the focus is now, not where this event says it went: a command
+        # from the `:` line may have focused the chat since the line gave focus back.
+        if self.keys.mode is Mode.INSERT and self.focused is not self.chat_input:
             self.leave_insert()
         pane = self.focused_pane()
         if pane is not None and pane != self._pane:
@@ -1303,11 +1307,18 @@ class BuildBananasApp(App):
 
     def ask_console_about(self, issue: Issue) -> None:
         """Open the console with a message about `issue` started, to finish and send."""
+        self.prefill_console(f"About {issue.identifier}: ")
+
+    def prefill_console(self, text: str) -> None:
+        """Open the console with `text` in its input, to change and send.
+
+        A message you already started there is kept.
+        """
         self.open_console(None)
         field = self.chat_input
         if not self.chat_dock.console or field.text.strip():
             return
-        field.text = f"About {issue.identifier}: "
+        field.text = text
         field.go(len(field.text))
         self.enter_insert()
 

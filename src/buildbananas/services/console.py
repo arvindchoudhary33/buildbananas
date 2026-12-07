@@ -7,6 +7,7 @@ else Claude tries is refused, such as reading outside the repo.
 No Textual import: the app is the `ConsoleHost`.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,15 +25,30 @@ from claude_agent_sdk.types import McpSdkServerConfig, PermissionResult
 
 from buildbananas.core.commands import Command, Context
 from buildbananas.core.models import Comment, Issue, split_discussion
+from buildbananas.services.guides import (
+    GUIDE_ROLES,
+    GUIDES_FOLDER,
+    GuideError,
+    guide_path,
+    write_guide,
+)
 
 SERVER = "console"
 TOOL_PREFIX = f"mcp__{SERVER}__"
 FILE_TOOLS = ("Read", "Grep", "Glob")
+WRITE_GUIDE = "write_guide"
+# What `:setup` puts in the console's input, for the user to change and send.
+SETUP_REQUEST = """Set up this project's guides for the designer, builder and verifier. Read the repository first: its layout, docs, config, conventions and tests. Then show me each guide, and write it with write_guide once I agree.
+- Designer: the folder structure, where things belong, how the project designs code and APIs, and the conventions a design must follow.
+- Builder: how code is written here: patterns, shared utilities to reuse, limits such as file size, naming, comments, and the checks to run before handing off.
+- Verifier: exactly which commands check the project (lint, format check, types, tests), how to run them, and what else to check in a change.
+Keep each one short and specific to this repo, with real paths and commands."""
 LOG_LINES = 60
 DENIED = "The user said no. Do not try it again unless they ask."
 
 CONSOLE_BRIEF = """You are the console of a staged workflow on the Linear project "{project}": tasks move through design, build and verify, with agents doing each stage and the user approving each step.
 The user asks about the tasks and asks you to act on them. Look with list_tasks, show_task and show_log, and the repository with Read, Grep and Glob. Act with run, stop, approve, reject, comment, new_task and close_task.
+Each role has a guide to this project in {guides}/<role>.md ({roles}), which its agent follows. Read them with Read; write one with write_guide when the user asks.
 Every action asks the user first. If they say no, accept it. Comments and notes you write are posted as the user's, tagged as written by the console: write them the way the user would want them posted.
 Keep replies short, in markdown."""
 
@@ -174,7 +190,29 @@ def console_tools(
             show_log
         ),
     ]
-    writes = [write_tool(name, action) for name, action in ACTIONS.items()]
+
+    async def write_guide_tool(args: dict[str, Any]) -> ToolResult:
+        role = _role(args)
+        try:
+            path = await asyncio.to_thread(
+                write_guide, repo, role, str(args.get("text") or "")
+            )
+        except GuideError as error:
+            return _error(str(error))
+        return _text(
+            f"Wrote {path.relative_to(repo)}. The {role} reads it from its next run "
+            "on. The user commits it."
+        )
+
+    writes = [
+        *(write_tool(name, action) for name, action in ACTIONS.items()),
+        tool(
+            WRITE_GUIDE,
+            f"Write a role's guide to this project ({', '.join(GUIDE_ROLES)}), "
+            f"replacing {GUIDES_FOLDER}/<role>.md: markdown its agent follows",
+            {"role": str, "text": str},
+        )(write_guide_tool),
+    ]
     server = create_sdk_mcp_server(SERVER, tools=[*reads, *writes])
     read_names = {f"{TOOL_PREFIX}{t.name}" for t in reads}
 
@@ -189,6 +227,8 @@ def console_tools(
             return PermissionResultDeny(
                 message="The console only reads inside the repo."
             )
+        if name == f"{TOOL_PREFIX}{WRITE_GUIDE}":
+            return await ask_to_write_guide(tool_input)
         action = ACTIONS.get(name.removeprefix(TOOL_PREFIX))
         if action is None or not name.startswith(TOOL_PREFIX):
             return PermissionResultDeny(message=f"The console cannot use {name}.")
@@ -208,7 +248,31 @@ def console_tools(
             return PermissionResultAllow()
         return PermissionResultDeny(message=DENIED)
 
+    async def ask_to_write_guide(tool_input: Mapping[str, Any]) -> PermissionResult:
+        role = _role(tool_input)
+        if role not in GUIDE_ROLES:
+            return PermissionResultDeny(
+                message=f"No such role: {role} (one of {', '.join(GUIDE_ROLES)})"
+            )
+        lines = str(tool_input.get("text") or "").strip().splitlines()
+        if not lines:
+            return PermissionResultDeny(message="The guide is empty.")
+        path = guide_path(repo, role)
+        exists = await asyncio.to_thread(path.exists)
+        question = (
+            f"Write the {role} guide to {GUIDES_FOLDER}/{role}.md "
+            f"({len(lines)} lines)? "
+            + ("It replaces the one there." if exists else "It is new.")
+        )
+        if await host.ask("Write a project guide", question):
+            return PermissionResultAllow()
+        return PermissionResultDeny(message=DENIED)
+
     return ConsoleTools(server, can_use_tool, {t.name: t for t in (*reads, *writes)})
+
+
+def _role(args: Mapping[str, Any]) -> str:
+    return str(args.get("role") or "").strip().lower()
 
 
 def _arg(args: Mapping[str, Any], action: Action) -> str | None:
@@ -242,4 +306,6 @@ def _missing(identifier: object) -> ToolResult:
 
 
 def console_context(project: str) -> str:
-    return CONSOLE_BRIEF.format(project=project)
+    return CONSOLE_BRIEF.format(
+        project=project, guides=GUIDES_FOLDER, roles=", ".join(GUIDE_ROLES)
+    )

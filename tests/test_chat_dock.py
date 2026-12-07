@@ -20,7 +20,7 @@ from buildbananas.core.build_report import tree_of
 from buildbananas.core.models import STAGES, Comment, Issue
 from buildbananas.services import chat as chat_module
 from buildbananas.services.chat import ChatError, final_prompt
-from buildbananas.services.console import DENIED
+from buildbananas.services.console import DENIED, SETUP_REQUEST
 from buildbananas.services.steer import READ
 from buildbananas.services.worktree import NoChangesError, Worktree
 from buildbananas.state.chat_files import (
@@ -1112,6 +1112,36 @@ async def test_c_on_a_task_without_a_stage_chat_asks_the_console(
         assert app.keys.mode is Mode.INSERT
         await press_text(pilot, "what is left?")
         assert dock.input.text == "About PRE-390: what is left?"
+
+
+async def test_setup_opens_the_console_with_the_setup_request(
+    chat_app, chats: Chats
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("colon", *"setup", "enter")
+        dock = app.chat_dock
+        await wait_for(pilot, lambda: dock.state == "open")
+        assert dock.console
+        assert dock.input.text == SETUP_REQUEST
+        assert app.keys.mode is Mode.INSERT
+        tools = chats.client.options.mcp_servers["console"]
+        assert tools["type"] == "sdk"
+
+
+async def test_console_from_the_command_line_is_ready_to_type(
+    chat_app, chats: Chats
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("colon", *"console", "enter")
+        await wait_for(pilot, lambda: app.chat_dock.state == "open")
+        await pilot.pause()
+        assert (app.keys.mode, app.focused_pane()) == (Mode.INSERT, "chat")
+        await press_text(pilot, "hi")
+        assert app.chat_dock.input.text == "hi"
 
 
 async def test_c_keeps_a_draft_in_the_open_console(chat_app, chats: Chats) -> None:
