@@ -5,7 +5,7 @@ No Textual here: the UI subscribes, and later the job layer and the chat read th
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Any, Literal
 
 from buildbananas.core.jobs import Job, shown
 from buildbananas.core.models import Comment, Issue
@@ -30,6 +30,21 @@ class CommentsChanged:
 
 
 @dataclass(frozen=True)
+class LogChanged:
+    identifier: str
+
+
+@dataclass(frozen=True)
+class JobLog:
+    """What one run of a task's job wrote to `events.jsonl` so far."""
+
+    identifier: str
+    # The run it belongs to: a new job on the task starts a new log.
+    started_at: float
+    events: tuple[dict[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
 class SelectionChanged:
     key: str | None
 
@@ -48,6 +63,7 @@ Event = (
     IssuesChanged
     | JobChanged
     | CommentsChanged
+    | LogChanged
     | SelectionChanged
     | SyncChanged
     | FilterChanged
@@ -86,6 +102,8 @@ class Store:
         self.issues: dict[str, Issue] = {}
         self.jobs: dict[str, Job] = {}
         self.comments: dict[str, tuple[Comment, ...]] = {}
+        # Only the selected task's: a log can be long, and only one is on screen.
+        self.log: JobLog | None = None
         self.selected: str | None = None
         self.sync = Sync()
         self.filter = Filter()
@@ -166,6 +184,23 @@ class Store:
         """Cached comments, kept only if nothing fresher arrived first."""
         if identifier not in self.comments:
             self.set_comments(identifier, comments)
+
+    def add_log(
+        self,
+        identifier: str,
+        started_at: float,
+        events: Sequence[dict[str, Any]],
+        restart: bool = False,
+    ) -> None:
+        """Append to the log of that run; another run, or `restart`, starts it over."""
+        log = self.log
+        run = (identifier, started_at)
+        if restart or log is None or (log.identifier, log.started_at) != run:
+            log = JobLog(identifier, started_at)
+        elif not events:
+            return
+        self.log = replace(log, events=log.events + tuple(events))
+        self._emit(LogChanged(identifier))
 
     def select(self, key: str | None) -> None:
         if key != self.selected:

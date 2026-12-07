@@ -8,6 +8,8 @@ from buildbananas.state.store import (
     FilterChanged,
     IssuesChanged,
     JobChanged,
+    JobLog,
+    LogChanged,
     SelectionChanged,
     Store,
     SyncChanged,
@@ -122,6 +124,24 @@ def test_selection() -> None:
     store.select("stage:design")
     assert store.selected_issue is None
     assert events == [SelectionChanged("PRE-336"), SelectionChanged("stage:design")]
+
+
+def test_a_log_grows_per_run_and_starts_over_for_a_new_one() -> None:
+    store = Store()
+    events = recording(store)
+    first, second = {"type": "stage"}, {"type": "assistant"}
+    store.add_log("PRE-1", 1.0, [first])
+    store.add_log("PRE-1", 1.0, [second])
+    store.add_log("PRE-1", 1.0, [])
+    assert store.log == JobLog("PRE-1", 1.0, (first, second))
+    store.add_log("PRE-1", 2.0, [])
+    assert store.log == JobLog("PRE-1", 2.0)
+    store.add_log("PRE-1", 2.0, [first])
+    store.add_log("PRE-1", 2.0, [second], restart=True)
+    assert store.log == JobLog("PRE-1", 2.0, (second,))
+    store.add_log("PRE-2", 2.0, [first])
+    assert store.log == JobLog("PRE-2", 2.0, (first,))
+    assert events == [LogChanged("PRE-1")] * 5 + [LogChanged("PRE-2")]
 
 
 def test_unsubscribe() -> None:

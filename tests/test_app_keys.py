@@ -1,3 +1,4 @@
+import json
 import time
 from dataclasses import replace
 
@@ -9,6 +10,7 @@ from textual.widgets import Input, Markdown, Static
 from buildbananas.core.commands import COMMANDS
 from buildbananas.core.models import Comment, Issue
 from buildbananas.services.worktree import WorktreeError
+from buildbananas.state import job_files
 from buildbananas.state.store import Filter
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import (
@@ -1308,14 +1310,20 @@ async def test_detail_tabs(make_app) -> None:
         await pilot.press("g", "t")
         await wait_for(pilot, lambda: "Fire and forget" in markdown.source)
         await pilot.press("L")
-        await wait_for(pilot, lambda: "No job log yet" in markdown.source)
+        await wait_for(
+            pilot, lambda: "No agent has run on PRE-336 yet" in markdown.source
+        )
         await pilot.press("L")
         await wait_for(pilot, lambda: decide.display)
         assert not markdown.display
         await pilot.press("g", "T")
-        await wait_for(pilot, lambda: "No job log yet" in markdown.source)
+        await wait_for(
+            pilot, lambda: "No agent has run on PRE-336 yet" in markdown.source
+        )
         await pilot.press("j")
-        await wait_for(pilot, lambda: "No job log yet" in markdown.source)
+        await wait_for(
+            pilot, lambda: "No agent has run on PRE-371 yet" in markdown.source
+        )
         assert app.detail.issue.identifier == "PRE-371"
 
 
@@ -1765,7 +1773,9 @@ async def test_gl_opens_the_log_tab_from_anywhere(make_app) -> None:
         markdown = app.detail.query_one(Markdown)
         await pilot.press("g", "l")
         assert (app.detail.tab, app.focused_pane()) == (LOG, "detail")
-        await wait_for(pilot, lambda: "No job log yet" in markdown.source)
+        await wait_for(
+            pilot, lambda: "No agent has run on PRE-336 yet" in markdown.source
+        )
 
 
 @pytest.mark.parametrize(
@@ -1956,3 +1966,117 @@ async def test_a_job_linear_moved_past_is_stopped(
         await loaded(app, pilot)
         await wait_for(pilot, lambda: bool(stopped))
         assert stopped == ["superseded: stage is now design"]
+
+
+def append_events(app: BuildBananasApp, identifier: str, *events: dict) -> None:
+    folder = job_files.job_folder(app.jobs_root, identifier)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / job_files.EVENTS_FILE, "a", encoding="utf-8") as file:
+        file.writelines(json.dumps(event) + "\n" for event in events)
+
+
+def said(text: str) -> dict:
+    return {
+        "type": "assistant",
+        "parent_tool_use_id": None,
+        "content": [{"type": "text", "text": text}],
+    }
+
+
+async def test_the_log_tab_follows_the_selected_task_job(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = {"PRE-336": job("PRE-336", "running")}
+
+    async def read_jobs(root, stall_minutes: int) -> dict:
+        return dict(jobs)
+
+    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    app = make_app()
+    append_events(app, "PRE-336", {"type": "stage", "stage": "design"})
+    append_events(app, "PRE-336", said("Reading the repo."))
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("g", "l")
+        await wait_for(pilot, lambda: "Reading the repo." in app.detail.content())
+        assert app.detail.content() == (
+            "# Designer\n\nReading the repo.\n\n_The designer is working…_"
+        )
+        append_events(app, "PRE-336", said("Writing the design."))
+        await app.load_jobs()
+        await wait_for(pilot, lambda: "Writing the design." in app.detail.content())
+        assert app.detail.content().count("Reading the repo.") == 1
+        jobs["PRE-336"] = job("PRE-336", "done")
+        await app.load_jobs()
+        await wait_for(pilot, lambda: "finished" in app.detail.content())
+        assert app.detail.content().endswith(
+            "**The designer finished and posted its handoff**"
+        )
+
+
+async def test_a_new_job_starts_the_log_over(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = {"PRE-336": job("PRE-336", "failed")}
+
+    async def read_jobs(root, stall_minutes: int) -> dict:
+        return dict(jobs)
+
+    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    app = make_app()
+    append_events(app, "PRE-336", said("First run."))
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("g", "l")
+        await wait_for(pilot, lambda: "First run." in app.detail.content())
+        folder = job_files.job_folder(app.jobs_root, "PRE-336")
+        (folder / job_files.EVENTS_FILE).write_text("")
+        append_events(app, "PRE-336", said("Second run."))
+        jobs["PRE-336"] = job("PRE-336", "running")
+        jobs["PRE-336"].state.started_at = 5.0
+        await app.load_jobs()
+        await wait_for(pilot, lambda: "Second run." in app.detail.content())
+        assert "First run." not in app.detail.content()
+
+
+async def test_the_log_tab_without_a_job(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("g", "l")
+        assert app.detail.content() == "_No agent has run on PRE-336 yet._"
+
+
+async def test_the_log_opens_at_the_end_and_follows_only_from_there(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def read_jobs(root, stall_minutes: int) -> dict:
+        return {"PRE-336": job("PRE-336", "running")}
+
+    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    app = make_app()
+    append_events(app, "PRE-336", *(said(f"Step {n}.") for n in range(40)))
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        body = app.detail.body
+        markdown = app.detail.query_one(Markdown)
+
+        async def rendered(text: str) -> None:
+            # Shown, laid out, and every scroll it asked for done.
+            await wait_for(pilot, lambda: text in markdown.source)
+            await pilot.pause()
+            await pilot.pause()
+
+        await pilot.press("g", "l")
+        await rendered("Step 39.")
+        assert body.max_scroll_y > 0
+        assert body.scroll_y == body.max_scroll_y
+        append_events(app, "PRE-336", said("Step 40."))
+        await app.load_jobs()
+        await rendered("Step 40.")
+        assert body.scroll_y == body.max_scroll_y
+        body.scroll_to(y=3, animate=False, immediate=True)
+        append_events(app, "PRE-336", said("Step 41."))
+        await app.load_jobs()
+        await rendered("Step 41.")
+        assert body.scroll_y == 3

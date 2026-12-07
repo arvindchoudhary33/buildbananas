@@ -301,6 +301,11 @@ class BuildBananasApp(App):
         # The step waiting for the final the chat of that generation writes.
         self._final_waiter: tuple[int, asyncio.Future[str | None]] | None = None
         self.notified: dict[str, float] = {}
+        # Where the selected task's log was read up to: task, job run, offset.
+        self.log_read: tuple[str, float, int] | None = None
+        # The job poll and a new selection both read it: one at a time, or both
+        # would read from the same offset and add its events twice.
+        self.log_lock = asyncio.Lock()
         self.keymap_path = keymap_path or default_path()
         bindings, self.keymap_errors = load_keymap(
             default_bindings(COMMANDS), self.keymap_path
@@ -1172,6 +1177,7 @@ class BuildBananasApp(App):
                 await read_jobs(self.jobs_root, self.stall_minutes)
             )
             self.store.set_jobs(jobs)
+            await self.follow_log()
             await self.end_steering(jobs)
             self.stopping &= {i for i, job in jobs.items() if job.active}
             await self.reconcile(jobs)
@@ -1917,6 +1923,37 @@ class BuildBananasApp(App):
             issue = self.highlighted_issue()
             if issue:
                 self.reload_comments(issue)
+                self.run_worker(self.follow_log(), group="log", exclusive=True)
+
+    async def follow_log(self) -> None:
+        """Read what the selected task's job wrote since the last read."""
+        async with self.log_lock:
+            await self.read_log()
+
+    async def read_log(self) -> None:
+        issue = self.highlighted_issue()
+        job = self.store.jobs.get(issue.identifier) if issue else None
+        if issue is None or job is None:
+            return
+        identifier, started_at = issue.identifier, job.state.started_at
+        read = self.log_read
+        offset = read[2] if read and read[:2] == (identifier, started_at) else 0
+        stamp = await asyncio.to_thread(
+            job_files.events_stamp, self.jobs_root, identifier
+        )
+        # A file smaller than what was read is a new run's, even if its state
+        # has not been read yet.
+        restart = offset == 0 or (stamp is not None and stamp[0] < offset)
+        if restart:
+            offset = 0
+        events, offset = await asyncio.to_thread(
+            job_files.read_events, self.jobs_root, identifier, offset
+        )
+        # The selection may have moved on while the file was read.
+        if self.store.selected != identifier:
+            return
+        self.log_read = (identifier, started_at, offset)
+        self.store.add_log(identifier, started_at, events, restart=restart)
 
     async def load_discussion(self, issue: Issue) -> None:
         try:

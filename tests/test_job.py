@@ -10,7 +10,7 @@ import pytest
 from buildbananas.core.jobs import Steer
 from buildbananas.core.stream import Progress
 from buildbananas.job import Job
-from buildbananas.state.job_files import append_steer, load_state
+from buildbananas.state.job_files import append_steer, load_state, read_events
 
 
 @pytest.fixture
@@ -53,3 +53,33 @@ async def test_a_new_stage_does_not_get_old_messages_again(
     second = build_job.inbox()
     assert (await asyncio.wait_for(anext(second), 5)).text == "check the empty state"
     await second.aclose()
+
+
+def test_the_events_say_which_stage_runs(build_job: Job, tmp_path: Path) -> None:
+    build_job.next_stage("verify")
+    events, _ = read_events(tmp_path, "PRE-1", 0)
+    assert [(e["type"], e["stage"]) for e in events] == [
+        ("stage", "build"),
+        ("stage", "verify"),
+    ]
+    assert all(isinstance(e["at"], float) for e in events)
+
+
+def test_a_new_job_empties_the_events_before_naming_its_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = Job(tmp_path, "PRE-1", "build")
+    spent(old, 1.0)
+    old.events.close()
+    old.log.close()
+    seen: list[list[str]] = []
+
+    def save_state(root: Path, state) -> None:
+        events, _ = read_events(root, state.identifier, 0)
+        seen.append([e["type"] for e in events])
+
+    monkeypatch.setattr("buildbananas.job.save_state", save_state)
+    new = Job(tmp_path, "PRE-1", "verify")
+    new.events.close()
+    new.log.close()
+    assert seen == [[]]

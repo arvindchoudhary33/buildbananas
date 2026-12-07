@@ -277,3 +277,53 @@ def test_steer_a_running_agent(
         await pilot.pause(0.3)
 
     assert snap_compare(app, terminal_size=WIDE, run_before=run_before)
+
+
+def test_the_log_of_a_build_that_ran_on_into_its_verification(
+    make_app, snap_compare, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    done = job("PRE-336", "done", "verify")
+    done.state.cost_usd = 0.17
+
+    async def read_jobs(*_):
+        return {"PRE-336": done}
+
+    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    app = make_app()
+    folder = job_folder(app.jobs_root, "PRE-336")
+    folder.mkdir(parents=True)
+
+    def ran(command: str) -> dict:
+        return {
+            "type": "assistant",
+            "parent_tool_use_id": None,
+            "content": [{"type": "tool_use", "name": "Bash", "input": command}],
+        }
+
+    def said(words: str) -> dict:
+        return {
+            "type": "assistant",
+            "parent_tool_use_id": None,
+            "content": [{"type": "text", "text": words}],
+        }
+
+    events = [
+        {"type": "stage", "stage": "build", "at": NOW - 420},
+        ran("cat README.md pyproject.toml"),
+        {"type": "user", "parent_tool_use_id": None, "tool_results": 1},
+        ran("ls .github"),
+        {
+            "type": "user",
+            "parent_tool_use_id": None,
+            "tool_results": 1,
+            "tool_errors": 1,
+        },
+        {"type": "steer", "id": "a", "text": "keep it short"},
+        said("Added a **Running the checks** section to `README.md`."),
+        {"type": "stage", "stage": "verify", "at": NOW - 200},
+        ran("uv run --frozen pytest -q"),
+        {"type": "user", "parent_tool_use_id": None, "tool_results": 1},
+        said("No problems found.\n\nVERDICT: pass"),
+    ]
+    (folder / EVENTS_FILE).write_text("".join(json.dumps(e) + "\n" for e in events))
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "g", "l"))

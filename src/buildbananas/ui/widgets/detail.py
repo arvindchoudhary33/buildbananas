@@ -11,6 +11,7 @@ from textual.widgets import Markdown, Static
 
 from buildbananas.core.jobs import describe
 from buildbananas.core.models import Issue, split_discussion
+from buildbananas.core.transcript import transcript
 from buildbananas.state.store import Event, Store
 from buildbananas.ui.board_rows import (
     age,
@@ -224,14 +225,22 @@ class Detail(Vertical):
     async def write(self, source: str) -> None:
         body = self.body
         y = body.scroll_y
+        # The log's newest lines are at the bottom: it opens there, and follows
+        # them while you are there.
+        following = self.tab == LOG and y >= body.max_scroll_y - 1
         await self.query_one(Markdown).update(source)
         # Scroll after the next refresh: until the new content is laid out, any y clamps to 0.
         if self.scroll_target is not None:
             self.scroll_home_pending = False
             body.call_after_refresh(self.land, self.scroll_target)
+        elif self.scroll_home_pending and self.tab == LOG:
+            self.scroll_home_pending = False
+            body.call_after_refresh(body.scroll_end, animate=False, immediate=True)
         elif self.scroll_home_pending:
             self.scroll_home_pending = False
             body.scroll_home(animate=False, immediate=True)
+        elif following:
+            body.call_after_refresh(body.scroll_end, animate=False, immediate=True)
         else:
             body.call_after_refresh(body.scroll_to, y=y, animate=False, immediate=True)
 
@@ -318,7 +327,7 @@ class Detail(Vertical):
             job = self.store.agent(issue.identifier)
             return render_issue(issue, describe(job, time.time()) if job else None)
         if self.tab == LOG:
-            return "_No job log yet._"
+            return self.log_text(issue)
         if self.problem and issue.identifier not in self.store.comments:
             return f"_Could not load comments: {self.problem}_"
         if self.loading:
@@ -327,6 +336,17 @@ class Detail(Vertical):
         if self.tab == HANDOFF:
             return handoff or "_No handoff yet._"
         return SEPARATOR.join(feedback) or "_No comments._"
+
+    def log_text(self, issue: Issue) -> str:
+        job = self.store.jobs.get(issue.identifier)
+        if job is None:
+            return f"_No agent has run on {issue.identifier} yet._"
+        log = self.store.log
+        same_run = log is not None and (log.identifier, log.started_at) == (
+            issue.identifier,
+            job.state.started_at,
+        )
+        return transcript(log.events if log and same_run else (), job)
 
     def summary(self) -> str:
         group = group_of_key(self.key) if self.key else None

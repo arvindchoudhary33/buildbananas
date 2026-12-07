@@ -72,13 +72,16 @@ class Job:
         # Shared by every stage's inbox, so no stage is sent a message twice.
         self.inbox_offset = 0
         folder = job_folder(root, identifier)
-        # Before the state is saved: once the TUI sees this job it may send to it.
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Before the state is saved: once the TUI sees this job it may send to it,
+        # and reads its events as this run's.
         (folder / INBOX_FILE).unlink(missing_ok=True)
+        self.events: TextIO = open(folder / EVENTS_FILE, "w", encoding="utf-8")  # noqa: SIM115
         self.save()
         (folder / CANCEL_FILE).unlink(missing_ok=True)
-        self.events: TextIO = open(folder / EVENTS_FILE, "w", encoding="utf-8")  # noqa: SIM115
         self.log: TextIO = open(folder / LOG_FILE, "w", encoding="utf-8")  # noqa: SIM115
         self.write_log(f"queued {identifier} {stage}")
+        self.write_event({"type": "stage", "stage": stage})
 
     async def run(self) -> bool:
         task = asyncio.current_task()
@@ -162,6 +165,7 @@ class Job:
         self.state.stage = stage
         self.save()
         self.write_log(f"running {stage}")
+        self.write_event({"type": "stage", "stage": stage})
 
     async def inbox(self) -> AsyncIterator[Steer]:
         while True:
@@ -193,10 +197,14 @@ class Job:
                     return
             await asyncio.sleep(SLOT_POLL_SECONDS)
 
-    def on_event(self, progress: Progress, event: dict[str, Any]) -> None:
+    def write_event(self, event: dict[str, Any]) -> float:
         now = time.time()
         self.events.write(json.dumps({"at": now, **event}) + "\n")
         self.events.flush()
+        return now
+
+    def on_event(self, progress: Progress, event: dict[str, Any]) -> None:
+        now = self.write_event(event)
         state = self.state
         state.last_output_at = now
         state.phase = progress.phase
