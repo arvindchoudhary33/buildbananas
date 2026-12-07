@@ -18,6 +18,7 @@ from buildbananas.core.build_report import (
     changes_table,
     commands_block,
     tree_line,
+    tree_of,
 )
 
 WORKTREES_DIR = ".buildbananas-worktrees"
@@ -140,6 +141,28 @@ async def handoff_text(worktree: Worktree, agent_text: str) -> str:
         f"{table}"
         f"{commands_block(commands)}"
     )
+
+
+async def check_handoff(repo: str, identifier: str, handoff: str | None) -> None:
+    """Raise unless the worktree holds exactly the code the build handoff describes."""
+    if handoff is None:
+        raise WorktreeError(f"{identifier} has no build handoff to approve")
+    tree = tree_of(handoff)
+    if tree is None:
+        raise WorktreeError(
+            f"The handoff on {identifier} has no tree, so its build cannot be checked: "
+            "press Ctrl-s in its chat to post a new one"
+        )
+    path = await asyncio.to_thread(_worktree_path, repo, identifier)
+    if not await asyncio.to_thread(_worktree_exists, path):
+        raise WorktreeError(
+            f"{identifier} has no worktree at {path}, so its build cannot be checked"
+        )
+    if await worktree_tree(path) != tree:
+        raise WorktreeError(
+            f"The worktree of {identifier} changed since its handoff: press Ctrl-s "
+            "in its chat to post the changes, or send it back with x"
+        )
 
 
 async def worktree_tree(path: Path) -> str:

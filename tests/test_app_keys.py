@@ -8,6 +8,7 @@ from textual.widgets import Input, Markdown, Static
 
 from buildbananas.core.commands import COMMANDS
 from buildbananas.core.models import Issue
+from buildbananas.services.worktree import WorktreeError
 from buildbananas.state.store import Filter
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import (
@@ -918,6 +919,74 @@ async def test_a_decision_moves_on_to_the_next_task_that_needs_you(
         await wait_for(pilot, lambda: len(notes) == 2)
         assert notes[-1] == "PRE-371 approved, now in build · nothing else needs you"
         assert selected(board) == "PRE-371"
+
+
+def build_at_gate(
+    make_app, monkeypatch: pytest.MonkeyPatch, problem: str | None
+) -> tuple[BuildBananasApp, list[str], list[str]]:
+    """PRE-304's build waits at the gate; the worktree check finds `problem`."""
+    checked: list[str] = []
+
+    async def check_handoff(repo: str, identifier: str, handoff: str | None) -> None:
+        assert handoff is not None and handoff.startswith("**[builder]**")
+        checked.append(identifier)
+        if problem:
+            raise WorktreeError(problem)
+
+    monkeypatch.setattr(app_module, "check_handoff", check_handoff)
+    issues = [
+        replace(i, status="In Review") if i.identifier == "PRE-304" else i
+        for i in SAMPLE
+    ]
+    app = make_app(issues=issues)
+    app.repo = "/repo"
+    return app, checked, record_approvals(monkeypatch)
+
+
+async def select_task(pilot, board: Board, identifier: str) -> None:
+    await pilot.press("g", "g")
+    for _ in range(len(board.rows)):
+        if selected(board) == identifier:
+            return
+        await pilot.press("j")
+    raise AssertionError(f"{identifier} is not on the board")
+
+
+async def test_approving_a_build_checks_its_worktree(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, checked, approved = build_at_gate(make_app, monkeypatch, None)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await select_task(pilot, await loaded(app, pilot), "PRE-304")
+        await pilot.press("a", "y")
+        await wait_for(pilot, lambda: bool(approved))
+        assert checked == approved == ["PRE-304"]
+
+
+async def test_a_build_that_changed_since_its_handoff_is_not_approved(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    problem = "The worktree of PRE-304 changed since its handoff"
+    app, checked, approved = build_at_gate(make_app, monkeypatch, problem)
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await select_task(pilot, await loaded(app, pilot), "PRE-304")
+        await pilot.press("a", "y")
+        await wait_for(pilot, lambda: problem in notes)
+        assert checked == ["PRE-304"]
+        assert approved == []
+
+
+async def test_approving_a_design_checks_no_worktree(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, checked, approved = build_at_gate(make_app, monkeypatch, None)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await select_task(pilot, await loaded(app, pilot), "PRE-336")
+        await pilot.press("a", "y")
+        await wait_for(pilot, lambda: bool(approved))
+        assert approved == ["PRE-336"]
+        assert checked == []
 
 
 async def test_the_action_line_shows_the_keys_you_have(make_app) -> None:

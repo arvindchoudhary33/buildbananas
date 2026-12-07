@@ -80,6 +80,7 @@ from buildbananas.services.steer import JobSteer
 from buildbananas.services.worktree import (
     NoChangesError,
     WorktreeError,
+    check_handoff,
     ensure_worktree,
     handoff_text,
 )
@@ -207,7 +208,7 @@ class ConsoleHost:
                 done = await app.closed(issue)
             else:
                 raise ConsoleActionError(f"The console cannot run {command}")
-        except (LinearError, JobControlError) as error:
+        except (LinearError, JobControlError, WorktreeError) as error:
             raise ConsoleActionError(str(error)) from error
         app.notify(done)
         return done
@@ -1540,15 +1541,26 @@ class BuildBananasApp(App):
         """`decided` moves you on to the next task that needs you once it worked."""
         try:
             done = await action
-        except LinearError as error:
+        except (LinearError, WorktreeError) as error:
             self.notify(str(error), severity="error")
             return
         self.notify(done + (self.after_decision(decided) if decided else ""))
 
     async def approved(self, issue: Issue) -> str:
+        if issue.stage == "build":
+            await self.check_build(issue)
         next_stage = await approve(self.api_key, issue)
         await self.load_issues()
         return f"{issue.identifier} approved, now in {next_stage}"
+
+    async def check_build(self, issue: Issue) -> None:
+        """Approve passes only the code Linear describes, never later edits."""
+        if not self.repo:
+            raise WorktreeError(
+                f"No repo is set, so the build of {issue.identifier} cannot be checked"
+            )
+        handoff = latest_handoff(await self.fetch_comments(issue), "builder")
+        await check_handoff(self.repo, issue.identifier, handoff)
 
     async def rejected(self, issue: Issue, comment: str) -> str:
         await reject(self.api_key, issue, comment)

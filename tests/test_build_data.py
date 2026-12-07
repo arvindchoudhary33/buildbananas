@@ -4,6 +4,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from buildbananas.core.build_report import (
     Check,
     FileChange,
@@ -22,6 +24,9 @@ from buildbananas.core.jobs import Activity, JobState, activity
 from buildbananas.services import jobs as jobs_module
 from buildbananas.services.worktree import (
     Worktree,
+    WorktreeError,
+    check_handoff,
+    ensure_worktree,
     file_changes,
     handoff_text,
     worktree_tree,
@@ -132,6 +137,30 @@ async def test_the_tree_does_not_need_the_worktree_index(tmp_path: Path) -> None
     tree = await worktree_tree(repo)
     (repo / ".git" / "index").unlink()
     assert await worktree_tree(repo) == tree
+
+
+async def test_approve_checks_the_worktree_against_the_handoff(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "app.py").write_text("v1\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "start")
+    worktree = await ensure_worktree(str(repo), "PRE-1")
+    (worktree.path / "app.py").write_text("v2\n")
+    handoff = await handoff_text(worktree, "Built it.")
+    await check_handoff(str(repo), "PRE-1", handoff)
+    (worktree.path / "app.py").write_text("v3\n")
+    with pytest.raises(WorktreeError, match="changed since its handoff"):
+        await check_handoff(str(repo), "PRE-1", handoff)
+    (worktree.path / "app.py").write_text("v2\n")
+    await check_handoff(str(repo), "PRE-1", handoff)
+    with pytest.raises(WorktreeError, match="has no tree"):
+        await check_handoff(str(repo), "PRE-1", "**[builder]**\n\nBuilt it.")
+    with pytest.raises(WorktreeError, match="no build handoff"):
+        await check_handoff(str(repo), "PRE-1", None)
+    with pytest.raises(WorktreeError, match="no worktree"):
+        await check_handoff(str(repo), "PRE-2", handoff)
 
 
 def test_the_branch_and_commit_commands_read_back() -> None:
