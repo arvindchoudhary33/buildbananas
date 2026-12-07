@@ -29,3 +29,16 @@ PS: you can always report any crash/bugs though, contributions are welcomed. Tha
 
 
 this is Bananas !!!!! 
+
+## Running the checks
+
+Same checks the build and verify stages run. Install the dev tools once, then:
+
+```
+uv sync                       # installs the dev group (ruff, pytest, pytest-asyncio, pytest-textual-snapshot)
+uv run ruff check             # lint
+uv run ruff format --check    # format check only, changes nothing
+uv run pytest                 # tests
+```
+
+UI snapshot tests live in `tests/__snapshots__/test_snapshots/`. After an intended UI change, update them with `uv run pytest --snapshot-update`.
