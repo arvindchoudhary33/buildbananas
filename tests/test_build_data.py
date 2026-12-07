@@ -127,6 +127,13 @@ async def test_an_edit_after_the_handoff_changes_the_tree(tmp_path: Path) -> Non
     assert await worktree_tree(repo) == added
 
 
+async def test_the_tree_does_not_need_the_worktree_index(tmp_path: Path) -> None:
+    repo = repo_with_changes(tmp_path)
+    tree = await worktree_tree(repo)
+    (repo / ".git" / "index").unlink()
+    assert await worktree_tree(repo) == tree
+
+
 def test_the_branch_and_commit_commands_read_back() -> None:
     handoff = (
         f"Did it.\n\n{branch_line('bb/PRE-2')}\n{tree_line('4b825dc6')}\n\n"

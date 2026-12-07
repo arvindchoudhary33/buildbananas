@@ -3,6 +3,7 @@ import fcntl
 import os
 import re
 import shlex
+import shutil
 import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -144,11 +145,17 @@ async def handoff_text(worktree: Worktree, agent_text: str) -> str:
 async def worktree_tree(path: Path) -> str:
     """The git tree of everything in the worktree, as committing all of it would make.
 
-    Built in a throwaway index, so the worktree's own index stays as it was.
+    Built in a throwaway index, so the worktree's own index stays as it was. It
+    starts as a copy of that index, whose file stats let git hash only what changed.
     """
+    own_index = path / (await _git(path, "rev-parse", "--git-path", "index")).strip()
     with tempfile.TemporaryDirectory() as folder:
-        env = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
-        await _git(path, "read-tree", "HEAD", env=env)
+        index = Path(folder) / "index"
+        env = {"GIT_INDEX_FILE": str(index)}
+        try:
+            await asyncio.to_thread(shutil.copyfile, own_index, index)
+        except OSError:
+            await _git(path, "read-tree", "HEAD", env=env)
         await _git(path, "add", "--all", env=env)
         return (await _git(path, "write-tree", env=env)).strip()
 
