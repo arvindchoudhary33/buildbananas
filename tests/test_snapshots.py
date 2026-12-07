@@ -106,6 +106,15 @@ def test_a_yes_or_no_question(make_app, snap_compare) -> None:
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "a"))
 
 
+@pytest.mark.parametrize("size", [WIDE, NARROW], ids=["wide", "narrow"])
+def test_a_question_with_steps(
+    make_app, snap_compare, tmp_path: Path, size: tuple[int, int]
+) -> None:
+    app = make_app()
+    app.repo = str(tmp_path)
+    assert snap_compare(app, terminal_size=size, run_before=settled(app, "s"))
+
+
 def test_a_warning_toast(make_app, snap_compare) -> None:
     app = make_app()
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "s"))

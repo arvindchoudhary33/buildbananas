@@ -394,19 +394,140 @@ async def test_dd_asks_then_cancels_the_task(
         assert notes[-1] == "PRE-336 closed (Canceled)"
 
 
-async def test_dd_is_refused_while_an_agent_runs(
+def agent_on_336(monkeypatch: pytest.MonkeyPatch, stops: bool) -> list[str]:
+    """PRE-336's agent runs until it is stopped, or for good when `stops` is False."""
+    stopped: list[str] = []
+
+    async def cancel_job(root, identifier: str, reason: str = "cancelled") -> None:
+        stopped.append(reason)
+
+    async def read_jobs(root, stall_minutes: int) -> dict:
+        running = not (stops and stopped)
+        return {"PRE-336": job("PRE-336", "running")} if running else {}
+
+    monkeypatch.setattr(app_module, "cancel_job", cancel_job)
+    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(app_module, "STOP_POLL_SECONDS", 0.01)
+    return stopped
+
+
+async def test_dd_stops_a_running_agent_before_closing_the_task(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    stopped = agent_on_336(monkeypatch, stops=True)
+    app = make_app()
+    sent: list[tuple[str, str, bool]] = []
+
+    async def set_status(api_key: str, issue: Issue, status: str) -> None:
+        sent.append((issue.identifier, status, issue.identifier in app.store.busy))
+
+    monkeypatch.setattr(app_module, "set_status", set_status)
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await wait_for(pilot, lambda: "PRE-336" in app.store.busy)
+        await pilot.press("d", "d")
+        assert question(app) == (
+            "Close PRE-336?\n\n1. Stop its agent and wait for it to end\n"
+            "2. Set Canceled"
+        )
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(sent))
+        assert stopped == ["stopped to close the task"]
+        assert sent == [("PRE-336", "Canceled", False)]
+        await wait_for(pilot, lambda: notes[-1].startswith("PRE-336 closed"))
+        assert "Stopping the agent on PRE-336, then closing it…" in notes
+
+
+async def test_an_agent_that_does_not_stop_leaves_the_task_open(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_on_336(monkeypatch, stops=False)
+    monkeypatch.setattr(app_module, "STOP_WAIT_SECONDS", 0.05)
     sent = record_statuses(monkeypatch)
     app = make_app()
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        app.store.set_jobs({"PRE-336": job("PRE-336", "running")})
-        await pilot.press("d", "d")
-        assert app.question is None
-        assert notes[-1] == "PRE-336 has an agent running: stop it first (X)"
+        await wait_for(pilot, lambda: "PRE-336" in app.store.busy)
+        await pilot.press("d", "d", "y")
+        await wait_for(pilot, lambda: "did not stop" in notes[-1])
+        assert notes[-1] == (
+            "The agent on PRE-336 did not stop within 0s, so PRE-336 was not closed"
+        )
         assert sent == []
+        assert app.context().finishing == frozenset()
+
+
+def gate_design_steps(
+    monkeypatch: pytest.MonkeyPatch, issues: list[Issue]
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Approving moves the task to build in `issues`, as Linear would."""
+    approved: list[str] = []
+    started: list[tuple[str, str]] = []
+
+    async def approve(api_key: str, task: Issue) -> str:
+        approved.append(task.identifier)
+        at = next(i for i, t in enumerate(issues) if t.identifier == task.identifier)
+        issues[at] = replace(
+            task, status="In Progress", labels=("stage: build", "Feature")
+        )
+        return "build"
+
+    async def start_job(root, task: Issue) -> None:
+        started.append((task.identifier, task.stage))
+
+    monkeypatch.setattr(app_module, "approve", approve)
+    monkeypatch.setattr(app_module, "start_job", start_job)
+    return approved, started
+
+
+async def test_s_on_a_design_at_the_gate_approves_and_starts_the_build(
+    make_app, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    issues = list(SAMPLE)
+    approved, started = gate_design_steps(monkeypatch, issues)
+    app = make_app(issues=issues)
+    app.repo = str(tmp_path)
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("s")
+        assert question(app) == (
+            "Approve the design of PRE-336 and start the build?\n\n"
+            "1. Approve: design → build\n2. Start the builder"
+        )
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(started))
+        assert approved == ["PRE-336"]
+        assert started == [("PRE-336", "build")]
+        await wait_for(pilot, lambda: notes[-1].startswith("PRE-336:"))
+        assert notes[-1] == "PRE-336: approved the design, started the builder"
+
+
+async def test_a_failed_step_says_where_it_stopped(
+    make_app, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    issues = list(SAMPLE)
+    approved, _ = gate_design_steps(monkeypatch, issues)
+
+    async def start_job(root, task: Issue) -> None:
+        raise app_module.JobControlError("Could not start PRE-336: no systemd")
+
+    monkeypatch.setattr(app_module, "start_job", start_job)
+    app = make_app(issues=issues)
+    app.repo = str(tmp_path)
+    notes = capture_notes(app)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("s", "y")
+        await wait_for(pilot, lambda: notes[-1].startswith("Stopped"))
+        assert notes[-1] == (
+            "Stopped at step 2 of 2 (Start the builder): Could not start PRE-336: "
+            "no systemd. Done before it: approved the design."
+        )
+        assert approved == ["PRE-336"]
+        assert app.context().finishing == frozenset()
 
 
 async def test_approve_asks_and_only_y_allows(

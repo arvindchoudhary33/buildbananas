@@ -231,17 +231,23 @@ async def test_new_task_needs_no_task(console: ConsoleTools, host: Host) -> None
     assert host.done == [("new_task", None, "Fix it")]
 
 
-async def test_close_task_asks_and_is_refused_while_an_agent_runs(
+async def test_close_task_asks_and_says_it_stops_a_running_agent(
     console: ConsoleTools, host: Host
 ) -> None:
     verdict = await console.can_use_tool(
         "mcp__console__close_task", {"task": "PRE-364"}, ASK
     )
     assert isinstance(verdict, PermissionResultAllow)
-    assert host.asked == [("Close the task", "Close PRE-364? Sets Canceled.")]
     host.jobs = {"PRE-364": "running"}
-    assert await call(console, "close_task", task="PRE-364") == (
-        "PRE-364 has an agent running: stop it first (X)",
-        True,
+    verdict = await console.can_use_tool(
+        "mcp__console__close_task", {"task": "PRE-364"}, ASK
     )
-    assert host.done == []
+    assert isinstance(verdict, PermissionResultAllow)
+    assert host.asked == [
+        ("Close the task", "Close PRE-364? Sets Canceled."),
+        (
+            "Close the task",
+            "Close PRE-364?\n\n1. Stop its agent and wait for it to end\n"
+            "2. Set Canceled",
+        ),
+    ]
