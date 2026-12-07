@@ -704,7 +704,11 @@ async def finalize(app: BuildBananasApp, pilot, chats: Chats, reply: str) -> Non
 
 
 async def confirm_shown(app: BuildBananasApp, pilot) -> None:
-    await wait_for(pilot, lambda: app.question is not None)
+    # The dialog is the screen as soon as it is pushed, before its text is mounted.
+    await wait_for(
+        pilot,
+        lambda: app.question is not None and bool(app.question.query("#question-text")),
+    )
 
 
 async def test_ctrl_s_posts_the_final_design(
