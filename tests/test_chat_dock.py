@@ -12,10 +12,11 @@ from claude_agent_sdk import (
     SessionMessage,
     ToolPermissionContext,
 )
-from conftest import job, wait_for
+from conftest import DISCUSSION, job, wait_for
 from sdk_fakes import FakeClient, result, text, tool, usage
 from textual.widgets import Markdown, Static
 
+from buildbananas.core.build_report import tree_of
 from buildbananas.core.models import Comment, Issue
 from buildbananas.services import chat as chat_module
 from buildbananas.services.chat import ChatError, final_prompt
@@ -859,10 +860,116 @@ def worktrees(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
         seen.append(agent_text)
         return f"{agent_text}\n\n(git status of {worktree.branch})"
 
+    async def worktree_tree(path: Path) -> str:
+        return "aaaa"
+
     monkeypatch.setattr(chat_module, "ensure_worktree", ensure_worktree)
     monkeypatch.setattr(app_module, "ensure_worktree", ensure_worktree)
     monkeypatch.setattr(app_module, "handoff_text", handoff_text)
+    monkeypatch.setattr(app_module, "worktree_tree", worktree_tree)
     return seen
+
+
+class Edits:
+    """The build worktree's tree, which a test changes as the chat would."""
+
+    def __init__(self) -> None:
+        self.tree = "aaaa"
+        # PRE-304's comments as the app fetches them.
+        self.discussion: list[Comment] = []
+        self.comments: list[tuple[str, str]] = []
+        self.bases: list[str | None] = []
+
+    @property
+    def handed_off(self) -> str | None:
+        return tree_of(self.discussion[-1].body) if self.discussion else None
+
+    @handed_off.setter
+    def handed_off(self, tree: str) -> None:
+        body = f"**[builder]**\n\nBuilt it.\n\n**Tree:** `{tree}`"
+        self.discussion[:] = [Comment("bot", body, "2026-12-01T12:00:00Z")]
+
+
+@pytest.fixture
+def edits(monkeypatch: pytest.MonkeyPatch, worktrees: list[str]) -> Edits:
+    edits = Edits()
+
+    async def worktree_tree(path: Path) -> str:
+        return edits.tree
+
+    async def changes_between(path: Path, base: str | None, tree: str) -> list[str]:
+        edits.bases.append(base)
+        return ["M app.py", "A extra.py"]
+
+    async def add_comment(api_key: str, issue: Issue, body: str) -> None:
+        edits.comments.append((issue.identifier, body))
+
+    monkeypatch.setattr(app_module, "worktree_tree", worktree_tree)
+    monkeypatch.setattr(app_module, "changes_between", changes_between)
+    monkeypatch.setattr(app_module, "add_comment", add_comment)
+    # make_app's fetch reads DISCUSSION on each call, so the fake handoffs show.
+    monkeypatch.setitem(DISCUSSION, "PRE-304", edits.discussion)
+    return edits
+
+
+async def close_build_chat(app: BuildBananasApp, pilot) -> None:
+    await pilot.press("escape", "q")
+    await wait_for(pilot, lambda: not app.chat_dock.is_open)
+    await app.workers.wait_for_complete()
+
+
+async def test_closing_a_build_chat_records_edits_it_did_not_hand_off(
+    chat_app, chats: Chats, edits: Edits
+) -> None:
+    edits.handed_off = "aaaa"
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await build_chat(app, pilot)
+        edits.tree = "bbbb"
+        await close_build_chat(app, pilot)
+        assert edits.bases == ["aaaa"]
+        assert edits.comments == [
+            (
+                "PRE-304",
+                "**[operator]** The build chat changed files that are in no handoff "
+                "(tree `bbbb`):\n\n```\nM app.py\nA extra.py\n```\n\n"
+                "Post them with Ctrl-s in the chat; approve refuses the build until then.",
+            )
+        ]
+
+
+async def test_a_build_chat_that_changed_nothing_records_nothing(
+    chat_app, chats: Chats, edits: Edits
+) -> None:
+    edits.tree = edits.handed_off = "bbbb"
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await build_chat(app, pilot)
+        await close_build_chat(app, pilot)
+        assert edits.comments == []
+
+
+async def test_a_build_chat_whose_edits_were_handed_off_records_nothing(
+    chat_app, chats: Chats, edits: Edits
+) -> None:
+    edits.handed_off = "aaaa"
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await build_chat(app, pilot)
+        edits.tree = edits.handed_off = "bbbb"
+        await close_build_chat(app, pilot)
+        assert edits.comments == []
+
+
+async def test_quitting_records_the_open_build_chat_edits(
+    chat_app, chats: Chats, edits: Edits
+) -> None:
+    app = chat_app()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await build_chat(app, pilot)
+        edits.tree = "bbbb"
+    assert edits.bases == [None]
+    assert [identifier for identifier, _ in edits.comments] == ["PRE-304"]
 
 
 async def test_a_build_final_posts_with_the_worktree_state(

@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import os
 import shlex
 import subprocess
@@ -20,7 +21,7 @@ from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Input
 
-from buildbananas.core.build_report import branch_of, commands_of
+from buildbananas.core.build_report import branch_of, commands_of, tree_of
 from buildbananas.core.commands import (
     BOARD,
     CHAT,
@@ -39,6 +40,7 @@ from buildbananas.core.models import (
     CANCELED_STATUS,
     CONSOLE_TAG,
     GATE_STATUS,
+    OPERATOR_TAG,
     Comment,
     Issue,
     latest_handoff,
@@ -80,9 +82,11 @@ from buildbananas.services.steer import JobSteer
 from buildbananas.services.worktree import (
     NoChangesError,
     WorktreeError,
+    changes_between,
     check_handoff,
     ensure_worktree,
     handoff_text,
+    worktree_tree,
 )
 from buildbananas.state import cache as cache_files
 from buildbananas.state import job_files
@@ -394,6 +398,8 @@ class BuildBananasApp(App):
         self._pane: str | None = None
         self.zoomed = False
         self.narrow = False
+        # The open build chat's generation, task and worktree tree when it opened.
+        self._chat_tree: tuple[int, str, str] | None = None
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="panes"):
@@ -436,9 +442,14 @@ class BuildBananasApp(App):
         return self.chat_dock.input
 
     async def on_unmount(self) -> None:
+        opened = self.take_chat_tree()
         session = self.chat_dock.hide()
         if session:
             await session.close()
+        if opened:
+            # Nowhere left to show a failure; approve still refuses the edits.
+            with contextlib.suppress(LinearError, WorktreeError):
+                await self.record_chat_edits(*opened)
         await close_client()
 
     def on_mount(self) -> None:
@@ -1225,11 +1236,18 @@ class BuildBananasApp(App):
                 partial(dock.deliver, generation),
                 self.chat_budget_usd,
             )
+            # Before the chat can edit anything, so closing it knows what it changed.
+            if issue.stage == "build":
+                worktree = await ensure_worktree(self.repo, issue.identifier)
+                tree = await worktree_tree(worktree.path)
         except (ChatError, WorktreeError, LinearError) as error:
             dock.failed(generation, str(error))
             return
         if not dock.attach(generation, session):
             await session.close()
+            return
+        if issue.stage == "build":
+            self._chat_tree = (generation, issue.identifier, tree)
 
     async def start_steering(self, issue: Issue, generation: int) -> None:
         dock = self.chat_dock
@@ -1262,17 +1280,60 @@ class BuildBananasApp(App):
             self.leave_insert()
         if dock.console:
             self.drop_console_questions()
+        opened = self.take_chat_tree()
         session = dock.hide()
         self.show_workspace(DETAIL)
         if session:
-            self.run_worker(self.end_session(session), exit_on_error=False)
+            self.run_worker(self.end_session(session, opened), exit_on_error=False)
         self.refresh_status_line()
 
-    async def end_session(self, session: DockSession) -> None:
+    def take_chat_tree(self) -> tuple[str, str] | None:
+        """The open build chat's task and starting tree, forgotten once taken."""
+        opened, self._chat_tree = self._chat_tree, None
+        if opened is None or opened[0] != self.chat_dock.generation:
+            return None
+        return opened[1], opened[2]
+
+    async def end_session(
+        self, session: DockSession, opened: tuple[str, str] | None = None
+    ) -> None:
         busy = session.busy
         await session.close()
         if busy:
             self.notify("Closed the chat while it was answering: that reply stopped")
+        if opened:
+            try:
+                if await self.record_chat_edits(*opened):
+                    issue = self.store.issues[opened[0]]
+                    self.reload_comments(issue, group=f"comments-{issue.identifier}")
+            except (LinearError, WorktreeError) as error:
+                self.notify(
+                    f"Could not record the chat's edits on {opened[0]}: {error}",
+                    severity="error",
+                )
+
+    async def record_chat_edits(self, identifier: str, opened_tree: str) -> bool:
+        """Leave a trace on Linear of what a build chat changed and did not hand off."""
+        issue = self.store.issues.get(identifier)
+        if issue is None or self.repo is None:
+            return False
+        worktree = await ensure_worktree(self.repo, identifier)
+        tree = await worktree_tree(worktree.path)
+        if tree == opened_tree:
+            return False
+        handoff = latest_handoff(await self.fetch_comments(issue), "builder")
+        handed_off = tree_of(handoff) if handoff else None
+        if tree == handed_off:
+            return False
+        changes = "\n".join(await changes_between(worktree.path, handed_off, tree))
+        await add_comment(
+            self.api_key,
+            issue,
+            f"{OPERATOR_TAG} The build chat changed files that are in no handoff "
+            f"(tree `{tree}`):\n\n```\n{changes}\n```\n\n"
+            "Post them with Ctrl-s in the chat; approve refuses the build until then.",
+        )
+        return True
 
     def enter_insert(self, edit: Callable[[], None] | None = None) -> None:
         if edit:

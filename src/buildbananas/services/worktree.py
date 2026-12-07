@@ -183,6 +183,21 @@ async def worktree_tree(path: Path) -> str:
         return (await _git(path, "write-tree", env=env)).strip()
 
 
+async def changes_between(path: Path, base: str | None, tree: str) -> list[str]:
+    """`M app.py`-style lines from `base` (HEAD when unknown or gone) to `tree`."""
+    args = ("diff", "--no-renames", "--name-status", "-z")
+    try:
+        output = await _git(path, *args, base or "HEAD", tree)
+    except WorktreeError:
+        # Git prunes a tree nothing points to after a while.
+        output = await _git(path, *args, "HEAD", tree)
+    tokens = output.split("\0")
+    return [
+        f"{status} {name}"
+        for status, name in zip(tokens[::2], tokens[1::2], strict=False)
+    ]
+
+
 async def file_changes(path: Path) -> list[FileChange]:
     """Lines added and deleted per file since HEAD, new untracked files included."""
     changes = []

@@ -25,6 +25,7 @@ from buildbananas.services import jobs as jobs_module
 from buildbananas.services.worktree import (
     Worktree,
     WorktreeError,
+    changes_between,
     check_handoff,
     ensure_worktree,
     file_changes,
@@ -161,6 +162,25 @@ async def test_approve_checks_the_worktree_against_the_handoff(tmp_path: Path) -
         await check_handoff(str(repo), "PRE-1", None)
     with pytest.raises(WorktreeError, match="no worktree"):
         await check_handoff(str(repo), "PRE-2", handoff)
+
+
+async def test_changes_between_list_what_moved_since_the_handoff(
+    tmp_path: Path,
+) -> None:
+    repo = repo_with_changes(tmp_path)
+    handed_off = await worktree_tree(repo)
+    (repo / "kept.py").write_text("changed in chat\n")
+    (repo / "extra.py").write_text("x = 1\n")
+    (repo / "pkg" / "new.py").unlink()
+    tree = await worktree_tree(repo)
+    assert await changes_between(repo, handed_off, tree) == [
+        "A extra.py",
+        "M kept.py",
+        "D pkg/new.py",
+    ]
+    since_head = await changes_between(repo, None, tree)
+    assert "D old name.py" in since_head and "A new name.py" in since_head
+    assert await changes_between(repo, "0" * 40, tree) == since_head
 
 
 def test_the_branch_and_commit_commands_read_back() -> None:
