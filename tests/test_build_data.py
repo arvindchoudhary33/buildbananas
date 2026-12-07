@@ -15,10 +15,17 @@ from buildbananas.core.build_report import (
     commands_block,
     commands_of,
     parse_checks,
+    tree_line,
+    tree_of,
 )
 from buildbananas.core.jobs import Activity, JobState, activity
 from buildbananas.services import jobs as jobs_module
-from buildbananas.services.worktree import Worktree, file_changes, handoff_text
+from buildbananas.services.worktree import (
+    Worktree,
+    file_changes,
+    handoff_text,
+    worktree_tree,
+)
 from buildbananas.state import job_files
 
 
@@ -96,12 +103,39 @@ async def test_the_build_handoff_carries_checks_and_changes(tmp_path: Path) -> N
     assert commands.endswith("\ngit commit -m 'feat: x'")
 
 
+async def test_the_tree_is_what_committing_the_handoff_makes(tmp_path: Path) -> None:
+    repo = repo_with_changes(tmp_path)
+    staged = git(repo, "diff", "--cached", "--name-status")
+    text = await handoff_text(Worktree(repo, "bb/PRE-1"), "Changed things.")
+    assert git(repo, "diff", "--cached", "--name-status") == staged
+    git(repo, "add", "--all")
+    git(repo, "commit", "-q", "-m", "build")
+    assert tree_of(text) == git(repo, "rev-parse", "HEAD^{tree}").strip()
+
+
+async def test_an_edit_after_the_handoff_changes_the_tree(tmp_path: Path) -> None:
+    repo = repo_with_changes(tmp_path)
+    before = await worktree_tree(repo)
+    assert await worktree_tree(repo) == before
+    (repo / "kept.py").write_text("a\nX\nc\nd\n")
+    edited = await worktree_tree(repo)
+    assert edited != before
+    (repo / "extra.py").write_text("x = 1\n")
+    added = await worktree_tree(repo)
+    assert added not in (before, edited)
+    (repo / "more.log").write_text("ignored\n")
+    assert await worktree_tree(repo) == added
+
+
 def test_the_branch_and_commit_commands_read_back() -> None:
     handoff = (
-        f"Did it.\n\n{branch_line('bb/PRE-2')}\n\n```\n M a.py\n```\n\n"
+        f"Did it.\n\n{branch_line('bb/PRE-2')}\n{tree_line('4b825dc6')}\n\n"
+        "```\n M a.py\n```\n\n"
         f"{commands_block('git add a.py\ngit commit -m fix')}"
     )
     assert branch_of(handoff) == "bb/PRE-2"
+    assert tree_of(handoff) == "4b825dc6"
+    assert tree_of("Summary only") is None
     assert commands_of(handoff) == "git add a.py\ngit commit -m fix"
     assert branch_of("Summary only") is None
     assert commands_of("```\n M a.py\n```") is None

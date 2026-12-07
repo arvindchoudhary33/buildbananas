@@ -3,6 +3,7 @@ import fcntl
 import os
 import re
 import shlex
+import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from buildbananas.core.build_report import (
     branch_line,
     changes_table,
     commands_block,
+    tree_line,
 )
 
 WORKTREES_DIR = ".buildbananas-worktrees"
@@ -116,6 +118,7 @@ async def handoff_text(worktree: Worktree, agent_text: str) -> str:
         raise NoChangesError(summary)
     changes = await file_changes(worktree.path)
     files = await _changed_files(worktree)
+    tree = await worktree_tree(worktree.path)
     commands = "\n".join(
         [
             f"cd {shlex.quote(str(worktree.path))}",
@@ -129,12 +132,25 @@ async def handoff_text(worktree: Worktree, agent_text: str) -> str:
     return (
         f"{summary}\n\n"
         f"**Worktree:** `{worktree.path}`\n"
-        f"{branch_line(worktree.branch)}\n\n"
+        f"{branch_line(worktree.branch)}\n"
+        f"{tree_line(tree)}\n\n"
         f"{checks_line}"
         f"```\n{status}\n```\n\n"
         f"{table}"
         f"{commands_block(commands)}"
     )
+
+
+async def worktree_tree(path: Path) -> str:
+    """The git tree of everything in the worktree, as committing all of it would make.
+
+    Built in a throwaway index, so the worktree's own index stays as it was.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        env = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
+        await _git(path, "read-tree", "HEAD", env=env)
+        await _git(path, "add", "--all", env=env)
+        return (await _git(path, "write-tree", env=env)).strip()
 
 
 async def file_changes(path: Path) -> list[FileChange]:
@@ -177,12 +193,13 @@ async def _changed_files(worktree: Worktree) -> list[str]:
     return [entry[3:] for entry in output.split("\0") if entry]
 
 
-async def _git(cwd: str | Path, *args: str) -> str:
+async def _git(cwd: str | Path, *args: str, env: dict[str, str] | None = None) -> str:
     try:
         process = await asyncio.create_subprocess_exec(
             "git",
             *args,
             cwd=cwd,
+            env={**os.environ, **env} if env else None,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

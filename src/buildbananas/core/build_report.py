@@ -1,5 +1,5 @@
 """The parts of a build handoff the TUI reads back: the checks, the changed files,
-the branch and the commit commands.
+the branch, the tree and the commit commands.
 
 One module writes and parses each, so the handoff and its readers agree.
 """
@@ -17,6 +17,8 @@ TABLE_HEAD = "| File | + | - |\n|---|--:|--:|"
 TABLE_ROW = re.compile(r"^\| `(.+)` \| (\d+|-) \| (\d+|-) \|$", re.MULTILINE)
 BRANCH_LABEL = "**Branch:**"
 BRANCH = re.compile(rf"^{re.escape(BRANCH_LABEL)} `(.+)`$", re.MULTILINE)
+TREE_LABEL = "**Tree:**"
+TREE = re.compile(rf"^{re.escape(TREE_LABEL)} `([0-9a-f]+)`$", re.MULTILINE)
 COMMANDS = re.compile(r"^```fish\n(.*?)\n```$", re.MULTILINE | re.DOTALL)
 
 
@@ -79,6 +81,16 @@ def branch_line(branch: str) -> str:
 
 def branch_of(handoff: str) -> str | None:
     found = BRANCH.findall(handoff)
+    return found[-1] if found else None
+
+
+def tree_line(tree: str) -> str:
+    return f"{TREE_LABEL} `{tree}`"
+
+
+def tree_of(handoff: str) -> str | None:
+    """The git tree of the worktree the handoff describes."""
+    found = TREE.findall(handoff)
     return found[-1] if found else None
 
 
