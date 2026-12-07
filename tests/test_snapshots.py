@@ -228,7 +228,17 @@ def chat_with_a_reply(app: BuildBananasApp, monkeypatch: pytest.MonkeyPatch):
         )
         await wait_for(pilot, lambda: dock.border_subtitle == "ready · $0.04")
         await pilot.press("i", *"and", "space", *"the", "space", *"store?")
-        await pilot.pause(0.3)
+        # The picture once the whole reply and the typed text are drawn, not after a guess.
+        await wait_for(
+            pilot,
+            lambda: any(
+                isinstance(child, Markdown) and "ChatSession" in child.source
+                for child in dock.log.children
+            ),
+        )
+        await wait_for(pilot, lambda: dock.input.text == "and the store?")
+        await pilot.pause()
+        await pilot.pause()
 
     return run_before
 
