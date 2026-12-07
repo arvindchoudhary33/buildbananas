@@ -11,8 +11,9 @@ from buildbananas.core.build_report import tree_line, tree_of, verdict_of
 from buildbananas.core.jobs import superseded
 from buildbananas.core.models import Comment, Issue
 from buildbananas.services import stages
+from buildbananas.services.guides import write_guide
 from buildbananas.services.linear import LinearError
-from buildbananas.services.runner import AgentResult
+from buildbananas.services.runner import AgentResult, build_design_prompt
 from buildbananas.services.worktree import (
     WorktreeError,
     ensure_worktree,
@@ -264,3 +265,45 @@ def test_a_job_handing_on_is_not_superseded(
     running = job("PRE-1", "running", job_stage)
     task = issue(1, "Task", issue_stage, "In Progress", "started")
     assert (superseded(running, task) is not None) is stops
+
+
+async def test_each_stage_gets_its_own_guide_from_the_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, comments = await built(tmp_path)
+    for role in ("designer", "builder", "verifier"):
+        write_guide(str(repo), role, f"The {role} rule.")
+    prompts: dict[str, str] = {}
+
+    def recorder(role: str):
+        async def run(cwd, prompt, on_event, inbox, identifier) -> AgentResult:
+            prompts[role] = prompt
+            return AgentResult("Done.\nVERDICT: pass", 0.1)
+
+        return run
+
+    async def set_status(api_key: str, task: Issue, status: str) -> None:
+        pass
+
+    async def load(_: Issue) -> list[Comment]:
+        return comments
+
+    monkeypatch.setattr(stages, "run_design", recorder("designer"))
+    monkeypatch.setattr(stages, "run_build", recorder("builder"))
+    monkeypatch.setattr(stages, "run_verify", recorder("verifier"))
+    monkeypatch.setattr(stages, "set_status", set_status)
+    await stages.design_stage("key", str(repo), issue(1, "T", "design"), load)
+    await stages.build_stage("key", str(repo), issue(1, "T", "build"), load)
+    await stages.verify_stage("key", str(repo), VERIFY, load)
+    for role, prompt in prompts.items():
+        assert f"# This project's guide for the {role}" in prompt
+        assert f"The {role} rule." in prompt
+        others = {"designer", "builder", "verifier"} - {role}
+        assert not any(f"The {other} rule." in prompt for other in others)
+    assert len(prompts) == 3
+
+
+def test_a_project_without_a_guide_adds_nothing_to_the_prompt() -> None:
+    task = issue(1, "T", "design")
+    assert build_design_prompt(task, []) == build_design_prompt(task, [], None)
+    assert "guide" not in build_design_prompt(task, []).lower()

@@ -114,10 +114,25 @@ def _discussion(comments: Sequence[Comment]) -> str:
     )
 
 
-def build_design_prompt(issue: Issue, comments: Sequence[Comment]) -> str:
+def guide_section(role: str, guide: str | None) -> str:
+    """The project's guide for `role`, placed right after the brief; none without one."""
+    if not guide:
+        return ""
+    return (
+        f"# This project's guide for the {role}\n\n"
+        "The project wrote this for you. Follow it: where it says how to design, "
+        "build or check, that is how it is done here.\n\n"
+        f"{guide}\n\n"
+    )
+
+
+def build_design_prompt(
+    issue: Issue, comments: Sequence[Comment], guide: str | None = None
+) -> str:
     discussion = _discussion(comments)
     return (
         f"{DESIGN_BRIEF}\n\n"
+        f"{guide_section('designer', guide)}"
         f"# Task {issue.identifier}: {issue.title}\n\n"
         f"{issue.description or '(no description)'}\n\n"
         f"# Earlier comments, oldest first (the latest may be feedback to address)\n\n"
@@ -125,10 +140,13 @@ def build_design_prompt(issue: Issue, comments: Sequence[Comment]) -> str:
     )
 
 
-def build_build_prompt(issue: Issue, comments: Sequence[Comment], design: str) -> str:
+def build_build_prompt(
+    issue: Issue, comments: Sequence[Comment], design: str, guide: str | None = None
+) -> str:
     discussion = _discussion(comments)
     return (
         f"{BUILD_BRIEF}\n\n"
+        f"{guide_section('builder', guide)}"
         f"# Task {issue.identifier}: {issue.title}\n\n"
         f"{issue.description or '(no description)'}\n\n"
         f"# Approved design\n\n"
@@ -139,11 +157,16 @@ def build_build_prompt(issue: Issue, comments: Sequence[Comment], design: str) -
 
 
 def build_verify_prompt(
-    issue: Issue, comments: Sequence[Comment], design: str, build: str
+    issue: Issue,
+    comments: Sequence[Comment],
+    design: str,
+    build: str,
+    guide: str | None = None,
 ) -> str:
     discussion = _discussion(comments)
     return (
         f"{VERIFY_BRIEF}\n\n"
+        f"{guide_section('verifier', guide)}"
         f"# Task {issue.identifier}: {issue.title}\n\n"
         f"{issue.description or '(no description)'}\n\n"
         f"# Approved design\n\n"

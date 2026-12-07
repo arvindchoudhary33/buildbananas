@@ -41,6 +41,7 @@ from buildbananas.services.chat import (
     open_task_chat,
     read_history,
 )
+from buildbananas.services.guides import write_guide
 from buildbananas.services.worktree import Worktree
 from buildbananas.state.chat_files import (
     ChatRecord,
@@ -493,6 +494,32 @@ def test_build_context_has_the_design_and_the_rules() -> None:
     assert "# Approved design\n\n**[designer]**\n\n## Approach\nNew design" in context
     assert "# Current build output\n\n**[builder]**" in context
     assert "(no description)" in context
+
+
+def test_a_chat_follows_its_role_guide() -> None:
+    context = chat_context(issue(1, "Chat", "build"), COMMENTS, "Reuse utils.py.")
+    guide = "# This project's guide for the builder"
+    assert guide in context
+    assert context.index("Do not commit") < context.index(guide)
+    assert context.index(guide) < context.index("# Task PRE-1")
+    assert "guide" not in chat_context(issue(1, "Chat", "build"), COMMENTS)
+
+
+async def test_a_task_chat_reads_its_guide_from_the_repo(
+    chat: Chat, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    write_guide(str(repo), "designer", "Designs go in docs/.")
+    write_guide(str(repo), "builder", "Builder only.")
+    session = await open_task_chat(
+        tmp_path, str(repo), issue(1, "Chat", "design"), [], None, chat.record,
+        client_factory=chat.factory,
+    )  # fmt: skip
+    prompt = chat.client.options.system_prompt["append"]
+    assert "Designs go in docs/." in prompt
+    assert "Builder only." not in prompt
+    await session.close()
 
 
 def test_context_without_output() -> None:

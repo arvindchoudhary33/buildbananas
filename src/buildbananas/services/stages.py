@@ -4,6 +4,7 @@ needs no review runs the next one straight away (`RUNS_ON`).
 No Textual import, so the TUI and the detached job share it.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
@@ -17,6 +18,7 @@ from buildbananas.core.models import (
     role_of,
     runs_on,
 )
+from buildbananas.services.guides import read_guide
 from buildbananas.services.linear import (
     LinearError,
     finish_stage,
@@ -104,9 +106,14 @@ async def design_stage(
     inbox: Inbox | None = None,
 ) -> AgentResult:
     comments = await load_comments(issue)
+    guide = await asyncio.to_thread(read_guide, repo, "designer")
     await mark_working(api_key, issue)
     return await run_design(
-        repo, build_design_prompt(issue, comments), on_event, inbox, issue.identifier
+        repo,
+        build_design_prompt(issue, comments, guide),
+        on_event,
+        inbox,
+        issue.identifier,
     )
 
 
@@ -123,11 +130,13 @@ async def build_stage(
     if not design:
         raise LinearError(f"{issue.identifier} has no design comment to build from")
     feedback = [c for c in comments if c.is_feedback]
+    # From the repo, not the worktree: your latest guide, committed or not.
+    guide = await asyncio.to_thread(read_guide, repo, "builder")
     await mark_working(api_key, issue)
     worktree = await ensure_worktree(repo, issue.identifier)
     result = await run_build(
         str(worktree.path),
-        build_build_prompt(issue, feedback, design),
+        build_build_prompt(issue, feedback, design, guide),
         on_event,
         inbox,
         issue.identifier,
@@ -152,11 +161,12 @@ async def verify_stage(
     approved = tree_of(build)
     assert approved is not None
     feedback = [c for c in comments if c.is_feedback]
+    guide = await asyncio.to_thread(read_guide, repo, "verifier")
     await mark_working(api_key, issue)
     worktree = await ensure_worktree(repo, issue.identifier)
     result = await run_verify(
         str(worktree.path),
-        build_verify_prompt(issue, feedback, design, build),
+        build_verify_prompt(issue, feedback, design, build, guide),
         on_event,
         inbox,
         issue.identifier,

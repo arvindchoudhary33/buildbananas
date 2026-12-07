@@ -35,6 +35,7 @@ from buildbananas.services.console import (
     ConsoleTools,
     console_context,
 )
+from buildbananas.services.guides import read_guide
 from buildbananas.services.runner import (
     AGENT_ENV,
     BUILD_ALLOWED,
@@ -45,6 +46,7 @@ from buildbananas.services.runner import (
     GIT_WRITES,
     LINE_LIMIT,
     MAX_BUDGET_USD,
+    guide_section,
 )
 from buildbananas.services.worktree import COMMIT_LINE, ensure_worktree
 from buildbananas.state.chat_files import (
@@ -596,12 +598,17 @@ def final_problem(stage: str, text: str) -> str | None:
     return ", ".join(missing) or None
 
 
-def chat_context(issue: Issue, comments: Sequence[Comment]) -> str:
-    """What a fresh chat knows: the task, the stage's current output and the comments."""
+def chat_context(
+    issue: Issue, comments: Sequence[Comment], guide: str | None = None
+) -> str:
+    """What a fresh chat knows: the stage's guide, the task, its current output and
+    the comments."""
     role = role_of(issue.stage)
     parts = [CHAT_BRIEF.format(role=role, stage=issue.stage)]
     if role == "builder":
         parts.append(BUILD_RULES)
+    if section := guide_section(role, guide).strip():
+        parts.append(section)
     parts.append(
         f"# Task {issue.identifier}: {issue.title}\n\n"
         f"{issue.description or '(no description)'}"
@@ -639,6 +646,7 @@ async def open_task_chat(
     else:
         raise ChatError(f"{issue.identifier} is at stage {stage}: no chat for it yet")
 
+    guide = await asyncio.to_thread(read_guide, repo, role_of(stage))
     path = chat_path(root, issue.identifier, stage)
     start = chat_start(load_record(path), job, stage)
     setup = ChatSetup(
@@ -649,10 +657,10 @@ async def open_task_chat(
         budget_usd=budget_usd or float(budget),
         resume=start.resume,
         fork=start.fork,
-        context=None if start.resume else chat_context(issue, comments),
+        context=None if start.resume else chat_context(issue, comments, guide),
         baseline_usd=start.baseline_usd,
         spent_usd=start.spent_usd,
-        fresh_context=chat_context(issue, comments),
+        fresh_context=chat_context(issue, comments, guide),
         identifier=issue.identifier,
     )
     return await _open(root, path, start, setup, on_event, client_factory)
