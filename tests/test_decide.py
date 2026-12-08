@@ -5,6 +5,7 @@ from conftest import DISCUSSION, NOW, SAMPLE, issue, job
 from buildbananas.core.build_report import FileChange, changes_table
 from buildbananas.core.jobs import DIED, Activity
 from buildbananas.core.models import Comment
+from buildbananas.core.workflow import Workflow
 from buildbananas.ui.decide import (
     Note,
     Section,
@@ -15,6 +16,7 @@ from buildbananas.ui.decide import (
     rest,
 )
 
+WORKFLOW = Workflow()
 REVIEW = SAMPLE[1]
 DESIGN_ROUND_TWO = DISCUSSION["PRE-371"]
 
@@ -24,7 +26,7 @@ def comment(body: str) -> Comment:
 
 
 def test_a_design_round_shows_what_to_decide() -> None:
-    shown = card(REVIEW, None, DESIGN_ROUND_TWO, now=NOW)
+    shown = card(REVIEW, WORKFLOW, None, DESIGN_ROUND_TWO, now=NOW)
     assert (shown.verdict, shown.detail) == ("Design ready for your review", "round 2")
     assert shown.signals == (
         Signal("✓ all 4 sections", "work"),
@@ -64,7 +66,9 @@ def test_a_design_round_shows_what_to_decide() -> None:
 
 
 def test_a_note_after_the_handoff_shows_instead() -> None:
-    shown = card(REVIEW, None, [*DESIGN_ROUND_TWO, comment("Also check narrow")])
+    shown = card(
+        REVIEW, WORKFLOW, None, [*DESIGN_ROUND_TWO, comment("Also check narrow")]
+    )
     assert shown.note == Note("Your note since round 2", "Also check narrow")
     assert Signal("↺ answers your note", "bright") not in shown.signals
 
@@ -73,7 +77,7 @@ def test_a_first_round_with_missing_sections_and_no_questions() -> None:
     handoff = comment(
         "**[designer]**\n\n## Approach\nDo it.\n\n## Open questions\nNone."
     )
-    shown = card(REVIEW, None, [handoff])
+    shown = card(REVIEW, WORKFLOW, None, [handoff])
     assert shown.detail == "" and shown.note is None
     assert shown.signals == (
         Signal("! missing Files to change, Risks", "review"),
@@ -83,7 +87,7 @@ def test_a_first_round_with_missing_sections_and_no_questions() -> None:
 
 
 def test_a_handoff_without_sections() -> None:
-    shown = card(REVIEW, None, [comment("**[designer]**\n\nJust prose.")])
+    shown = card(REVIEW, WORKFLOW, None, [comment("**[designer]**\n\nJust prose.")])
     assert shown.signals[0] == Signal(
         "! missing Approach, Files to change, Risks, Open questions", "review"
     )
@@ -105,12 +109,12 @@ def test_open_questions_as_a_list_or_prose() -> None:
 
 
 def test_the_review_waits_for_the_handoff() -> None:
-    assert card(REVIEW, None, None).signals == (
+    assert card(REVIEW, WORKFLOW, None, None).signals == (
         Signal("Loading the handoff…", "muted"),
     )
-    failed = card(REVIEW, None, None, "offline")
+    failed = card(REVIEW, WORKFLOW, None, None, "offline")
     assert failed.signals == (Signal("! Could not load the handoff: offline", "error"),)
-    missing = card(REVIEW, None, [comment("hello")])
+    missing = card(REVIEW, WORKFLOW, None, [comment("hello")])
     assert missing.verdict == "Design waiting for your review"
     assert missing.signals == (Signal("! No designer handoff yet", "review"),)
 
@@ -125,7 +129,7 @@ def test_a_build_round_shows_its_summary_stat_and_commit() -> None:
         "```fish\ncd /w/PRE-5\ngit status\ngit add ui/app.py\n"
         "git commit -m 'feat(setup): add a setup screen'\n```"
     )
-    shown = card(build, None, [handoff])
+    shown = card(build, WORKFLOW, None, [handoff])
     assert shown.verdict == "Build ready for your review"
     assert shown.signals == (
         Signal("1 file changed, 3 insertions(+), 1 deletion(-)", "bright"),
@@ -139,7 +143,7 @@ def test_a_build_round_shows_its_summary_stat_and_commit() -> None:
 
 def test_verify_at_the_gate_approves_to_done_or_goes_back_to_build() -> None:
     verify = issue(6, "Check", "verify", "In Review", "started")
-    actions = card(verify, None, []).actions
+    actions = card(verify, WORKFLOW, None, []).actions
     assert actions == (
         ("approve", "approve → Done"),
         ("reject", "send back to build with a note"),
@@ -153,14 +157,14 @@ def test_a_running_agent() -> None:
     running.state.cost_usd = 0.84
     running.state.last_tool = "Edit"
     running.state.last_output_at = NOW - 12
-    shown = card(SAMPLE[2], running, None, now=252.0)
+    shown = card(SAMPLE[2], WORKFLOW, running, None, now=252.0)
     assert shown.verdict == "Designer running"
     assert shown.detail == "editing · 4m12s · 23 tool calls · $0.84"
     assert shown.actions == (("chat", "steer"), ("cancel", "stop"))
     running.state.context_tokens = 212_480
-    shown = card(SAMPLE[2], running, None, now=252.0)
+    shown = card(SAMPLE[2], WORKFLOW, running, None, now=252.0)
     assert shown.detail == "editing · 4m12s · 23 tool calls · 212k context · $0.84"
-    shown = card(SAMPLE[2], running, None, now=NOW)
+    shown = card(SAMPLE[2], WORKFLOW, running, None, now=NOW)
     assert shown.signals[1:] == (
         Signal("last tool Edit", "muted"),
         Signal("last output just now", "muted"),
@@ -168,13 +172,13 @@ def test_a_running_agent() -> None:
 
 
 def test_a_queued_and_a_stalled_agent() -> None:
-    queued = card(SAMPLE[2], job("PRE-364", "queued"), None)
+    queued = card(SAMPLE[2], WORKFLOW, job("PRE-364", "queued"), None)
     assert (queued.verdict, queued.detail) == (
         "Designer queued",
         "waiting for a free agent slot",
     )
     stalled = replace(job("PRE-364", "stalled"), quiet_seconds=660)
-    shown = card(SAMPLE[2], stalled, None, now=900.0)
+    shown = card(SAMPLE[2], WORKFLOW, stalled, None, now=900.0)
     assert (shown.verdict, shown.tone) == ("Designer quiet for 11m00s", "review")
     assert shown.signals[0].text.startswith("! No output for 11m00s")
 
@@ -182,35 +186,35 @@ def test_a_queued_and_a_stalled_agent() -> None:
 def test_an_agent_that_died_or_failed() -> None:
     died = replace(job("PRE-304", "failed", "build"), error=DIED)
     died.state.cost_usd = 0.3
-    shown = card(SAMPLE[4], died, None, now=7200.0)
+    shown = card(SAMPLE[4], WORKFLOW, died, None, now=7200.0)
     assert (shown.verdict, shown.tone) == ("Builder died", "error")
     assert shown.detail == "2h ago · $0.30 spent · no handoff"
     assert shown.signals == ()
     assert shown.actions == (("run", "run again"), ("chat", "chat"))
-    failed = card(SAMPLE[4], job("PRE-304", "failed", "build"), None)
+    failed = card(SAMPLE[4], WORKFLOW, job("PRE-304", "failed", "build"), None)
     assert failed.verdict == "Builder failed"
     assert failed.signals == (Signal("! boom", "error"),)
 
 
 def test_a_task_ready_to_start() -> None:
     todo = replace(SAMPLE[2], description="First part.\n\nSecond part.")
-    shown = card(todo, None, None)
+    shown = card(todo, WORKFLOW, None, None)
     assert (shown.verdict, shown.detail) == ("Ready to start", "design")
     assert shown.signals == (Signal("✓ nothing blocking", "work"),)
     assert shown.text == "First part."
     assert shown.actions == (("run", "run the designer"), ("chat", "chat"))
-    blocked = card(replace(todo, blockers=("PRE-410",)), None, None)
+    blocked = card(replace(todo, blockers=("PRE-410",)), WORKFLOW, None, None)
     assert blocked.signals == (Signal("! blocked by PRE-410", "review"),)
-    verify = card(SAMPLE[7], None, None)
+    verify = card(SAMPLE[7], WORKFLOW, None, None)
     assert verify.actions == (("run", "run the verifier"),)
     assert verify.signals == (Signal("✓ nothing blocking", "work"),)
-    unknown = card(replace(todo, labels=()), None, None)
+    unknown = card(replace(todo, labels=()), WORKFLOW, None, None)
     assert unknown.actions == ()
     assert Signal("! no stage has no agent yet", "muted") in unknown.signals
 
 
 def test_a_closed_task() -> None:
-    shown = card(SAMPLE[5], None, None)
+    shown = card(SAMPLE[5], WORKFLOW, None, None)
     assert (shown.verdict, shown.tone, shown.actions) == ("Done", "muted", ())
 
 
@@ -224,7 +228,7 @@ def test_a_build_shows_its_checks_and_each_file() -> None:
         f"{changes_table(changes)}\n\n"
         "```fish\ngit commit -m 'feat(setup): add a setup screen'\n```"
     )
-    shown = card(build, None, [handoff])
+    shown = card(build, WORKFLOW, None, [handoff])
     assert shown.signals == (
         Signal("✓ ruff check", "work"),
         Signal("✗ pytest", "error"),
@@ -237,15 +241,18 @@ def test_a_build_shows_its_checks_and_each_file() -> None:
 def test_an_agent_lists_what_it_did_last() -> None:
     calls = (Activity("Edit", "src/job.py", 988.0), Activity("Read", "a.py", 940.0))
     running = replace(job("PRE-364", "running"), activity=calls)
-    shown = card(SAMPLE[2], running, None, now=1000.0)
+    shown = card(SAMPLE[2], WORKFLOW, running, None, now=1000.0)
     assert shown.steps_label == "Activity, latest first"
     assert shown.steps == (
         Step("Edit", "src/job.py", "now"),
         Step("Read", "a.py", "1m"),
     )
     died = replace(job("PRE-364", "failed"), error=DIED, activity=calls)
-    assert card(SAMPLE[2], died, None, now=1000.0).steps_label == "What it did last"
-    assert card(SAMPLE[2], job("PRE-364", "running"), None).steps == ()
+    assert (
+        card(SAMPLE[2], WORKFLOW, died, None, now=1000.0).steps_label
+        == "What it did last"
+    )
+    assert card(SAMPLE[2], WORKFLOW, job("PRE-364", "running"), None).steps == ()
 
 
 def test_a_verification_shows_its_verdict_checks_and_findings() -> None:
@@ -254,7 +261,7 @@ def test_a_verification_shows_its_verdict_checks_and_findings() -> None:
         "**[verifier]**\n\nAll good.\n\nRan every check.\n\n"
         "**Verdict:** pass\n**Tree:** `abc123`\n**Checks:** ruff check ok; pytest ok"
     )
-    shown = card(verify, None, [handoff])
+    shown = card(verify, WORKFLOW, None, [handoff])
     assert shown.verdict == "Verify ready for your review"
     assert shown.signals == (
         Signal("✓ verified", "work"),
@@ -273,7 +280,7 @@ def test_a_failed_verification_says_why() -> None:
         "\n\nThe worktree changed while the verifier ran (tree `def`, approved `abc`)"
         ", so it did not check the approved build:\n\n```\nM app.py\n```"
     )
-    shown = card(verify, None, [handoff])
+    shown = card(verify, WORKFLOW, None, [handoff])
     assert shown.signals == (Signal("✗ verification failed", "error"),)
     assert shown.sections[1] == Section(
         "Why it failed",

@@ -9,6 +9,7 @@ from textual.widgets import Input, Markdown, Static
 
 from buildbananas.core.commands import COMMANDS
 from buildbananas.core.models import Comment, Issue
+from buildbananas.core.workflow import Workflow
 from buildbananas.services.worktree import WorktreeError
 from buildbananas.state import job_files
 from buildbananas.state.store import Filter
@@ -71,7 +72,7 @@ def question(app: BuildBananasApp) -> str:
 def record_approvals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     approved: list[str] = []
 
-    async def approve(api_key: str, issue: Issue) -> str:
+    async def approve(api_key: str, workflow: Workflow, issue: Issue) -> str:
         approved.append(issue.identifier)
         return "build"
 
@@ -82,7 +83,9 @@ def record_approvals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def record_rejects(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     sent: list[tuple[str, str]] = []
 
-    async def reject(api_key: str, issue: Issue, comment: str) -> str:
+    async def reject(
+        api_key: str, workflow: Workflow, issue: Issue, comment: str
+    ) -> str:
         sent.append((issue.identifier, comment))
         return issue.stage
 
@@ -283,10 +286,8 @@ async def test_reject_note_is_its_own_confirm(
 def record_creates(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     sent: list[tuple[str, str]] = []
 
-    async def create_issue(
-        api_key: str, project: str, team: str | None, title: str
-    ) -> str:
-        sent.append((project, title))
+    async def create_issue(api_key: str, workflow: Workflow, title: str) -> str:
+        sent.append((workflow.project, title))
         return "PRE-500"
 
     monkeypatch.setattr(app_module, "create_issue", create_issue)
@@ -326,9 +327,7 @@ def serve_new_task(monkeypatch: pytest.MonkeyPatch) -> list[Issue]:
     """Linear's tasks, where a created task shows up on the next fetch."""
     tasks = list(SAMPLE)
 
-    async def create_issue(
-        api_key: str, project: str, team: str | None, title: str
-    ) -> str:
+    async def create_issue(api_key: str, workflow: Workflow, title: str) -> str:
         tasks.append(issue(500, title, "design", updated_at="2025-12-02T10:05:00Z"))
         return "PRE-500"
 
@@ -473,7 +472,7 @@ def gate_design_steps(
     approved: list[str] = []
     started: list[tuple[str, str]] = []
 
-    async def approve(api_key: str, task: Issue) -> str:
+    async def approve(api_key: str, workflow: Workflow, task: Issue) -> str:
         approved.append(task.identifier)
         at = next(i for i, t in enumerate(issues) if t.identifier == task.identifier)
         issues[at] = replace(
@@ -481,7 +480,7 @@ def gate_design_steps(
         )
         return "build"
 
-    async def start_job(root, task: Issue) -> None:
+    async def start_job(root, repo: str, task: Issue) -> None:
         started.append((task.identifier, task.stage))
 
     monkeypatch.setattr(app_module, "approve", approve)
@@ -518,7 +517,7 @@ async def test_a_failed_step_says_where_it_stopped(
     issues = list(SAMPLE)
     approved, _ = gate_design_steps(monkeypatch, issues)
 
-    async def start_job(root, task: Issue) -> None:
+    async def start_job(root, repo: str, task: Issue) -> None:
         raise app_module.JobControlError("Could not start PRE-336: no systemd")
 
     monkeypatch.setattr(app_module, "start_job", start_job)
@@ -1029,7 +1028,7 @@ async def test_a_decision_moves_on_to_the_next_task_that_needs_you(
 ) -> None:
     issues = list(SAMPLE)
 
-    async def approve(api_key: str, issue: Issue) -> str:
+    async def approve(api_key: str, workflow: Workflow, issue: Issue) -> str:
         index = issues.index(issue)
         issues[index] = replace(issue, status="In Progress")
         return "build"
@@ -1142,7 +1141,7 @@ async def test_approving_the_verification_checks_it_and_marks_done(
     app, checked = verify_at_gate(make_app, monkeypatch)
     approved: list[str] = []
 
-    async def approve(api_key: str, issue: Issue) -> str:
+    async def approve(api_key: str, workflow: Workflow, issue: Issue) -> str:
         approved.append(issue.identifier)
         return "Done"
 
@@ -1185,7 +1184,9 @@ async def test_sending_the_verification_back_returns_it_to_build(
     app, _ = verify_at_gate(make_app, monkeypatch)
     sent: list[tuple[str, str]] = []
 
-    async def reject(api_key: str, issue: Issue, comment: str) -> str:
+    async def reject(
+        api_key: str, workflow: Workflow, issue: Issue, comment: str
+    ) -> str:
         sent.append((issue.identifier, comment))
         return "build"
 
@@ -1214,14 +1215,14 @@ async def test_s_on_a_build_at_the_gate_approves_and_starts_the_verifier(
     async def check_handoff(repo: str, identifier: str, handoff: str | None) -> None:
         checked.append(identifier)
 
-    async def approve(api_key: str, task: Issue) -> str:
+    async def approve(api_key: str, workflow: Workflow, task: Issue) -> str:
         at = next(i for i, t in enumerate(issues) if t.identifier == task.identifier)
         issues[at] = replace(
             task, status="In Progress", labels=("stage: verify", "Feature")
         )
         return "verify"
 
-    async def start_job(root, task: Issue) -> None:
+    async def start_job(root, repo: str, task: Issue) -> None:
         started.append((task.identifier, task.stage))
 
     monkeypatch.setattr(app_module, "check_handoff", check_handoff)

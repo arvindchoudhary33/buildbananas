@@ -21,7 +21,7 @@ from buildbananas.core.jobs import JobState, Steer, stop_note
 from buildbananas.core.models import STAGES, Comment, Issue
 from buildbananas.core.settings import SettingsError, read_settings
 from buildbananas.core.stream import Progress
-from buildbananas.core.workflow import ConfigError, use_workflow
+from buildbananas.core.workflow import ConfigError, Workflow
 from buildbananas.services.config import read_workflow
 from buildbananas.services.linear import (
     LinearError,
@@ -69,6 +69,8 @@ class Job:
         )
         self.slot: int | None = None
         self.cancelled = False
+        # The defaults until the repo's config is read, so a stop is still recorded.
+        self.workflow = Workflow()
         # What the stages before the current one cost, when the job runs several.
         self.spent_usd = 0.0
         # Shared by every stage's inbox, so no stage is sent a message twice.
@@ -94,7 +96,7 @@ class Job:
         heartbeat = asyncio.create_task(self.heartbeat())
         try:
             # Before the first await, so a stop recorded on cancel uses its names.
-            use_workflow(read_workflow(os.environ.get("BUILDBANANAS_REPO")))
+            self.workflow = read_workflow(os.environ.get("BUILDBANANAS_REPO"))
             result = await self.run_stage()
         except asyncio.CancelledError:
             # Handled: the Linear calls below must not be cancelled again.
@@ -154,6 +156,7 @@ class Job:
 
         return await run_stage(
             settings.api_key,
+            self.workflow,
             settings.repo,
             issue,
             load_comments,
@@ -252,6 +255,7 @@ class Job:
             async with asyncio.timeout(RECORD_SECONDS):
                 await record_stop(
                     read_settings(os.environ).api_key,
+                    self.workflow,
                     self.state.identifier,
                     stop_note(self.state, reason),
                 )

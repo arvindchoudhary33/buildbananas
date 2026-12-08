@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 from conftest import issue
 
-from buildbananas.core import workflow as workflow_module
 from buildbananas.core.models import gate_problem
 from buildbananas.core.workflow import (
     ConfigError,
@@ -14,7 +13,6 @@ from buildbananas.core.workflow import (
     parse_config,
     render_config,
     status_problems,
-    workflow,
 )
 from buildbananas.services.config import read_workflow, write_config
 
@@ -113,9 +111,10 @@ def test_each_status_is_checked_against_the_team() -> None:
     ) == ["new must be an open status, but Shipped is completed"]  # fmt: skip
 
 
-def test_the_loaded_workflow_decides_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_projects_workflow_decides_the_gate() -> None:
     task = issue(1, "Fix it", "design", status="Needs review")
-    assert gate_problem(task) == "PRE-1 is not waiting at a gate (Needs review)"
-    monkeypatch.setattr(workflow_module, "_current", CUSTOM)
-    assert workflow().gate == "Needs review"
-    assert gate_problem(task) is None
+    assert gate_problem(task, Workflow()) == (
+        "PRE-1 is not waiting at a gate (Needs review)"
+    )
+    assert CUSTOM.gate == "Needs review"
+    assert gate_problem(task, CUSTOM) is None

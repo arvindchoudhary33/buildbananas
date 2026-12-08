@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from buildbananas.core import workflow as workflow_module
 from buildbananas.core.jobs import Steer
 from buildbananas.core.stream import Progress
 from buildbananas.core.workflow import Workflow
@@ -90,11 +89,10 @@ def test_a_new_job_empties_the_events_before_naming_its_run(
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """A repo for the job, with the loaded workflow put back afterwards."""
+    """A repo for the job."""
     folder = tmp_path / "repo"
     (folder / ".buildbananas").mkdir(parents=True)
     monkeypatch.setenv("BUILDBANANAS_REPO", str(folder))
-    monkeypatch.setattr(workflow_module, "_current", workflow_module.workflow())
     yield folder
 
 
@@ -106,7 +104,7 @@ async def test_the_job_runs_with_the_repos_config(
     seen: list[Workflow] = []
 
     async def run_stage() -> None:
-        seen.append(workflow_module.workflow())
+        seen.append(build_job.workflow)
         raise JobError("stop here")
 
     monkeypatch.setattr(build_job, "run_stage", run_stage)

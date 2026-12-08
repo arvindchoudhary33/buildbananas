@@ -42,18 +42,6 @@ class Workflow:
         return {role: getattr(self, role) for role in STATUS_ROLES}
 
 
-_current = Workflow()
-
-
-def workflow() -> Workflow:
-    return _current
-
-
-def use_workflow(chosen: Workflow) -> None:
-    global _current
-    _current = chosen
-
-
 def status_problems(chosen: Workflow, states: Mapping[str, str]) -> list[str]:
     """What is wrong with the statuses, given the team's status names and types."""
     problems = []

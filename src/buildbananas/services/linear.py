@@ -15,7 +15,7 @@ from buildbananas.core.models import (
     handoff_tag,
     sent_back_to,
 )
-from buildbananas.core.workflow import Workflow, status_problems, workflow
+from buildbananas.core.workflow import Workflow, status_problems
 
 API_URL = "https://api.linear.app/graphql"
 
@@ -209,33 +209,34 @@ def _issue(node: dict) -> Issue:
     )
 
 
-def check_gate(issue: Issue) -> None:
-    problem = gate_problem(issue)
+def check_gate(issue: Issue, workflow: Workflow) -> None:
+    problem = gate_problem(issue, workflow)
     if problem:
         raise LinearError(problem)
 
 
-async def approve(api_key: str, issue: Issue) -> str:
+async def approve(api_key: str, workflow: Workflow, issue: Issue) -> str:
     """Move the task on to its next stage, or past the last one to Done.
 
     Returns the stage it moved to, or the done status.
     """
-    check_gate(issue)
+    check_gate(issue, workflow)
     position = STAGES.index(issue.stage) + 1
     if position == len(STAGES):
-        await set_status(api_key, issue, workflow().done)
-        return workflow().done
+        await set_status(api_key, issue, workflow.done)
+        return workflow.done
     next_stage = STAGES[position]
-    await _update(api_key, issue, await _move_to(api_key, issue, next_stage))
+    update = await _move_to(api_key, workflow, issue, next_stage)
+    await _update(api_key, issue, update)
     return next_stage
 
 
-async def reject(api_key: str, issue: Issue, comment: str) -> str:
+async def reject(api_key: str, workflow: Workflow, issue: Issue, comment: str) -> str:
     """Send the task back with `comment`; returns the stage it went back to."""
-    check_gate(issue)
+    check_gate(issue, workflow)
     back = sent_back_to(issue.stage)
     # Before the comment, so a missing status or label writes nothing.
-    update = await _move_to(api_key, issue, back)
+    update = await _move_to(api_key, workflow, issue, back)
     posted = await graphql(
         api_key,
         COMMENT_MUTATION,
@@ -250,13 +251,15 @@ async def reject(api_key: str, issue: Issue, comment: str) -> str:
     return back
 
 
-async def _move_to(api_key: str, issue: Issue, stage: str) -> dict[str, object]:
+async def _move_to(
+    api_key: str, workflow: Workflow, issue: Issue, stage: str
+) -> dict[str, object]:
     """The update that sets In Progress at `stage`, swapping the stage label."""
     data = await graphql(api_key, TEAM_REFS_QUERY, {"issue": issue.identifier})
     team = data["issue"]["team"]
     states = {node["name"]: node["id"] for node in team["states"]["nodes"]}
     labels = {node["name"]: node["id"] for node in team["labels"]["nodes"]}
-    working = workflow().working
+    working = workflow.working
     wanted = {working: states.get(working)}
     if stage != issue.stage:
         for name in (STAGE_PREFIX + issue.stage, STAGE_PREFIX + stage):
@@ -313,11 +316,10 @@ async def set_status(api_key: str, issue: Issue, status: str) -> None:
         raise LinearError(f"Linear rejected the status change for {issue.identifier}")
 
 
-async def create_issue(
-    api_key: str, project: str, team_name: str | None, title: str
-) -> str:
-    """A task at the first stage, in `team_name` or the project's only team,
+async def create_issue(api_key: str, workflow: Workflow, title: str) -> str:
+    """A task at the first stage, in the workflow's team or the project's only team,
     assigned to you; returns its identifier."""
+    project, team_name = workflow.project, workflow.team
     teams_filter = {"name": {"eq": team_name}} if team_name is not None else {}
     data = await graphql(
         api_key, PROJECT_REFS_QUERY, {"project": project, "teams": teams_filter}
@@ -336,7 +338,7 @@ async def create_issue(
     stage_label = STAGE_PREFIX + STAGES[0]
     missing = [
         name
-        for name, found in ((workflow().new, states), (stage_label, labels))
+        for name, found in ((workflow.new, states), (stage_label, labels))
         if name not in found
     ]
     if missing:
@@ -350,7 +352,7 @@ async def create_issue(
                 "title": title,
                 "teamId": team["id"],
                 "projectId": projects[0]["id"],
-                "stateId": states[workflow().new],
+                "stateId": states[workflow.new],
                 "labelIds": [labels[stage_label]],
                 "assigneeId": data["viewer"]["id"],
             }
@@ -362,7 +364,9 @@ async def create_issue(
     return created["issue"]["identifier"]
 
 
-async def finish_stage(api_key: str, issue: Issue, role: str, text: str) -> None:
+async def finish_stage(
+    api_key: str, workflow: Workflow, issue: Issue, role: str, text: str
+) -> None:
     posted = await graphql(
         api_key,
         COMMENT_MUTATION,
@@ -375,13 +379,15 @@ async def finish_stage(api_key: str, issue: Issue, role: str, text: str) -> None
     )
     if not posted["commentCreate"]["success"]:
         raise LinearError(f"Linear rejected the handoff comment for {issue.identifier}")
-    await set_status(api_key, issue, workflow().gate)
+    await set_status(api_key, issue, workflow.gate)
 
 
-async def hand_on(api_key: str, issue: Issue, role: str, text: str, stage: str) -> None:
+async def hand_on(
+    api_key: str, workflow: Workflow, issue: Issue, role: str, text: str, stage: str
+) -> None:
     """Post the handoff and move the task on to `stage`, In Progress, with no review."""
     # Before the comment, so a missing status or label writes nothing.
-    update = await _move_to(api_key, issue, stage)
+    update = await _move_to(api_key, workflow, issue, stage)
     posted = await graphql(
         api_key,
         COMMENT_MUTATION,
@@ -400,15 +406,17 @@ async def hand_on(api_key: str, issue: Issue, role: str, text: str, stage: str) 
         raise LinearError(f"Handoff posted, but {error}") from error
 
 
-async def record_stop(api_key: str, identifier: str, note: str) -> None:
+async def record_stop(
+    api_key: str, workflow: Workflow, identifier: str, note: str
+) -> None:
     """Leave a trace of a job that ended without a handoff, and free its task.
 
     Only In Progress goes back: any other status was set after the job started.
     """
     issue = await fetch_issue(api_key, identifier)
     await add_comment(api_key, issue, f"{OPERATOR_TAG} {note}")
-    if issue.status == workflow().working:
-        await set_status(api_key, issue, workflow().new)
+    if issue.status == workflow.working:
+        await set_status(api_key, issue, workflow.new)
 
 
 async def add_comment(api_key: str, issue: Issue, body: str) -> None:

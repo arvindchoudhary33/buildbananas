@@ -3,6 +3,7 @@ from dataclasses import replace
 from conftest import NOW, SAMPLE, issue
 
 from buildbananas.core.jobs import DIED
+from buildbananas.core.workflow import Workflow
 from buildbananas.state.store import Filter
 from buildbananas.ui.board_rows import (
     Badge,
@@ -18,13 +19,15 @@ from buildbananas.ui.board_rows import (
     needs_you,
 )
 
+WORKFLOW = Workflow()
+
 
 def keys(rows) -> list[str]:
     return [row.key for row in rows]
 
 
 def test_groups_follow_what_you_do_next() -> None:
-    rows = build_rows(SAMPLE, {})
+    rows = build_rows(SAMPLE, {}, WORKFLOW)
     assert keys(rows) == [
         "group:needs you",
         "PRE-336",
@@ -45,7 +48,7 @@ def test_groups_follow_what_you_do_next() -> None:
 
 def test_what_needs_you_waits_longest_first_and_the_rest_latest_first() -> None:
     older = replace(SAMPLE[1], updated_at="2025-12-01T00:00:00.000Z")
-    rows = build_rows([SAMPLE[0], older, *SAMPLE[2:]], {}, done_open=True)
+    rows = build_rows([SAMPLE[0], older, *SAMPLE[2:]], {}, WORKFLOW, done_open=True)
     assert keys(rows)[1:3] == ["PRE-371", "PRE-336"]
     assert keys(rows)[-2:] == ["PRE-337", "PRE-335"]
 
@@ -60,6 +63,7 @@ def test_agents_move_tasks_between_groups() -> None:
             "PRE-304": "failed",
             "PRE-336": "running",
         },
+        WORKFLOW,
     )
     assert keys(rows)[:9] == [
         "group:needs you",
@@ -77,29 +81,31 @@ def test_agents_move_tasks_between_groups() -> None:
 
 def test_needs_you_means_review_or_an_agent_that_stopped_wrong() -> None:
     review, todo, done = SAMPLE[0], SAMPLE[2], SAMPLE[5]
-    assert needs_you(review, None)
-    assert not needs_you(review, "running")
-    assert needs_you(todo, "stalled") and needs_you(todo, "failed")
-    assert not needs_you(todo, None) and not needs_you(todo, "queued")
-    assert not needs_you(done, "failed")
+    assert needs_you(review, None, WORKFLOW)
+    assert not needs_you(review, "running", WORKFLOW)
+    assert needs_you(todo, "stalled", WORKFLOW) and needs_you(todo, "failed", WORKFLOW)
+    assert not needs_you(todo, None, WORKFLOW) and not needs_you(
+        todo, "queued", WORKFLOW
+    )
+    assert not needs_you(done, "failed", WORKFLOW)
 
 
 def test_folding_hides_a_group_and_done_opens_on_request() -> None:
-    folded = build_rows(SAMPLE, {}, folded={"needs you"})
+    folded = build_rows(SAMPLE, {}, WORKFLOW, folded={"needs you"})
     assert keys(folded)[:3] == ["group:needs you", "gap:todo", "group:todo"]
     assert folded[0] == GroupRow("needs you", 2, True)
 
-    opened = build_rows(SAMPLE, {}, done_open=True)
+    opened = build_rows(SAMPLE, {}, WORKFLOW, done_open=True)
     assert keys(opened)[-3:] == ["done", "PRE-337", "PRE-335"]
     assert opened[-3] == DoneRow(2, True)
 
 
 def test_empty_project_has_no_rows() -> None:
-    assert build_rows([], {}) == []
+    assert build_rows([], {}, WORKFLOW) == []
 
 
 def test_only_done_tasks_have_no_gap() -> None:
-    assert keys(build_rows(SAMPLE[5:7], {})) == ["done"]
+    assert keys(build_rows(SAMPLE[5:7], {}, WORKFLOW)) == ["done"]
 
 
 def test_every_word_must_match_the_id_title_or_status() -> None:
@@ -114,8 +120,10 @@ def test_every_word_must_match_the_id_title_or_status() -> None:
 
 
 def test_a_search_shows_matches_only_and_opens_what_holds_them() -> None:
-    assert build_rows(SAMPLE, {}, board_filter=Filter("zzz")) == []
-    rows = build_rows(SAMPLE, {}, folded={"todo"}, board_filter=Filter("worktree"))
+    assert build_rows(SAMPLE, {}, WORKFLOW, board_filter=Filter("zzz")) == []
+    rows = build_rows(
+        SAMPLE, {}, WORKFLOW, folded={"todo"}, board_filter=Filter("worktree")
+    )
     assert rows == [
         GroupRow("todo", 1, False),
         TaskRow(SAMPLE[7]),
@@ -126,11 +134,13 @@ def test_a_search_shows_matches_only_and_opens_what_holds_them() -> None:
 
 
 def test_a_stage_filter_shows_one_stage_and_keeps_its_folds() -> None:
-    rows = build_rows(SAMPLE, {}, board_filter=Filter(stage="build"))
+    rows = build_rows(SAMPLE, {}, WORKFLOW, board_filter=Filter(stage="build"))
     assert keys(rows) == ["group:todo", "PRE-304", "gap:done", "done"]
-    folded = build_rows(SAMPLE, {}, {"todo"}, board_filter=Filter(stage="build"))
+    folded = build_rows(
+        SAMPLE, {}, WORKFLOW, {"todo"}, board_filter=Filter(stage="build")
+    )
     assert keys(folded) == ["group:todo", "gap:done", "done"]
-    assert build_rows(SAMPLE, {}, board_filter=Filter("tui", "verify")) == []
+    assert build_rows(SAMPLE, {}, WORKFLOW, board_filter=Filter("tui", "verify")) == []
 
 
 def test_badges() -> None:
@@ -141,19 +151,25 @@ def test_badges() -> None:
         issue(4, "t", "design", "Done", "completed"),
         issue(5, "t", "design", "Canceled", "canceled"),
     )
-    assert badge(todo, None) == Badge("○", "muted", "design")
-    assert badge(working, None) == Badge("○", "muted", "build")
-    assert (badge(review, None).glyph, badge(review, None).tag) == ("●", "review")
-    assert badge(done, None).glyph == "✓"
-    assert badge(canceled, None).glyph == "⊘"
-    assert badge(todo, "queued").tag == "queued"
-    assert (badge(working, "running").glyph, badge(working, "running").tag) == (
+    assert badge(todo, None, WORKFLOW) == Badge("○", "muted", "design")
+    assert badge(working, None, WORKFLOW) == Badge("○", "muted", "build")
+    assert (badge(review, None, WORKFLOW).glyph, badge(review, None, WORKFLOW).tag) == (
+        "●",
+        "review",
+    )
+    assert badge(done, None, WORKFLOW).glyph == "✓"
+    assert badge(canceled, None, WORKFLOW).glyph == "⊘"
+    assert badge(todo, "queued", WORKFLOW).tag == "queued"
+    assert (
+        badge(working, "running", WORKFLOW).glyph,
+        badge(working, "running", WORKFLOW).tag,
+    ) == (
         "◐",
         "build",
     )
-    assert badge(todo, "stalled").tag == "stalled"
-    assert badge(todo, "failed", DIED).tag == "died"
-    assert badge(todo, "failed", "boom").tag == "failed"
+    assert badge(todo, "stalled", WORKFLOW).tag == "stalled"
+    assert badge(todo, "failed", WORKFLOW, DIED).tag == "died"
+    assert badge(todo, "failed", WORKFLOW, "boom").tag == "failed"
 
 
 def test_age_fits_three_cells() -> None:

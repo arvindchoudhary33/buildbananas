@@ -32,7 +32,6 @@ UNIT_PREFIX = "bb-"
 # unset name would arrive as an empty string, so only set names are passed.
 PASSED_ENV = (
     "LINEAR_API_KEY",
-    "BUILDBANANAS_REPO",
     "BUILDBANANAS_MAX_AGENTS",
     "BUILDBANANAS_STALL_MINUTES",
     "XDG_STATE_HOME",
@@ -50,7 +49,7 @@ def unit_name(identifier: str) -> str:
 
 
 async def start_job(
-    root: Path, issue: Issue, env: Mapping[str, str] = os.environ
+    root: Path, repo: str, issue: Issue, env: Mapping[str, str] = os.environ
 ) -> str | None:
     """Start the unit and return a warning to show, if any."""
     folder = job_folder(root, issue.identifier)
@@ -70,6 +69,8 @@ async def start_job(
         "--property=KillMode=mixed",
         "--property=TimeoutStopSec=60",
         *(f"--setenv={name}" for name in PASSED_ENV if name in env),
+        # Found from the git root, so it may be in no environment.
+        f"--setenv=BUILDBANANAS_REPO={repo}",
         sys.executable,
         "-m",
         "buildbananas.job",

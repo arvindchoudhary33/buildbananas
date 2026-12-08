@@ -49,7 +49,7 @@ from buildbananas.core.models import (
     role_of,
 )
 from buildbananas.core.settings import DEFAULT_STALL_MINUTES
-from buildbananas.core.workflow import workflow
+from buildbananas.core.workflow import Workflow
 from buildbananas.services.chat import (
     ChatError,
     DockSession,
@@ -262,7 +262,7 @@ class BuildBananasApp(App):
     def __init__(
         self,
         api_key: str,
-        project: str,
+        workflow: Workflow,
         repo: str | None,
         keymap_path: Path | None = None,
         cache_root: Path | None = None,
@@ -270,19 +270,17 @@ class BuildBananasApp(App):
         stall_minutes: int = DEFAULT_STALL_MINUTES,
         chat_budget_usd: float | None = None,
         folder: str = TITLE,
-        team: str | None = None,
     ) -> None:
         super().__init__()
         self.register_theme(ROSE_PINE)
         self.theme = ROSE_PINE.name
         self.api_key = api_key
-        self.project = project
-        # None: the project's only team.
-        self.team = team
+        self.workflow = workflow
+        project = workflow.project
         self.repo = repo
         # The board is titled after the folder you work in, not the Linear project.
         self.folder = folder
-        self.store = Store()
+        self.store = Store(workflow)
         self.cache = Cache(
             project_folder(cache_root or cache_files.default_root(), project)
         )
@@ -433,7 +431,7 @@ class BuildBananasApp(App):
         with Horizontal(id="panes"):
             yield Board(self.store, id=BOARD)
             with Vertical(id="right"):
-                yield Detail(self.store, self.project, self.key_for, id=DETAIL)
+                yield Detail(self.store, self.workflow.project, self.key_for, id=DETAIL)
                 yield self.chat_dock
         yield WhichKey()
         yield ToastBar()
@@ -631,14 +629,15 @@ class BuildBananasApp(App):
     def context_for(self, issue: Issue | None) -> Context:
         dock = self.chat_dock
         return Context(
-            issue,
-            self.repo,
-            self.store.busy,
-            dock.identifier,
-            dock.stage if dock.final else None,
-            dock.console,
-            dock.steering,
-            frozenset(self.finishing),
+            issue=issue,
+            repo=self.repo,
+            workflow=self.workflow,
+            jobs=self.store.busy,
+            chat=dock.identifier,
+            final_stage=dock.stage if dock.final else None,
+            console=dock.console,
+            steering=dock.steering,
+            finishing=frozenset(self.finishing),
         )
 
     def dispatch(
@@ -1129,7 +1128,9 @@ class BuildBananasApp(App):
 
     async def started(self, issue: Issue) -> str | None:
         """Start the stage agent; returns a warning to show, if any."""
-        warning = await start_job(self.jobs_root, issue)
+        # `s` is refused without a repo, so it is set here.
+        assert self.repo is not None
+        warning = await start_job(self.jobs_root, self.repo, issue)
         self.poll_jobs()
         return warning
 
@@ -1210,7 +1211,9 @@ class BuildBananasApp(App):
     async def record_death(self, job: Job) -> None:
         identifier = job.state.identifier
         try:
-            await record_stop(self.api_key, identifier, stop_note(job.state, DIED))
+            await record_stop(
+                self.api_key, self.workflow, identifier, stop_note(job.state, DIED)
+            )
         except LinearError as error:
             self.notify(
                 f"Could not record in Linear that the agent on {identifier} died: {error}",
@@ -1357,7 +1360,7 @@ class BuildBananasApp(App):
         try:
             session = await open_console(
                 self.jobs_root,
-                self.project,
+                self.workflow.project,
                 self.repo,
                 tools,
                 partial(dock.deliver, generation),
@@ -1686,12 +1689,12 @@ class BuildBananasApp(App):
                     f"{identifier}: the worktree has no uncommitted changes, "
                     "so there is no build to hand off"
                 ) from error
-        await finish_stage(self.api_key, issue, role, text)
+        await finish_stage(self.api_key, self.workflow, issue, role, text)
         dock = self.chat_dock
         if dock.identifier == identifier and dock.final == final:
             dock.final = None
             dock.note(
-                f"Posted as the {role} handoff. {identifier} is {workflow().gate}."
+                f"Posted as the {role} handoff. {identifier} is {self.workflow.gate}."
             )
         self.reload_comments(issue, group=f"comments-{identifier}")
         await self.load_issues()
@@ -1817,10 +1820,10 @@ class BuildBananasApp(App):
     async def approved(self, issue: Issue) -> str:
         if issue.stage in ("build", "verify"):
             await self.check_worktree(issue)
-        moved = await approve(self.api_key, issue)
+        moved = await approve(self.api_key, self.workflow, issue)
         await self.load_issues()
-        if moved == workflow().done:
-            return f"{issue.identifier} approved, now {workflow().done}"
+        if moved == self.workflow.done:
+            return f"{issue.identifier} approved, now {moved}"
         return f"{issue.identifier} approved, now in {moved}"
 
     async def check_worktree(self, issue: Issue) -> None:
@@ -1839,7 +1842,7 @@ class BuildBananasApp(App):
             await check_handoff(self.repo, issue.identifier, handoff, VERIFIED_CHANGED)
 
     async def rejected(self, issue: Issue, comment: str) -> str:
-        back = await reject(self.api_key, issue, comment)
+        back = await reject(self.api_key, self.workflow, issue, comment)
         self.reload_comments(issue, group=f"comments-{issue.identifier}")
         await self.load_issues()
         return f"{issue.identifier} sent back to {back}"
@@ -1858,7 +1861,7 @@ class BuildBananasApp(App):
         return f"Commented on {issue.identifier}"
 
     async def created(self, title: str) -> str:
-        identifier = await create_issue(self.api_key, self.project, self.team, title)
+        identifier = await create_issue(self.api_key, self.workflow, title)
         await self.load_issues()
         done = f"Created {identifier}: {title}"
         if identifier in self.store.issues and not self.board.reveal(identifier):
@@ -1873,13 +1876,13 @@ class BuildBananasApp(App):
                 self.notify(f"Stopping the agent on {identifier}, then closing it…")
                 await self.stopped(identifier, "stopped to close the task")
                 await self.until_stopped(identifier)
-            await set_status(self.api_key, issue, workflow().canceled)
+            await set_status(self.api_key, issue, self.workflow.canceled)
         finally:
             self.finishing.discard(identifier)
         if self.chat_dock.identifier == identifier:
             self.close_chat()
         await self.load_issues()
-        return f"{identifier} closed ({workflow().canceled})"
+        return f"{identifier} closed ({self.workflow.canceled})"
 
     def load_cache(self) -> None:
         cached = self.cache.load_issues()
@@ -1908,7 +1911,9 @@ class BuildBananasApp(App):
     async def load_issues(self) -> None:
         self.store.start_refresh()
         try:
-            issues = await fetch_issues(self.api_key, self.project, self.team)
+            issues = await fetch_issues(
+                self.api_key, self.workflow.project, self.workflow.team
+            )
         except LinearError as error:
             self.store.end_refresh(str(error))
             self.notify(str(error), severity="error")

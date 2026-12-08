@@ -18,6 +18,7 @@ from textual.widgets import Markdown, Static
 
 from buildbananas.core.build_report import tree_of
 from buildbananas.core.models import STAGES, Comment, Issue
+from buildbananas.core.workflow import Workflow
 from buildbananas.services import chat as chat_module
 from buildbananas.services.chat import ChatError, final_prompt
 from buildbananas.services.console import DENIED, SETUP_REQUEST
@@ -689,7 +690,9 @@ class Posts:
 def posts(monkeypatch: pytest.MonkeyPatch) -> Posts:
     posts = Posts()
 
-    async def finish_stage(api_key: str, issue: Issue, role: str, text: str) -> None:
+    async def finish_stage(
+        api_key: str, workflow: Workflow, issue: Issue, role: str, text: str
+    ) -> None:
         posts.posted.append((issue.identifier, role, text))
 
     monkeypatch.setattr(app_module, "finish_stage", finish_stage)
@@ -1161,7 +1164,7 @@ async def test_a_console_write_asks_like_the_key(
 ) -> None:
     approved: list[str] = []
 
-    async def approve(api_key: str, issue: Issue) -> str:
+    async def approve(api_key: str, workflow: Workflow, issue: Issue) -> str:
         approved.append(issue.identifier)
         return "build"
 
@@ -1250,9 +1253,7 @@ async def test_the_console_creates_and_closes_tasks(
 ) -> None:
     sent: list[tuple[str, str]] = []
 
-    async def create_issue(
-        api_key: str, project: str, team: str | None, title: str
-    ) -> str:
+    async def create_issue(api_key: str, workflow: Workflow, title: str) -> str:
         sent.append(("create", title))
         return "PRE-500"
 
@@ -1297,7 +1298,7 @@ async def test_capital_c_continues_and_console_new_starts_over(
     chat_app, chats: Chats
 ) -> None:
     app = chat_app()
-    path = console_path(app.jobs_root, app.project)
+    path = console_path(app.jobs_root, app.workflow.project)
     save_record(app.jobs_root, path, ChatRecord("console-1", None, 0.2, 0.2))
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await console_opened(app, pilot)
@@ -1467,11 +1468,13 @@ class Steps:
 def steps(monkeypatch: pytest.MonkeyPatch, posts: Posts) -> Steps:
     steps = Steps(list(SAMPLE))
 
-    async def finish_stage(api_key: str, issue: Issue, role: str, text: str) -> None:
+    async def finish_stage(
+        api_key: str, workflow: Workflow, issue: Issue, role: str, text: str
+    ) -> None:
         posts.posted.append((issue.identifier, role, text))
         steps.move(issue.identifier, status="In Review", status_type="started")
 
-    async def approve(api_key: str, issue: Issue) -> str:
+    async def approve(api_key: str, workflow: Workflow, issue: Issue) -> str:
         steps.approved.append(issue.identifier)
         next_stage = STAGES[STAGES.index(issue.stage) + 1]
         steps.move(
@@ -1481,7 +1484,7 @@ def steps(monkeypatch: pytest.MonkeyPatch, posts: Posts) -> Steps:
         )
         return next_stage
 
-    async def start_job(root, issue: Issue) -> None:
+    async def start_job(root, repo: str, issue: Issue) -> None:
         steps.started.append((issue.identifier, issue.stage))
 
     monkeypatch.setattr(app_module, "finish_stage", finish_stage)

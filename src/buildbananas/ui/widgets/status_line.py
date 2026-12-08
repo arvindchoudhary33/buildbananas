@@ -115,7 +115,7 @@ class StatusLine(Static):
         store = self.store
         agents = store.agents
         waiting = sum(
-            needs_you(issue, agents.get(issue.identifier))
+            needs_you(issue, agents.get(issue.identifier), store.workflow)
             for issue in store.issues.values()
         )
         running = sum(status in ("queued", "running") for status in agents.values())

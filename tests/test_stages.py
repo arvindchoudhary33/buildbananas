@@ -10,6 +10,7 @@ from conftest import issue, job
 from buildbananas.core.build_report import tree_line, tree_of, verdict_of
 from buildbananas.core.jobs import superseded
 from buildbananas.core.models import Comment, Issue
+from buildbananas.core.workflow import Workflow
 from buildbananas.services import stages
 from buildbananas.services.guides import write_guide
 from buildbananas.services.linear import LinearError
@@ -85,7 +86,7 @@ async def test_the_verifier_runs_in_the_worktree_and_hands_off_its_verdict(
     async def load(_: Issue) -> list[Comment]:
         return comments
 
-    result = await stages.verify_stage("key", str(repo), VERIFY, load)
+    result = await stages.verify_stage("key", Workflow(), str(repo), VERIFY, load)
 
     assert statuses == []
     [(cwd, prompt)] = runs
@@ -108,7 +109,7 @@ async def test_a_verifier_that_edits_the_worktree_fails(
     async def load(_: Issue) -> list[Comment]:
         return comments
 
-    result = await stages.verify_stage("key", str(repo), VERIFY, load)
+    result = await stages.verify_stage("key", Workflow(), str(repo), VERIFY, load)
 
     assert verdict_of(result.text) is False
     assert "The worktree changed while the verifier ran" in result.text
@@ -125,7 +126,7 @@ async def test_the_verifier_does_not_start_on_a_changed_worktree(
         return comments
 
     with pytest.raises(WorktreeError, match="changed since its build was handed off"):
-        await stages.verify_stage("key", str(repo), VERIFY, load)
+        await stages.verify_stage("key", Workflow(), str(repo), VERIFY, load)
     assert (runs, statuses) == ([], [])
 
 
@@ -139,7 +140,7 @@ async def test_the_verifier_needs_a_design_and_a_build(
         return comments[:1]
 
     with pytest.raises(LinearError, match="no design and build to verify"):
-        await stages.verify_stage("key", str(repo), VERIFY, load)
+        await stages.verify_stage("key", Workflow(), str(repo), VERIFY, load)
     assert runs == []
 
 
@@ -150,14 +151,16 @@ async def test_run_stage_posts_the_verifier_handoff(
     fake_verifier(monkeypatch, "VERDICT: pass")
     posted: list[tuple[str, str]] = []
 
-    async def finish_stage(api_key: str, task: Issue, role: str, text: str) -> None:
+    async def finish_stage(
+        api_key: str, workflow: Workflow, task: Issue, role: str, text: str
+    ) -> None:
         posted.append((role, text))
 
     async def load(_: Issue) -> list[Comment]:
         return comments
 
     monkeypatch.setattr(stages, "finish_stage", finish_stage)
-    await stages.run_stage("key", str(repo), VERIFY, load)
+    await stages.run_stage("key", Workflow(), str(repo), VERIFY, load)
     [(role, text)] = posted
     assert role == "verifier"
     assert verdict_of(text) is True
@@ -189,11 +192,15 @@ async def test_a_build_runs_on_into_its_verification(
         await asyncio.to_thread((Path(worktree) / "app.py").write_text, "v2\n")
         return AgentResult("Built it.\nCOMMIT: feat: setup", 1.0)
 
-    async def hand_on(api_key: str, task: Issue, role: str, text: str, stage: str):
+    async def hand_on(
+        api_key: str, workflow: Workflow, task: Issue, role: str, text: str, stage: str
+    ):
         handed.append((task.stage, role, stage))
         comments.append(Comment("bot", f"**[{role}]**\n\n{text}", "2"))
 
-    async def finish_stage(api_key: str, task: Issue, role: str, text: str) -> None:
+    async def finish_stage(
+        api_key: str, workflow: Workflow, task: Issue, role: str, text: str
+    ) -> None:
         posted.append((task.stage, task.status, role))
 
     async def load(_: Issue) -> list[Comment]:
@@ -209,7 +216,7 @@ async def test_a_build_runs_on_into_its_verification(
     build = issue(1, "Add a setup screen", "build", "In Progress", "started")
 
     result = await stages.run_stage(
-        "key", str(repo), build, load, inboxes=inbox, on_next=nexts.append
+        "key", Workflow(), str(repo), build, load, inboxes=inbox, on_next=nexts.append
     )
 
     assert handed == [("build", "builder", "verify")]
@@ -230,7 +237,9 @@ async def test_a_design_stops_for_review(
     async def run_design(repo, prompt, on_event, inbox, identifier) -> AgentResult:
         return AgentResult("## Approach\nA screen.", 0.2)
 
-    async def finish_stage(api_key: str, task: Issue, role: str, text: str) -> None:
+    async def finish_stage(
+        api_key: str, workflow: Workflow, task: Issue, role: str, text: str
+    ) -> None:
         posted.append(role)
 
     async def set_status(api_key: str, task: Issue, status: str) -> None:
@@ -244,7 +253,9 @@ async def test_a_design_stops_for_review(
     monkeypatch.setattr(stages, "set_status", set_status)
     design = issue(1, "Add a setup screen", "design")
 
-    await stages.run_stage("key", str(tmp_path), design, load, on_next=nexts.append)
+    await stages.run_stage(
+        "key", Workflow(), str(tmp_path), design, load, on_next=nexts.append
+    )
 
     assert (posted, nexts) == (["designer"], [])
 
@@ -292,9 +303,11 @@ async def test_each_stage_gets_its_own_guide_from_the_repo(
     monkeypatch.setattr(stages, "run_build", recorder("builder"))
     monkeypatch.setattr(stages, "run_verify", recorder("verifier"))
     monkeypatch.setattr(stages, "set_status", set_status)
-    await stages.design_stage("key", str(repo), issue(1, "T", "design"), load)
-    await stages.build_stage("key", str(repo), issue(1, "T", "build"), load)
-    await stages.verify_stage("key", str(repo), VERIFY, load)
+    await stages.design_stage(
+        "key", Workflow(), str(repo), issue(1, "T", "design"), load
+    )
+    await stages.build_stage("key", Workflow(), str(repo), issue(1, "T", "build"), load)
+    await stages.verify_stage("key", Workflow(), str(repo), VERIFY, load)
     for role, prompt in prompts.items():
         assert f"# This project's guide for the {role}" in prompt
         assert f"The {role} rule." in prompt

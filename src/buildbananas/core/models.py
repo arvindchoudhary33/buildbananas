@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from buildbananas.core.workflow import workflow
+from buildbananas.core.workflow import Workflow
 
 STAGE_PREFIX = "stage: "
 STAGES = ("design", "build", "verify")
@@ -109,8 +109,8 @@ def latest_handoff(comments: Sequence[Comment], role: str) -> str | None:
     return None
 
 
-def gate_problem(issue: Issue) -> str | None:
-    if issue.status != workflow().gate:
+def gate_problem(issue: Issue, workflow: Workflow) -> str | None:
+    if issue.status != workflow.gate:
         return f"{issue.identifier} is not waiting at a gate ({issue.status})"
     if issue.stage not in STAGES:
         return f"{issue.identifier} has no stage label"

@@ -14,7 +14,7 @@ from buildbananas.core.models import (
     role_of,
     sent_back_to,
 )
-from buildbananas.core.workflow import workflow
+from buildbananas.core.workflow import Workflow
 
 GLOBAL = "global"
 BOARD = "board"
@@ -50,6 +50,7 @@ class Context:
     steering: bool = False
     # Tasks partway through the steps one `s` started.
     finishing: frozenset[str] = frozenset()
+    workflow: Workflow = field(default_factory=Workflow)
 
 
 @dataclass(frozen=True)
@@ -90,7 +91,7 @@ class CommandLineError(ValueError):
 
 def _repo_problem(ctx: Context) -> str | None:
     if not ctx.repo or not os.path.isdir(ctx.repo):
-        return "Set BUILDBANANAS_REPO in .env to the project folder the agents should work in"
+        return "No repo: start buildbananas in a git repo, or set BUILDBANANAS_REPO in .env"
     return None
 
 
@@ -114,14 +115,14 @@ def _can_run(ctx: Context) -> str | None:
         return f"{issue.identifier} has no stage label"
     if issue.identifier == ctx.chat:
         return None
-    if issue.status == workflow().gate and issue.stage in GATE_STEPS:
+    if issue.status == ctx.workflow.gate and issue.stage in GATE_STEPS:
         return None
-    if issue.status == workflow().gate:
+    if issue.status == ctx.workflow.gate:
         return (
-            f"The verification of {issue.identifier} is {workflow().gate}: approve it "
-            f"with a ({workflow().done}), or send it back to build with x"
+            f"The verification of {issue.identifier} is {ctx.workflow.gate}: approve it "
+            f"with a ({ctx.workflow.done}), or send it back to build with x"
         )
-    if issue.status not in (workflow().new, workflow().working):
+    if issue.status not in (ctx.workflow.new, ctx.workflow.working):
         return f"{issue.identifier} is {issue.status}: approve or reject it first"
     return None
 
@@ -153,7 +154,7 @@ def run_steps(ctx: Context) -> tuple[Step, ...]:
     role = role_of(issue.stage)
     start = Step("start", f"Start the {role}", f"started the {role}")
     if issue.identifier != ctx.chat:
-        if issue.status == workflow().gate:
+        if issue.status == ctx.workflow.gate:
             return GATE_STEPS[issue.stage]
         return (start,)
     write = Step(
@@ -226,7 +227,7 @@ def _confirm_post(ctx: Context, _: str | None) -> str:
     role = role_of(ctx.final_stage or "")
     return (
         f"Post the chat's final {ctx.final_stage} as the {role} handoff on "
-        f"{ctx.chat} and set {workflow().gate}?"
+        f"{ctx.chat} and set {ctx.workflow.gate}?"
     )
 
 
@@ -249,7 +250,7 @@ def _can_close(ctx: Context) -> str | None:
 
 
 def _at_gate(ctx: Context) -> str | None:
-    return gate_problem(ctx.issue) if ctx.issue else "No task selected"
+    return gate_problem(ctx.issue, ctx.workflow) if ctx.issue else "No task selected"
 
 
 def _confirm_run(ctx: Context, _: str | None) -> str:
@@ -261,7 +262,7 @@ def _confirm_run(ctx: Context, _: str | None) -> str:
         question = f"{verb} the {issue.stage} of {issue.identifier} and start {then}?"
         return numbered(question, tuple(step.text for step in steps))
     role = role_of(issue.stage)
-    question = f"Run the {role} on {issue.identifier}? Sets {workflow().working}."
+    question = f"Run the {role} on {issue.identifier}? Sets {ctx.workflow.working}."
     # Warn, never refuse: Linear relations are often stale.
     if issue.blockers:
         return f"Blocked by {', '.join(issue.blockers)}. {question}"
@@ -272,18 +273,18 @@ def _confirm_cancel(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
     return (
         f"Stop the agent on {issue.identifier}? "
-        f"It notes the stop in Linear; {workflow().working} goes back to {workflow().new}."
+        f"It notes the stop in Linear; {ctx.workflow.working} goes back to {ctx.workflow.new}."
     )
 
 
 def _confirm_approve(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
     if issue.stage == STAGES[-1]:
-        return f"Approve {issue.identifier}: {issue.stage} → {workflow().done}?"
+        return f"Approve {issue.identifier}: {issue.stage} → {ctx.workflow.done}?"
     next_stage = STAGES[STAGES.index(issue.stage) + 1]
     return (
         f"Approve {issue.identifier}: {issue.stage} → {next_stage}, "
-        f"status {workflow().working}?"
+        f"status {ctx.workflow.working}?"
     )
 
 
@@ -299,8 +300,8 @@ def _confirm_comment(ctx: Context, text: str | None) -> str:
     return f"{start}:" if text is None else f'{start}: "{text}"?'
 
 
-def _confirm_new(_: Context, title: str | None) -> str:
-    start = f"New {STAGES[0]} task, {workflow().new}"
+def _confirm_new(ctx: Context, title: str | None) -> str:
+    start = f"New {STAGES[0]} task, {ctx.workflow.new}"
     return f"{start}, titled:" if title is None else f'{start}: "{title}"?'
 
 
@@ -309,7 +310,7 @@ def _confirm_close(ctx: Context, _: str | None) -> str:
     steps = close_steps(ctx)
     if len(steps) > 1:
         return numbered(f"Close {issue.identifier}?", steps)
-    return f"Close {issue.identifier}? Sets {workflow().canceled}."
+    return f"Close {issue.identifier}? Sets {ctx.workflow.canceled}."
 
 
 def close_steps(ctx: Context) -> tuple[str, ...]:
@@ -318,7 +319,7 @@ def close_steps(ctx: Context) -> tuple[str, ...]:
     chat = ("Close its chat",)
     return (
         *(stop if issue.identifier in ctx.jobs else ()),
-        f"Set {workflow().canceled}",
+        f"Set {ctx.workflow.canceled}",
         *(chat if issue.identifier == ctx.chat else ()),
     )
 

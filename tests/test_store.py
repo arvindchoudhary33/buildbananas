@@ -1,6 +1,7 @@
 from conftest import SAMPLE, issue, job
 
 from buildbananas.core.models import Comment
+from buildbananas.core.workflow import Workflow
 from buildbananas.state.store import (
     CommentsChanged,
     Event,
@@ -25,7 +26,7 @@ def recording(store: Store) -> list[Event]:
 
 
 def test_set_issues_reports_only_what_changed() -> None:
-    store = Store()
+    store = Store(Workflow())
     store.set_issues(SAMPLE, "live", 1.0)
     events = recording(store)
     edited = issue(364, "Session token guard, renamed", "design")
@@ -38,7 +39,7 @@ def test_set_issues_reports_only_what_changed() -> None:
 
 
 def test_identical_issues_send_no_change() -> None:
-    store = Store()
+    store = Store(Workflow())
     store.set_issues(SAMPLE, "cached", 1.0)
     events = recording(store)
     store.set_issues(list(SAMPLE), "live", 2.0)
@@ -48,7 +49,7 @@ def test_identical_issues_send_no_change() -> None:
 
 
 def test_filter_changes_are_announced_once() -> None:
-    store = Store()
+    store = Store(Workflow())
     events = recording(store)
     store.set_filter(Filter("chat"))
     store.set_filter(Filter("chat"))
@@ -60,7 +61,7 @@ def test_filter_changes_are_announced_once() -> None:
 
 
 def test_refresh_state() -> None:
-    store = Store()
+    store = Store(Workflow())
     events = recording(store)
     store.start_refresh()
     store.set_issues(SAMPLE, "live", 1.0)
@@ -76,7 +77,7 @@ def test_refresh_state() -> None:
 
 
 def test_jobs() -> None:
-    store = Store()
+    store = Store(Workflow())
     store.set_issues(SAMPLE, "live", 1.0)
     events = recording(store)
     store.set_jobs({"PRE-364": job("PRE-364", "queued")})
@@ -88,7 +89,7 @@ def test_jobs() -> None:
 
 
 def test_which_jobs_show_and_block() -> None:
-    store = Store()
+    store = Store(Workflow())
     store.set_issues(SAMPLE, "live", 1.0)
     store.set_jobs(
         {
@@ -104,7 +105,7 @@ def test_which_jobs_show_and_block() -> None:
 
 
 def test_comments_and_priming() -> None:
-    store = Store()
+    store = Store(Workflow())
     events = recording(store)
     store.set_comments("PRE-1", [COMMENT])
     store.set_comments("PRE-1", [COMMENT])
@@ -115,7 +116,7 @@ def test_comments_and_priming() -> None:
 
 
 def test_selection() -> None:
-    store = Store()
+    store = Store(Workflow())
     store.set_issues(SAMPLE, "live", 1.0)
     events = recording(store)
     store.select("PRE-336")
@@ -127,7 +128,7 @@ def test_selection() -> None:
 
 
 def test_a_log_grows_per_run_and_starts_over_for_a_new_one() -> None:
-    store = Store()
+    store = Store(Workflow())
     events = recording(store)
     first, second = {"type": "stage"}, {"type": "assistant"}
     store.add_log("PRE-1", 1.0, [first])
@@ -145,7 +146,7 @@ def test_a_log_grows_per_run_and_starts_over_for_a_new_one() -> None:
 
 
 def test_unsubscribe() -> None:
-    store = Store()
+    store = Store(Workflow())
     events: list[Event] = []
     unsubscribe = store.subscribe(events.append)
     unsubscribe()

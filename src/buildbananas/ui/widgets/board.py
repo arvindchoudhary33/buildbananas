@@ -120,6 +120,7 @@ class Board(ScrollView, can_focus=True):
         self.rows = build_rows(
             self.store.issues.values(),
             self.store.agents,
+            self.store.workflow,
             self.folded,
             self.done_open,
             self.store.filter,
@@ -212,7 +213,8 @@ class Board(ScrollView, can_focus=True):
             index
             for index, row in enumerate(self.rows)
             if isinstance(row, TaskRow)
-            and group_of(row.issue, agents.get(row.key)) == NEEDS_YOU
+            and group_of(row.issue, agents.get(row.key), self.store.workflow)
+            == NEEDS_YOU
         ]
         if not found:
             return False
@@ -227,7 +229,7 @@ class Board(ScrollView, can_focus=True):
         issue = self.store.issues.get(identifier)
         if issue is None:
             return False
-        group = group_of(issue, self.store.agents.get(identifier))
+        group = group_of(issue, self.store.agents.get(identifier), self.store.workflow)
         if group == DONE:
             self.done_open = True
         else:
@@ -244,7 +246,9 @@ class Board(ScrollView, can_focus=True):
             self.done_open = not self.done_open
             key = row.key
         elif isinstance(row, TaskRow):
-            group = group_of(row.issue, self.store.agents.get(row.key))
+            group = group_of(
+                row.issue, self.store.agents.get(row.key), self.store.workflow
+            )
             if group == DONE:
                 self.done_open = False
                 key = DONE
@@ -261,7 +265,9 @@ class Board(ScrollView, can_focus=True):
         self.done_open = not fold
         row = self.row
         if fold and isinstance(row, TaskRow):
-            group = group_of(row.issue, self.store.agents.get(row.key))
+            group = group_of(
+                row.issue, self.store.agents.get(row.key), self.store.workflow
+            )
             self.rebuild(DONE if group == DONE else f"group:{group}")
         else:
             self.rebuild()
@@ -307,7 +313,12 @@ class Board(ScrollView, can_focus=True):
 
     def badge_of(self, issue: Issue) -> Badge:
         job = self.store.agent(issue.identifier)
-        return badge(issue, job.status if job else None, job.error if job else None)
+        return badge(
+            issue,
+            job.status if job else None,
+            self.store.workflow,
+            job.error if job else None,
+        )
 
     def render_row(self, row: Row, width: int) -> Text:
         """One row, `width` cells wide, with its right edge on the age column."""
@@ -323,8 +334,13 @@ class Board(ScrollView, can_focus=True):
             return Text(f"{'▾' if row.open else '▸'} {row.count} {DONE}", muted)
         issue = row.issue
         job = self.store.agent(issue.identifier)
-        mark = badge(issue, job.status if job else None, job.error if job else None)
-        group = group_of(issue, job.status if job else None)
+        mark = badge(
+            issue,
+            job.status if job else None,
+            self.store.workflow,
+            job.error if job else None,
+        )
+        group = group_of(issue, job.status if job else None, self.store.workflow)
         title_tone = {DONE: "muted", TODO: "normal"}.get(group, "bright")
         head = Text.assemble(
             (mark.glyph, self.style_of(mark.tone)),

@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import issue
 
 from buildbananas.core.build_report import (
     Check,
@@ -32,6 +33,7 @@ from buildbananas.services.worktree import (
     ensure_worktree,
     file_changes,
     handoff_text,
+    main_worktree,
     verification_text,
     worktree_tree,
 )
@@ -82,6 +84,44 @@ def repo_with_changes(tmp_path: Path) -> Path:
     (tmp_path / "pkg" / "new.py").write_text("one\ntwo")
     (tmp_path / "blob.bin").write_bytes(b"\0\1\2")
     return tmp_path
+
+
+async def test_the_repo_is_the_main_worktree_even_from_a_task_worktree(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    git(repo, "init", "-q")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "start")
+    worktree = await ensure_worktree(str(repo), "PRE-1")
+
+    assert await main_worktree(repo / "src") == str(repo)
+    assert await main_worktree(worktree.path) == str(repo)
+    assert await main_worktree(tmp_path) is None
+
+
+async def test_a_job_is_told_its_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    async def run(*args: str, env=None) -> tuple[int, str, str]:
+        calls.append(args)
+        return 0, "inactive\n" if args[0] == "systemctl" else "", ""
+
+    async def no_warning() -> None:
+        return None
+
+    monkeypatch.setattr(jobs_module, "_run", run)
+    monkeypatch.setattr(jobs_module, "_linger_warning", no_warning)
+
+    await jobs_module.start_job(
+        tmp_path, "/work/payments", issue(1, "Fix it", "build"), env={"PATH": "/bin"}
+    )
+
+    started = next(call for call in calls if call[0] == "systemd-run")
+    assert "--setenv=BUILDBANANAS_REPO=/work/payments" in started
+    assert "--setenv=PATH" in started
 
 
 async def test_file_changes_count_lines_and_new_files(tmp_path: Path) -> None:

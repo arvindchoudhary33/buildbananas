@@ -103,6 +103,20 @@ def _try_lock(descriptor: int) -> bool:
     return True
 
 
+async def main_worktree(folder: str | Path) -> str | None:
+    """The repo `folder` is in, even from a task's worktree; None outside a git
+    repo, or when the repo is bare and so has no main worktree."""
+    try:
+        output = await _git(folder, "worktree", "list", "--porcelain", "-z")
+    except WorktreeError:
+        return None
+    # The main worktree's record comes first, and ends at an empty field.
+    first = output.split("\0\0", 1)[0].split("\0")
+    if "bare" in first or not first[0].startswith("worktree "):
+        return None
+    return first[0].removeprefix("worktree ")
+
+
 def _worktree_path(repo: str, identifier: str) -> Path:
     return Path(repo).resolve().parent / WORKTREES_DIR / identifier
 

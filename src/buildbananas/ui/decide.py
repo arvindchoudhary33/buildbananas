@@ -26,7 +26,7 @@ from buildbananas.core.models import (
     role_of,
     sent_back_to,
 )
-from buildbananas.core.workflow import workflow
+from buildbananas.core.workflow import Workflow
 from buildbananas.services.runner import DESIGN_SECTIONS
 from buildbananas.ui.board_rows import short_age, stage_name
 
@@ -106,6 +106,7 @@ class Card:
 
 def card(
     issue: Issue,
+    workflow: Workflow,
     job: Job | None,
     comments: Sequence[Comment] | None,
     problem: str | None = None,
@@ -119,8 +120,8 @@ def card(
         return failed_card(job, now)
     if issue.closed:
         return Card(issue.status, "muted", text=first_paragraph(issue.description))
-    if issue.status == workflow().gate:
-        return gate_card(issue, comments, problem)
+    if issue.status == workflow.gate:
+        return gate_card(issue, workflow, comments, problem)
     return ready_card(issue)
 
 
@@ -203,11 +204,14 @@ def failed_card(job: Job, now: float) -> Card:
 
 
 def gate_card(
-    issue: Issue, comments: Sequence[Comment] | None, problem: str | None
+    issue: Issue,
+    workflow: Workflow,
+    comments: Sequence[Comment] | None,
+    problem: str | None,
 ) -> Card:
     stage = issue.stage
     title = f"{stage_name(stage).capitalize()} ready for your review"
-    actions = gate_actions(issue)
+    actions = gate_actions(issue, workflow)
     if comments is None:
         signal = (
             Signal(f"! Could not load the handoff: {problem}", "error")
@@ -241,11 +245,11 @@ def gate_card(
     return Card(title, "bright", detail, signals, note, sections, actions=actions)
 
 
-def gate_actions(issue: Issue) -> tuple[tuple[str, str], ...]:
+def gate_actions(issue: Issue, workflow: Workflow) -> tuple[tuple[str, str], ...]:
     stage = issue.stage
     position = STAGES.index(stage) + 1 if stage in STAGES else 0
     if position == len(STAGES):
-        actions = [("approve", f"approve → {workflow().done}")]
+        actions = [("approve", f"approve → {workflow.done}")]
     elif position:
         actions = [("approve", f"approve → {STAGES[position]}")]
     else:

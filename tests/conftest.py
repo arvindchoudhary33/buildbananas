@@ -6,6 +6,7 @@ import pytest
 
 from buildbananas.core.jobs import Job, JobState, JobStatus
 from buildbananas.core.models import Comment, Issue
+from buildbananas.core.workflow import Workflow
 from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 
@@ -143,7 +144,7 @@ def make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             path.write_text(keymap, encoding="utf-8")
         return BuildBananasApp(
             "key",
-            "Agent Workflow Harness",
+            Workflow(),
             None,
             keymap_path=path,
             cache_root=tmp_path / "cache",

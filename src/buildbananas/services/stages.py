@@ -17,7 +17,7 @@ from buildbananas.core.models import (
     role_of,
     runs_on,
 )
-from buildbananas.core.workflow import workflow
+from buildbananas.core.workflow import Workflow
 from buildbananas.services.guides import read_guide
 from buildbananas.services.linear import (
     LinearError,
@@ -55,6 +55,7 @@ Inboxes = Callable[[], Inbox]
 
 async def run_stage(
     api_key: str,
+    workflow: Workflow,
     repo: str,
     issue: Issue,
     load_comments: LoadComments,
@@ -68,19 +69,20 @@ async def run_stage(
     """
     stage = STAGE_RUNNERS.get(issue.stage, design_stage)
     inbox = inboxes() if inboxes else None
-    result = await stage(api_key, repo, issue, load_comments, on_event, inbox)
+    result = await stage(api_key, workflow, repo, issue, load_comments, on_event, inbox)
     role = role_of(issue.stage)
     next_stage = runs_on(issue.stage)
     if next_stage is None:
-        await finish_stage(api_key, issue, role, result.text)
+        await finish_stage(api_key, workflow, issue, role, result.text)
         return result
     if on_next:
         on_next(next_stage)
-    await hand_on(api_key, issue, role, result.text, next_stage)
+    await hand_on(api_key, workflow, issue, role, result.text, next_stage)
     following = await run_stage(
         api_key,
+        workflow,
         repo,
-        moved(issue, next_stage),
+        moved(issue, workflow, next_stage),
         load_comments,
         on_event,
         inboxes,
@@ -89,18 +91,19 @@ async def run_stage(
     return AgentResult(following.text, result.cost_usd + following.cost_usd)
 
 
-def moved(issue: Issue, stage: str) -> Issue:
+def moved(issue: Issue, workflow: Workflow, stage: str) -> Issue:
     """The task as `hand_on` left it in Linear."""
     labels = tuple(
         label for label in issue.labels if not label.startswith(STAGE_PREFIX)
     )
     return replace(
-        issue, status=workflow().working, labels=(STAGE_PREFIX + stage, *labels)
+        issue, status=workflow.working, labels=(STAGE_PREFIX + stage, *labels)
     )
 
 
 async def design_stage(
     api_key: str,
+    workflow: Workflow,
     repo: str,
     issue: Issue,
     load_comments: LoadComments,
@@ -109,7 +112,7 @@ async def design_stage(
 ) -> AgentResult:
     comments = await load_comments(issue)
     guide = await asyncio.to_thread(read_guide, repo, "designer")
-    await mark_working(api_key, issue)
+    await mark_working(api_key, workflow, issue)
     return await run_design(
         repo,
         build_design_prompt(issue, comments, guide),
@@ -121,6 +124,7 @@ async def design_stage(
 
 async def build_stage(
     api_key: str,
+    workflow: Workflow,
     repo: str,
     issue: Issue,
     load_comments: LoadComments,
@@ -134,7 +138,7 @@ async def build_stage(
     feedback = [c for c in comments if c.is_feedback]
     # From the repo, not the worktree: your latest guide, committed or not.
     guide = await asyncio.to_thread(read_guide, repo, "builder")
-    await mark_working(api_key, issue)
+    await mark_working(api_key, workflow, issue)
     worktree = await ensure_worktree(repo, issue.identifier)
     result = await run_build(
         str(worktree.path),
@@ -148,6 +152,7 @@ async def build_stage(
 
 async def verify_stage(
     api_key: str,
+    workflow: Workflow,
     repo: str,
     issue: Issue,
     load_comments: LoadComments,
@@ -164,7 +169,7 @@ async def verify_stage(
     assert approved is not None
     feedback = [c for c in comments if c.is_feedback]
     guide = await asyncio.to_thread(read_guide, repo, "verifier")
-    await mark_working(api_key, issue)
+    await mark_working(api_key, workflow, issue)
     worktree = await ensure_worktree(repo, issue.identifier)
     result = await run_verify(
         str(worktree.path),
@@ -180,6 +185,6 @@ async def verify_stage(
 STAGE_RUNNERS = {"design": design_stage, "build": build_stage, "verify": verify_stage}
 
 
-async def mark_working(api_key: str, issue: Issue) -> None:
-    if issue.status != workflow().working:
-        await set_status(api_key, issue, workflow().working)
+async def mark_working(api_key: str, workflow: Workflow, issue: Issue) -> None:
+    if issue.status != workflow.working:
+        await set_status(api_key, issue, workflow.working)

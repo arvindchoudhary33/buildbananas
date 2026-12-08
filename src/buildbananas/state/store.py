@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from buildbananas.core.jobs import Job, shown
 from buildbananas.core.models import Comment, Issue
+from buildbananas.core.workflow import Workflow
 
 Source = Literal["none", "cached", "live"]
 
@@ -98,7 +99,9 @@ class Filter:
 
 
 class Store:
-    def __init__(self) -> None:
+    def __init__(self, workflow: Workflow) -> None:
+        # The project's statuses, which say what each issue's status means.
+        self.workflow = workflow
         self.issues: dict[str, Issue] = {}
         self.jobs: dict[str, Job] = {}
         self.comments: dict[str, tuple[Comment, ...]] = {}

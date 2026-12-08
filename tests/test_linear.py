@@ -3,7 +3,6 @@ import re
 import pytest
 from conftest import issue
 
-from buildbananas.core import workflow as workflow_module
 from buildbananas.core.models import Issue
 from buildbananas.core.workflow import Workflow
 from buildbananas.services import linear
@@ -157,9 +156,7 @@ async def test_create_issue_starts_at_design_assigned_to_you(
 ) -> None:
     sent = serve_create(monkeypatch, project_refs())
 
-    identifier = await linear.create_issue(
-        "key", "Agent Workflow Harness", None, "Fix it"
-    )
+    identifier = await linear.create_issue("key", Workflow(), "Fix it")
 
     assert identifier == "PRE-500"
     assert sent == [
@@ -191,7 +188,7 @@ async def test_create_issue_refuses_before_writing(
     sent = serve_create(monkeypatch, refs)
 
     with pytest.raises(linear.LinearError, match=message):
-        await linear.create_issue("key", "Agent Workflow Harness", None, "Fix it")
+        await linear.create_issue("key", Workflow(), "Fix it")
     assert len(sent) == 1
 
 
@@ -201,7 +198,7 @@ async def test_create_issue_reports_a_rejected_create(
     serve_create(monkeypatch, project_refs(), {"success": False, "issue": None})
 
     with pytest.raises(linear.LinearError, match="rejected the new task: Fix it"):
-        await linear.create_issue("key", "Agent Workflow Harness", None, "Fix it")
+        await linear.create_issue("key", Workflow(), "Fix it")
 
 
 def test_project_refs_bounds_every_list() -> None:
@@ -248,7 +245,7 @@ async def test_approve_moves_the_task_to_the_next_stage(
     sent = serve_writes(monkeypatch, team_refs())
     build = issue(1, "Task", "build", "In Review", "started")
 
-    assert await linear.approve("key", build) == "verify"
+    assert await linear.approve("key", Workflow(), build) == "verify"
     assert sent[-1]["input"] == {
         "stateId": "In Progress",
         "removedLabelIds": ["id-build"],
@@ -262,7 +259,7 @@ async def test_approving_the_verification_marks_the_task_done(
     sent = serve_writes(monkeypatch, team_refs())
     verify = issue(1, "Task", "verify", "In Review", "started")
 
-    assert await linear.approve("key", verify) == "Done"
+    assert await linear.approve("key", Workflow(), verify) == "Done"
     assert sent[-1]["input"] == {"stateId": "Done"}
 
 
@@ -272,7 +269,7 @@ async def test_reject_keeps_the_stage_and_sets_in_progress(
     sent = serve_writes(monkeypatch, team_refs())
     design = issue(1, "Task", "design", "In Review", "started")
 
-    assert await linear.reject("key", design, "More detail") == "design"
+    assert await linear.reject("key", Workflow(), design, "More detail") == "design"
     assert sent[1]["input"] == {"issueId": "PRE-1", "body": "More detail"}
     assert sent[2]["input"] == {"stateId": "In Progress"}
 
@@ -283,7 +280,7 @@ async def test_rejecting_the_verification_sends_the_task_back_to_build(
     sent = serve_writes(monkeypatch, team_refs())
     verify = issue(1, "Task", "verify", "In Review", "started")
 
-    assert await linear.reject("key", verify, "The test fails") == "build"
+    assert await linear.reject("key", Workflow(), verify, "The test fails") == "build"
     assert sent[1]["input"] == {"issueId": "PRE-1", "body": "The test fails"}
     assert sent[2]["input"] == {
         "stateId": "In Progress",
@@ -299,7 +296,7 @@ async def test_reject_writes_nothing_when_the_build_label_is_missing(
     verify = issue(1, "Task", "verify", "In Review", "started")
 
     with pytest.raises(linear.LinearError, match="Missing in Linear: stage: build"):
-        await linear.reject("key", verify, "The test fails")
+        await linear.reject("key", Workflow(), verify, "The test fails")
     assert len(sent) == 1
 
 
@@ -309,7 +306,7 @@ async def test_hand_on_posts_the_handoff_and_moves_the_task_on(
     sent = serve_writes(monkeypatch, team_refs())
     build = issue(1, "Task", "build", "In Progress", "started")
 
-    await linear.hand_on("key", build, "builder", "Built it.", "verify")
+    await linear.hand_on("key", Workflow(), build, "builder", "Built it.", "verify")
     assert sent[1]["input"] == {
         "issueId": "PRE-1",
         "body": "**[builder]**\n\nBuilt it.",
@@ -328,7 +325,7 @@ async def test_hand_on_writes_nothing_when_the_verify_label_is_missing(
     build = issue(1, "Task", "build", "In Progress", "started")
 
     with pytest.raises(linear.LinearError, match="Missing in Linear: stage: verify"):
-        await linear.hand_on("key", build, "builder", "Built it.", "verify")
+        await linear.hand_on("key", Workflow(), build, "builder", "Built it.", "verify")
     assert len(sent) == 1
 
 
@@ -352,10 +349,10 @@ async def test_create_issue_uses_the_configured_team_and_new_status(
     refs["projects"]["nodes"][0]["teams"]["nodes"][0]["states"]["nodes"] = [
         {"id": "ready", "name": "Ready"}
     ]
-    monkeypatch.setattr(workflow_module, "_current", Workflow(new="Ready"))
     sent = serve_create(monkeypatch, refs)
+    chosen = Workflow(project="Payments", team="Platform", new="Ready")
 
-    await linear.create_issue("key", "Payments", "Platform", "Fix it")
+    await linear.create_issue("key", chosen, "Fix it")
 
     assert sent[0] == {"project": "Payments", "teams": {"name": {"eq": "Platform"}}}
     assert sent[1]["input"]["stateId"] == "ready"
@@ -368,16 +365,15 @@ async def test_create_issue_refuses_a_project_outside_the_team(
     with pytest.raises(
         linear.LinearError, match="Payments is not in the team Platform"
     ):
-        await linear.create_issue("key", "Payments", "Platform", "Fix it")
+        await linear.create_issue(
+            "key", Workflow(project="Payments", team="Platform"), "Fix it"
+        )
     assert len(sent) == 1
 
 
 async def test_record_stop_frees_the_task_with_the_configured_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        workflow_module, "_current", Workflow(working="Doing", new="Ready")
-    )
     calls: list[tuple[str, object]] = []
 
     async def fetch_issue(api_key: str, identifier: str) -> Issue:
@@ -393,7 +389,9 @@ async def test_record_stop_frees_the_task_with_the_configured_names(
     monkeypatch.setattr(linear, "add_comment", add_comment)
     monkeypatch.setattr(linear, "set_status", set_status)
 
-    await linear.record_stop("key", "PRE-7", "stopped")
+    await linear.record_stop(
+        "key", Workflow(working="Doing", new="Ready"), "PRE-7", "stopped"
+    )
 
     assert calls == [("comment", "**[operator]** stopped"), ("status", "Ready")]
 

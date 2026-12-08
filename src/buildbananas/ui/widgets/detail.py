@@ -261,7 +261,13 @@ class Detail(Vertical):
         if issue is None:
             return None
         comments = self.store.comments.get(issue.identifier)
-        return card(issue, self.store.agent(issue.identifier), comments, self.problem)
+        return card(
+            issue,
+            self.store.workflow,
+            self.store.agent(issue.identifier),
+            comments,
+            self.problem,
+        )
 
     def show_card(self) -> None:
         issue = self.issue
@@ -353,7 +359,8 @@ class Detail(Vertical):
         if group is not None:
             agents, board_filter = self.store.agents, self.store.filter
             count = sum(
-                group_of(issue, agents.get(issue.identifier)) == group
+                group_of(issue, agents.get(issue.identifier), self.store.workflow)
+                == group
                 for issue in self.store.issues.values()
                 if matches(issue, board_filter)
             )

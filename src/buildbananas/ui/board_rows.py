@@ -9,7 +9,7 @@ from datetime import datetime
 
 from buildbananas.core.jobs import DIED
 from buildbananas.core.models import Issue
-from buildbananas.core.workflow import workflow
+from buildbananas.core.workflow import Workflow
 from buildbananas.state.store import Filter
 
 NO_STAGE = "-"
@@ -66,19 +66,19 @@ class TaskRow:
 Row = GroupRow | DoneRow | GapRow | TaskRow
 
 
-def needs_you(issue: Issue, agent: str | None) -> bool:
+def needs_you(issue: Issue, agent: str | None, workflow: Workflow) -> bool:
     """Waiting for review, or an agent that stalled or failed and wants a decision."""
     if issue.closed:
         return False
     return agent in ("stalled", "failed") or (
-        agent is None and issue.status == workflow().gate
+        agent is None and issue.status == workflow.gate
     )
 
 
-def group_of(issue: Issue, agent: str | None) -> str:
+def group_of(issue: Issue, agent: str | None, workflow: Workflow) -> str:
     if issue.closed:
         return DONE
-    if needs_you(issue, agent):
+    if needs_you(issue, agent, workflow):
         return NEEDS_YOU
     if agent in ("queued", "running"):
         return RUNNING
@@ -95,6 +95,7 @@ def matches(issue: Issue, board_filter: Filter) -> bool:
 def build_rows(
     issues: Collection[Issue],
     agents: Mapping[str, str],
+    workflow: Workflow,
     folded: Collection[str] = (),
     done_open: bool = False,
     board_filter: Filter = NO_FILTER,
@@ -102,7 +103,9 @@ def build_rows(
     members: dict[str, list[Issue]] = {group: [] for group in (*GROUPS, DONE)}
     for issue in issues:
         if matches(issue, board_filter):
-            members[group_of(issue, agents.get(issue.identifier))].append(issue)
+            members[group_of(issue, agents.get(issue.identifier), workflow)].append(
+                issue
+            )
     # A search shows every match, so it opens what the folds would hide.
     if board_filter.words:
         folded, done_open = (), True
@@ -140,7 +143,9 @@ class Badge:
     tag_tone: str = "muted"
 
 
-def badge(issue: Issue, agent: str | None, error: str | None = None) -> Badge:
+def badge(
+    issue: Issue, agent: str | None, workflow: Workflow, error: str | None = None
+) -> Badge:
     stage = stage_name(issue.stage)
     if agent == "running":
         return Badge("◐", "work", stage)
@@ -150,7 +155,7 @@ def badge(issue: Issue, agent: str | None, error: str | None = None) -> Badge:
         return Badge("◐", "review", "stalled", "review")
     if agent == "failed":
         return Badge("✕", "error", "died" if error == DIED else "failed", "error")
-    if issue.status == workflow().gate and not issue.closed:
+    if issue.status == workflow.gate and not issue.closed:
         return Badge("●", "review", "review")
     if issue.status_type == "completed":
         return Badge("✓", "muted", stage)
