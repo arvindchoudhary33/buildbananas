@@ -26,7 +26,7 @@ def cache_for(tmp_path: Path) -> Cache:
 
 
 def serve(monkeypatch: pytest.MonkeyPatch, issues: list[Issue]) -> None:
-    async def fetch_issues(api_key: str, project: str) -> list[Issue]:
+    async def fetch_issues(api_key: str, project: str, team: str | None) -> list[Issue]:
         return list(issues)
 
     monkeypatch.setattr(app_module, "fetch_issues", fetch_issues)
@@ -136,7 +136,7 @@ async def test_cached_issues_show_while_linear_is_slow(
     app = make_app()
     release = asyncio.Event()
 
-    async def slow_fetch(api_key: str, project: str) -> list[Issue]:
+    async def slow_fetch(api_key: str, project: str, team: str | None) -> list[Issue]:
         await release.wait()
         return list(SAMPLE)
 
@@ -183,7 +183,7 @@ async def test_failed_refresh_keeps_cached_tasks(
     cache_for(tmp_path).save_issues(SAMPLE, time.time())
     app = make_app()
 
-    async def offline(api_key: str, project: str) -> list[Issue]:
+    async def offline(api_key: str, project: str, team: str | None) -> list[Issue]:
         raise app_module.LinearError("Could not reach Linear: offline")
 
     monkeypatch.setattr(app_module, "fetch_issues", offline)

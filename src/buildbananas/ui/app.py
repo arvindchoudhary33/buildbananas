@@ -40,10 +40,7 @@ from buildbananas.core.commands import (
 )
 from buildbananas.core.jobs import DIED, STOPPED, Job, describe, stop_note, superseded
 from buildbananas.core.models import (
-    CANCELED_STATUS,
     CONSOLE_TAG,
-    DONE_STATUS,
-    GATE_STATUS,
     OPERATOR_TAG,
     STAGES,
     Comment,
@@ -52,6 +49,7 @@ from buildbananas.core.models import (
     role_of,
 )
 from buildbananas.core.settings import DEFAULT_STALL_MINUTES
+from buildbananas.core.workflow import workflow
 from buildbananas.services.chat import (
     ChatError,
     DockSession,
@@ -272,12 +270,15 @@ class BuildBananasApp(App):
         stall_minutes: int = DEFAULT_STALL_MINUTES,
         chat_budget_usd: float | None = None,
         folder: str = TITLE,
+        team: str | None = None,
     ) -> None:
         super().__init__()
         self.register_theme(ROSE_PINE)
         self.theme = ROSE_PINE.name
         self.api_key = api_key
         self.project = project
+        # None: the project's only team.
+        self.team = team
         self.repo = repo
         # The board is titled after the folder you work in, not the Linear project.
         self.folder = folder
@@ -1352,7 +1353,7 @@ class BuildBananasApp(App):
         dock = self.chat_dock
         # `C` is refused without a repo, so it is set here.
         assert self.repo is not None
-        tools = console_tools(ConsoleHost(self), self.commands, self.repo)
+        tools = console_tools(ConsoleHost(self), self.commands, self.repo, self.api_key)
         try:
             session = await open_console(
                 self.jobs_root,
@@ -1689,7 +1690,9 @@ class BuildBananasApp(App):
         dock = self.chat_dock
         if dock.identifier == identifier and dock.final == final:
             dock.final = None
-            dock.note(f"Posted as the {role} handoff. {identifier} is {GATE_STATUS}.")
+            dock.note(
+                f"Posted as the {role} handoff. {identifier} is {workflow().gate}."
+            )
         self.reload_comments(issue, group=f"comments-{identifier}")
         await self.load_issues()
 
@@ -1816,8 +1819,8 @@ class BuildBananasApp(App):
             await self.check_worktree(issue)
         moved = await approve(self.api_key, issue)
         await self.load_issues()
-        if moved == DONE_STATUS:
-            return f"{issue.identifier} approved, now {DONE_STATUS}"
+        if moved == workflow().done:
+            return f"{issue.identifier} approved, now {workflow().done}"
         return f"{issue.identifier} approved, now in {moved}"
 
     async def check_worktree(self, issue: Issue) -> None:
@@ -1855,7 +1858,7 @@ class BuildBananasApp(App):
         return f"Commented on {issue.identifier}"
 
     async def created(self, title: str) -> str:
-        identifier = await create_issue(self.api_key, self.project, title)
+        identifier = await create_issue(self.api_key, self.project, self.team, title)
         await self.load_issues()
         done = f"Created {identifier}: {title}"
         if identifier in self.store.issues and not self.board.reveal(identifier):
@@ -1870,13 +1873,13 @@ class BuildBananasApp(App):
                 self.notify(f"Stopping the agent on {identifier}, then closing it…")
                 await self.stopped(identifier, "stopped to close the task")
                 await self.until_stopped(identifier)
-            await set_status(self.api_key, issue, CANCELED_STATUS)
+            await set_status(self.api_key, issue, workflow().canceled)
         finally:
             self.finishing.discard(identifier)
         if self.chat_dock.identifier == identifier:
             self.close_chat()
         await self.load_issues()
-        return f"{identifier} closed ({CANCELED_STATUS})"
+        return f"{identifier} closed ({workflow().canceled})"
 
     def load_cache(self) -> None:
         cached = self.cache.load_issues()
@@ -1905,7 +1908,7 @@ class BuildBananasApp(App):
     async def load_issues(self) -> None:
         self.store.start_refresh()
         try:
-            issues = await fetch_issues(self.api_key, self.project)
+            issues = await fetch_issues(self.api_key, self.project, self.team)
         except LinearError as error:
             self.store.end_refresh(str(error))
             self.notify(str(error), severity="error")

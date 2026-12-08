@@ -1,6 +1,8 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from buildbananas.core.workflow import workflow
+
 STAGE_PREFIX = "stage: "
 STAGES = ("design", "build", "verify")
 ROLES = {"design": "designer", "build": "builder", "verify": "verifier"}
@@ -8,14 +10,6 @@ ROLES = {"design": "designer", "build": "builder", "verify": "verifier"}
 SENT_BACK_TO = {"verify": "build"}
 # A stage that needs no review of its own: its job runs the next stage straight away.
 RUNS_ON = {"build": "verify"}
-GATE_STATUS = "In Review"
-WORKING_STATUS = "In Progress"
-# Where a task goes when its agent stopped without a handoff.
-STOPPED_STATUS = "Todo"
-NEW_STATUS = "Todo"
-CANCELED_STATUS = "Canceled"
-# Where approving the last stage puts the task.
-DONE_STATUS = "Done"
 CLOSED_STATUS_TYPES = ("completed", "canceled")
 HANDOFF_PREFIX = "**["
 # The agents whose comments are a stage's handoff; other tagged comments are feedback.
@@ -116,7 +110,7 @@ def latest_handoff(comments: Sequence[Comment], role: str) -> str | None:
 
 
 def gate_problem(issue: Issue) -> str | None:
-    if issue.status != GATE_STATUS:
+    if issue.status != workflow().gate:
         return f"{issue.identifier} is not waiting at a gate ({issue.status})"
     if issue.stage not in STAGES:
         return f"{issue.identifier} has no stage label"

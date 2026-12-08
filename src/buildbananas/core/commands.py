@@ -8,18 +8,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from buildbananas.core.models import (
-    CANCELED_STATUS,
-    DONE_STATUS,
-    GATE_STATUS,
-    NEW_STATUS,
     STAGES,
-    STOPPED_STATUS,
-    WORKING_STATUS,
     Issue,
     gate_problem,
     role_of,
     sent_back_to,
 )
+from buildbananas.core.workflow import workflow
 
 GLOBAL = "global"
 BOARD = "board"
@@ -119,14 +114,14 @@ def _can_run(ctx: Context) -> str | None:
         return f"{issue.identifier} has no stage label"
     if issue.identifier == ctx.chat:
         return None
-    if issue.status == GATE_STATUS and issue.stage in GATE_STEPS:
+    if issue.status == workflow().gate and issue.stage in GATE_STEPS:
         return None
-    if issue.status == GATE_STATUS:
+    if issue.status == workflow().gate:
         return (
-            f"The verification of {issue.identifier} is {GATE_STATUS}: approve it "
-            f"with a ({DONE_STATUS}), or send it back to build with x"
+            f"The verification of {issue.identifier} is {workflow().gate}: approve it "
+            f"with a ({workflow().done}), or send it back to build with x"
         )
-    if issue.status not in ("Todo", WORKING_STATUS):
+    if issue.status not in (workflow().new, workflow().working):
         return f"{issue.identifier} is {issue.status}: approve or reject it first"
     return None
 
@@ -158,7 +153,7 @@ def run_steps(ctx: Context) -> tuple[Step, ...]:
     role = role_of(issue.stage)
     start = Step("start", f"Start the {role}", f"started the {role}")
     if issue.identifier != ctx.chat:
-        if issue.status == GATE_STATUS:
+        if issue.status == workflow().gate:
             return GATE_STEPS[issue.stage]
         return (start,)
     write = Step(
@@ -231,7 +226,7 @@ def _confirm_post(ctx: Context, _: str | None) -> str:
     role = role_of(ctx.final_stage or "")
     return (
         f"Post the chat's final {ctx.final_stage} as the {role} handoff on "
-        f"{ctx.chat} and set {GATE_STATUS}?"
+        f"{ctx.chat} and set {workflow().gate}?"
     )
 
 
@@ -266,7 +261,7 @@ def _confirm_run(ctx: Context, _: str | None) -> str:
         question = f"{verb} the {issue.stage} of {issue.identifier} and start {then}?"
         return numbered(question, tuple(step.text for step in steps))
     role = role_of(issue.stage)
-    question = f"Run the {role} on {issue.identifier}? Sets {WORKING_STATUS}."
+    question = f"Run the {role} on {issue.identifier}? Sets {workflow().working}."
     # Warn, never refuse: Linear relations are often stale.
     if issue.blockers:
         return f"Blocked by {', '.join(issue.blockers)}. {question}"
@@ -277,18 +272,18 @@ def _confirm_cancel(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
     return (
         f"Stop the agent on {issue.identifier}? "
-        f"It notes the stop in Linear; {WORKING_STATUS} goes back to {STOPPED_STATUS}."
+        f"It notes the stop in Linear; {workflow().working} goes back to {workflow().new}."
     )
 
 
 def _confirm_approve(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
     if issue.stage == STAGES[-1]:
-        return f"Approve {issue.identifier}: {issue.stage} → {DONE_STATUS}?"
+        return f"Approve {issue.identifier}: {issue.stage} → {workflow().done}?"
     next_stage = STAGES[STAGES.index(issue.stage) + 1]
     return (
         f"Approve {issue.identifier}: {issue.stage} → {next_stage}, "
-        f"status {WORKING_STATUS}?"
+        f"status {workflow().working}?"
     )
 
 
@@ -305,7 +300,7 @@ def _confirm_comment(ctx: Context, text: str | None) -> str:
 
 
 def _confirm_new(_: Context, title: str | None) -> str:
-    start = f"New {STAGES[0]} task, {NEW_STATUS}"
+    start = f"New {STAGES[0]} task, {workflow().new}"
     return f"{start}, titled:" if title is None else f'{start}: "{title}"?'
 
 
@@ -314,7 +309,7 @@ def _confirm_close(ctx: Context, _: str | None) -> str:
     steps = close_steps(ctx)
     if len(steps) > 1:
         return numbered(f"Close {issue.identifier}?", steps)
-    return f"Close {issue.identifier}? Sets {CANCELED_STATUS}."
+    return f"Close {issue.identifier}? Sets {workflow().canceled}."
 
 
 def close_steps(ctx: Context) -> tuple[str, ...]:
@@ -323,7 +318,7 @@ def close_steps(ctx: Context) -> tuple[str, ...]:
     chat = ("Close its chat",)
     return (
         *(stop if issue.identifier in ctx.jobs else ()),
-        f"Set {CANCELED_STATUS}",
+        f"Set {workflow().canceled}",
         *(chat if issue.identifier == ctx.chat else ()),
     )
 
@@ -448,7 +443,7 @@ COMMANDS = (
         WORKSPACE,
         (BOARD, DETAIL),
         (),
-        "set up the role guides",
+        "set up Linear and the guides",
         ("setup",),
         available=_can_console,
     ),

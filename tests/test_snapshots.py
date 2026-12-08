@@ -191,7 +191,7 @@ def test_cached_tasks_while_refreshing(
     cache.save_issues(SAMPLE, NOW - 900)
     app = make_app()
 
-    async def never(api_key: str, project: str):
+    async def never(api_key: str, project: str, team: str | None):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(app_module, "fetch_issues", never)

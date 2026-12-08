@@ -128,7 +128,9 @@ def make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     def make(
         keymap: str | None = None, issues: Sequence[Issue] = SAMPLE
     ) -> BuildBananasApp:
-        async def fetch_issues(api_key: str, project: str) -> list[Issue]:
+        async def fetch_issues(
+            api_key: str, project: str, team: str | None
+        ) -> list[Issue]:
             return list(issues)
 
         async def fetch_comments(api_key: str, issue: Issue) -> list[Comment]:

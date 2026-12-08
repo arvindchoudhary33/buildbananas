@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from buildbananas.core.jobs import DIED
-from buildbananas.core.models import GATE_STATUS, Issue
+from buildbananas.core.models import Issue
+from buildbananas.core.workflow import workflow
 from buildbananas.state.store import Filter
 
 NO_STAGE = "-"
@@ -70,7 +71,7 @@ def needs_you(issue: Issue, agent: str | None) -> bool:
     if issue.closed:
         return False
     return agent in ("stalled", "failed") or (
-        agent is None and issue.status == GATE_STATUS
+        agent is None and issue.status == workflow().gate
     )
 
 
@@ -149,7 +150,7 @@ def badge(issue: Issue, agent: str | None, error: str | None = None) -> Badge:
         return Badge("◐", "review", "stalled", "review")
     if agent == "failed":
         return Badge("✕", "error", "died" if error == DIED else "failed", "error")
-    if issue.status == GATE_STATUS and not issue.closed:
+    if issue.status == workflow().gate and not issue.closed:
         return Badge("●", "review", "review")
     if issue.status_type == "completed":
         return Badge("✓", "muted", stage)

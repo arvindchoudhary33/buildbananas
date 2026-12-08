@@ -21,6 +21,8 @@ from buildbananas.core.jobs import JobState, Steer, stop_note
 from buildbananas.core.models import STAGES, Comment, Issue
 from buildbananas.core.settings import SettingsError, read_settings
 from buildbananas.core.stream import Progress
+from buildbananas.core.workflow import ConfigError, use_workflow
+from buildbananas.services.config import read_workflow
 from buildbananas.services.linear import (
     LinearError,
     close_client,
@@ -91,6 +93,8 @@ class Job:
             loop.add_signal_handler(signum, self.cancel, task)
         heartbeat = asyncio.create_task(self.heartbeat())
         try:
+            # Before the first await, so a stop recorded on cancel uses its names.
+            use_workflow(read_workflow(os.environ.get("BUILDBANANAS_REPO")))
             result = await self.run_stage()
         except asyncio.CancelledError:
             # Handled: the Linear calls below must not be cancelled again.
@@ -104,6 +108,7 @@ class Job:
             return False
         except (
             SettingsError,
+            ConfigError,
             JobError,
             LinearError,
             AgentError,

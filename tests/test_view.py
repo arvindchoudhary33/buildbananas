@@ -125,7 +125,7 @@ async def test_a_slow_start_keeps_the_saved_view(
     save_view(view_folder(tmp_path), saved)
     app = make_app()
 
-    async def never(api_key: str, project: str) -> list[Issue]:
+    async def never(api_key: str, project: str, team: str | None) -> list[Issue]:
         await asyncio.Event().wait()
         return []
 

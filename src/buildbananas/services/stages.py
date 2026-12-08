@@ -11,13 +11,13 @@ from dataclasses import replace
 from buildbananas.core.build_report import tree_of
 from buildbananas.core.models import (
     STAGE_PREFIX,
-    WORKING_STATUS,
     Comment,
     Issue,
     latest_handoff,
     role_of,
     runs_on,
 )
+from buildbananas.core.workflow import workflow
 from buildbananas.services.guides import read_guide
 from buildbananas.services.linear import (
     LinearError,
@@ -94,7 +94,9 @@ def moved(issue: Issue, stage: str) -> Issue:
     labels = tuple(
         label for label in issue.labels if not label.startswith(STAGE_PREFIX)
     )
-    return replace(issue, status=WORKING_STATUS, labels=(STAGE_PREFIX + stage, *labels))
+    return replace(
+        issue, status=workflow().working, labels=(STAGE_PREFIX + stage, *labels)
+    )
 
 
 async def design_stage(
@@ -179,5 +181,5 @@ STAGE_RUNNERS = {"design": design_stage, "build": build_stage, "verify": verify_
 
 
 async def mark_working(api_key: str, issue: Issue) -> None:
-    if issue.status != WORKING_STATUS:
-        await set_status(api_key, issue, WORKING_STATUS)
+    if issue.status != workflow().working:
+        await set_status(api_key, issue, workflow().working)

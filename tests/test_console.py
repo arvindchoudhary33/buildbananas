@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,14 +12,19 @@ from conftest import SAMPLE
 
 from buildbananas.core.commands import COMMANDS, Context
 from buildbananas.core.models import Comment, Issue
+from buildbananas.core.workflow import Workflow
+from buildbananas.services import console as console_module
+from buildbananas.services.config import read_workflow
 from buildbananas.services.console import (
     DENIED,
+    SETUP_REQUEST,
     ConsoleActionError,
     ConsoleTools,
     console_context,
     console_tools,
 )
 from buildbananas.services.guides import read_guide
+from buildbananas.services.linear import LinearError, Team
 
 COMMANDS_BY_ID = {command.id: command for command in COMMANDS}
 ASK = ToolPermissionContext()
@@ -73,7 +79,7 @@ def host(tmp_path: Path) -> Host:
 
 @pytest.fixture
 def console(host: Host) -> ConsoleTools:
-    return console_tools(host, COMMANDS_BY_ID, host.repo)
+    return console_tools(host, COMMANDS_BY_ID, host.repo, "key")
 
 
 async def call(console: ConsoleTools, name: str, **args) -> tuple[str, bool]:
@@ -310,3 +316,169 @@ def test_the_console_knows_where_the_guides_are() -> None:
     brief = console_context("Agent Workflow Harness")
     assert ".buildbananas/<role>.md (designer, builder, verifier)" in brief
     assert "write_guide" in brief
+
+
+PLATFORM = Team(
+    id="team-id",
+    name="Platform",
+    key="PLT",
+    states={"Todo": "unstarted", "In Progress": "started", "Done": "completed"},
+    labels=("stage: design", "Bug"),
+    projects=("Payments", "Ledger"),
+    more_projects=True,
+)
+CONFIG = {
+    "team": "Platform",
+    "project": "Payments",
+    "new": "Todo",
+    "working": "In Progress",
+    "gate": "In Review",
+    "done": "Done",
+    "canceled": "Canceled",
+}
+
+
+@pytest.fixture
+def linear(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Fakes Linear for the setup tools; returns the labels they created."""
+    created: list[str] = []
+
+    async def fetch_teams(api_key: str) -> list[tuple[str, str]]:
+        return [("Platform", "PLT"), ("Design", "DES")]
+
+    async def fetch_team(api_key: str, name: str) -> Team:
+        if name != "Platform":
+            raise LinearError(f"Expected one Linear team named {name}, found 0")
+        return replace(PLATFORM, labels=(*PLATFORM.labels, *created))
+
+    async def check_workflow(api_key: str, chosen: Workflow) -> Team:
+        if chosen.gate != "In Review":
+            raise LinearError(f"Platform has no status {chosen.gate} (for gate)")
+        return await fetch_team(api_key, chosen.team or "")
+
+    async def create_stage_labels(api_key: str, team: str) -> list[str]:
+        missing = (await fetch_team(api_key, team)).missing_stage_labels()
+        created.extend(missing)
+        return missing
+
+    for fake in (fetch_teams, fetch_team, check_workflow, create_stage_labels):
+        monkeypatch.setattr(console_module, fake.__name__, fake)
+    return created
+
+
+async def test_the_linear_reads_run_without_asking(
+    console: ConsoleTools, host: Host, linear: list[str]
+) -> None:
+    for name in ("linear_teams", "linear_team"):
+        verdict = await console.can_use_tool(f"mcp__console__{name}", {}, ASK)
+        assert isinstance(verdict, PermissionResultAllow)
+    assert await call(console, "linear_teams") == (
+        "Platform (PLT)\nDesign (DES)",
+        False,
+    )
+    text, error = await call(console, "linear_team", team="Platform")
+    assert not error
+    assert text == (
+        "# Platform (PLT)\n\n"
+        "Statuses, name: type, in Linear's order\n"
+        "- Todo: unstarted\n- In Progress: started\n- Done: completed\n\n"
+        "Stage labels: stage: design; missing: stage: build, stage: verify\n\n"
+        "Projects: Payments, Ledger (and more not shown)"
+    )
+    assert await call(console, "linear_team", team="Nope") == (
+        "Expected one Linear team named Nope, found 0",
+        True,
+    )
+    assert host.asked == []
+
+
+async def test_write_config_asks_then_writes_the_file(
+    console: ConsoleTools, host: Host, linear: list[str]
+) -> None:
+    verdict = await console.can_use_tool("mcp__console__write_config", CONFIG, ASK)
+    assert isinstance(verdict, PermissionResultAllow)
+    assert host.asked == [
+        (
+            "Write the project config",
+            "Write .buildbananas/config.toml? Team Platform, project Payments. "
+            "Statuses: new Todo, working In Progress, gate In Review, done Done, "
+            "canceled Canceled. It is new. Platform has no stage: build, "
+            "stage: verify label yet. Restart buildbananas to use it.",
+        )
+    ]
+
+    text, error = await call(console, "write_config", **CONFIG)
+
+    assert not error
+    assert text.startswith("Wrote .buildbananas/config.toml. Restarting")
+    assert read_workflow(host.repo) == Workflow(**CONFIG)
+    await console.can_use_tool("mcp__console__write_config", CONFIG, ASK)
+    assert "It replaces the one there." in host.asked[-1][1]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"gate": "Review"}, "Not written: Platform has no status Review (for gate)"),
+        ({"team": "Nope"}, "Not written: Expected one Linear team named Nope"),
+        ({"project": " ", "done": ""}, "Not written: write_config needs project, done"),
+    ],
+)
+async def test_write_config_refuses_names_linear_does_not_have(
+    console: ConsoleTools,
+    host: Host,
+    linear: list[str],
+    change: dict,
+    message: str,
+) -> None:
+    verdict = await console.can_use_tool(
+        "mcp__console__write_config", {**CONFIG, **change}, ASK
+    )
+    assert isinstance(verdict, PermissionResultDeny)
+    assert verdict.message.startswith(message)
+    assert host.asked == []
+
+
+async def test_a_config_you_say_no_to_is_not_written(
+    console: ConsoleTools, host: Host, linear: list[str]
+) -> None:
+    host.answer = False
+    verdict = await console.can_use_tool("mcp__console__write_config", CONFIG, ASK)
+    assert isinstance(verdict, PermissionResultDeny)
+    assert verdict.message == DENIED
+    assert read_workflow(host.repo) == Workflow()
+
+
+async def test_create_stage_labels_asks_for_the_missing_ones(
+    console: ConsoleTools, host: Host, linear: list[str]
+) -> None:
+    team = {"team": "Platform"}
+    verdict = await console.can_use_tool("mcp__console__create_stage_labels", team, ASK)
+    assert isinstance(verdict, PermissionResultAllow)
+    assert host.asked == [
+        (
+            "Create stage labels",
+            "Create the labels stage: build, stage: verify in the Linear team "
+            "Platform?",
+        )
+    ]
+    assert await call(console, "create_stage_labels", **team) == (
+        "Created stage: build, stage: verify.",
+        False,
+    )
+
+    verdict = await console.can_use_tool("mcp__console__create_stage_labels", team, ASK)
+    assert isinstance(verdict, PermissionResultDeny)
+    assert verdict.message == "Platform has every stage label."
+    assert len(host.asked) == 1
+
+
+def test_setup_asks_for_linear_then_the_guides() -> None:
+    assert SETUP_REQUEST.startswith("Set up this project in two steps.\n1. Connect")
+    assert "new (a new task" in SETUP_REQUEST
+    assert "write_config" in SETUP_REQUEST
+    assert "create_stage_labels" in SETUP_REQUEST
+    assert "\n2. Write the guides" in SETUP_REQUEST
+    brief = console_context("Payments")
+    assert '"Payments"' in brief
+    assert ".buildbananas/config.toml sets the Linear team" in brief

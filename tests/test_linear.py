@@ -3,7 +3,9 @@ import re
 import pytest
 from conftest import issue
 
+from buildbananas.core import workflow as workflow_module
 from buildbananas.core.models import Issue
+from buildbananas.core.workflow import Workflow
 from buildbananas.services import linear
 
 
@@ -73,10 +75,13 @@ async def test_fetch_issues_follows_every_page(monkeypatch: pytest.MonkeyPatch) 
         ],
     )
 
-    issues = await linear.fetch_issues("key", "Agent Workflow Harness")
+    issues = await linear.fetch_issues("key", "Agent Workflow Harness", None)
 
     assert [variables["after"] for variables in sent] == [None, "c0", "c1"]
-    assert all(v["project"] == "Agent Workflow Harness" for v in sent)
+    assert all(
+        v["filter"] == {"project": {"name": {"eq": "Agent Workflow Harness"}}}
+        for v in sent
+    )
     assert [task.identifier for task in issues] == ["PRE-4", "PRE-2", "PRE-1", "PRE-3"]
     assert all(isinstance(task, Issue) for task in issues)
     assert issues[0].updated_at == "2026-12-02T10:00:00Z"
@@ -152,11 +157,13 @@ async def test_create_issue_starts_at_design_assigned_to_you(
 ) -> None:
     sent = serve_create(monkeypatch, project_refs())
 
-    identifier = await linear.create_issue("key", "Agent Workflow Harness", "Fix it")
+    identifier = await linear.create_issue(
+        "key", "Agent Workflow Harness", None, "Fix it"
+    )
 
     assert identifier == "PRE-500"
     assert sent == [
-        {"project": "Agent Workflow Harness"},
+        {"project": "Agent Workflow Harness", "teams": {}},
         {
             "input": {
                 "title": "Fix it",
@@ -184,7 +191,7 @@ async def test_create_issue_refuses_before_writing(
     sent = serve_create(monkeypatch, refs)
 
     with pytest.raises(linear.LinearError, match=message):
-        await linear.create_issue("key", "Agent Workflow Harness", "Fix it")
+        await linear.create_issue("key", "Agent Workflow Harness", None, "Fix it")
     assert len(sent) == 1
 
 
@@ -194,7 +201,7 @@ async def test_create_issue_reports_a_rejected_create(
     serve_create(monkeypatch, project_refs(), {"success": False, "issue": None})
 
     with pytest.raises(linear.LinearError, match="rejected the new task: Fix it"):
-        await linear.create_issue("key", "Agent Workflow Harness", "Fix it")
+        await linear.create_issue("key", "Agent Workflow Harness", None, "Fix it")
 
 
 def test_project_refs_bounds_every_list() -> None:
@@ -323,3 +330,176 @@ async def test_hand_on_writes_nothing_when_the_verify_label_is_missing(
     with pytest.raises(linear.LinearError, match="Missing in Linear: stage: verify"):
         await linear.hand_on("key", build, "builder", "Built it.", "verify")
     assert len(sent) == 1
+
+
+async def test_fetch_issues_keeps_to_the_configured_team(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_pages(
+        monkeypatch, [{"issues": {"nodes": [], "pageInfo": page_info(0, last=True)}}]
+    )
+    await linear.fetch_issues("key", "Payments", "Platform")
+    assert sent[0]["filter"] == {
+        "project": {"name": {"eq": "Payments"}},
+        "team": {"name": {"eq": "Platform"}},
+    }
+
+
+async def test_create_issue_uses_the_configured_team_and_new_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refs = project_refs()
+    refs["projects"]["nodes"][0]["teams"]["nodes"][0]["states"]["nodes"] = [
+        {"id": "ready", "name": "Ready"}
+    ]
+    monkeypatch.setattr(workflow_module, "_current", Workflow(new="Ready"))
+    sent = serve_create(monkeypatch, refs)
+
+    await linear.create_issue("key", "Payments", "Platform", "Fix it")
+
+    assert sent[0] == {"project": "Payments", "teams": {"name": {"eq": "Platform"}}}
+    assert sent[1]["input"]["stateId"] == "ready"
+
+
+async def test_create_issue_refuses_a_project_outside_the_team(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_create(monkeypatch, project_refs(teams=0))
+    with pytest.raises(
+        linear.LinearError, match="Payments is not in the team Platform"
+    ):
+        await linear.create_issue("key", "Payments", "Platform", "Fix it")
+    assert len(sent) == 1
+
+
+async def test_record_stop_frees_the_task_with_the_configured_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        workflow_module, "_current", Workflow(working="Doing", new="Ready")
+    )
+    calls: list[tuple[str, object]] = []
+
+    async def fetch_issue(api_key: str, identifier: str) -> Issue:
+        return issue(7, "Fix it", "build", status="Doing", status_type="started")
+
+    async def add_comment(api_key: str, task: Issue, body: str) -> None:
+        calls.append(("comment", body))
+
+    async def set_status(api_key: str, task: Issue, status: str) -> None:
+        calls.append(("status", status))
+
+    monkeypatch.setattr(linear, "fetch_issue", fetch_issue)
+    monkeypatch.setattr(linear, "add_comment", add_comment)
+    monkeypatch.setattr(linear, "set_status", set_status)
+
+    await linear.record_stop("key", "PRE-7", "stopped")
+
+    assert calls == [("comment", "**[operator]** stopped"), ("status", "Ready")]
+
+
+def team_node(labels: tuple[str, ...] = ("stage: design", "Bug")) -> dict:
+    return {
+        "id": "team-id",
+        "name": "Platform",
+        "key": "PLT",
+        "states": {
+            "nodes": [
+                {"name": "Done", "type": "completed", "position": 3},
+                {"name": "Todo", "type": "unstarted", "position": 1},
+                {"name": "In Progress", "type": "started", "position": 2},
+            ]
+        },
+        "labels": {"nodes": [{"name": name} for name in labels]},
+        "projects": {
+            "nodes": [{"name": "Payments"}],
+            "pageInfo": {"hasNextPage": True},
+        },
+    }
+
+
+def serve_setup(
+    monkeypatch: pytest.MonkeyPatch,
+    teams: list[dict],
+    project_teams: tuple[str, ...] = ("Platform",),
+    label_answers: tuple[bool, ...] = (True, True, True),
+) -> list[tuple[str, dict]]:
+    sent: list[tuple[str, dict]] = []
+    answers = iter(label_answers)
+
+    async def graphql(api_key: str, query: str, variables: dict) -> dict:
+        sent.append((query, variables))
+        if query == linear.TEAM_QUERY:
+            return {"teams": {"nodes": teams}}
+        if query == linear.PROJECT_TEAMS_QUERY:
+            nodes = [{"teams": {"nodes": [{"name": n} for n in project_teams]}}]
+            return {"projects": {"nodes": nodes}}
+        assert query == linear.LABEL_MUTATION
+        return {"issueLabelCreate": {"success": next(answers)}}
+
+    monkeypatch.setattr(linear, "graphql", graphql)
+    return sent
+
+
+async def test_fetch_team_lists_statuses_in_linears_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve_setup(monkeypatch, [team_node()])
+    team = await linear.fetch_team("key", "Platform")
+    assert list(team.states.items()) == [
+        ("Todo", "unstarted"),
+        ("In Progress", "started"),
+        ("Done", "completed"),
+    ]
+    assert team.projects == ("Payments",)
+    assert team.more_projects
+    assert team.missing_stage_labels() == ["stage: build", "stage: verify"]
+
+
+async def test_fetch_team_needs_exactly_one_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve_setup(monkeypatch, [])
+    with pytest.raises(linear.LinearError, match="one Linear team named Nope, found 0"):
+        await linear.fetch_team("key", "Nope")
+
+
+async def test_check_workflow_reports_every_problem(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve_setup(monkeypatch, [team_node()], project_teams=("Other",))
+    chosen = Workflow(team="Platform", project="Payments", gate="In Review")
+    with pytest.raises(linear.LinearError) as raised:
+        await linear.check_workflow("key", chosen)
+    assert str(raised.value) == (
+        "the project Payments is not in Platform; "
+        "Platform has no status In Review (for gate); "
+        "Platform has no status Canceled (for canceled)"
+    )
+
+
+async def test_create_stage_labels_creates_only_the_missing_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_setup(monkeypatch, [team_node()])
+    assert await linear.create_stage_labels("key", "Platform") == [
+        "stage: build",
+        "stage: verify",
+    ]
+    assert [
+        variables for query, variables in sent if query == linear.LABEL_MUTATION
+    ] == [
+        {"input": {"name": "stage: build", "teamId": "team-id"}},
+        {"input": {"name": "stage: verify", "teamId": "team-id"}},
+    ]
+
+
+async def test_a_rejected_label_says_what_was_created(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve_setup(monkeypatch, [team_node()], label_answers=(True, False))
+    with pytest.raises(
+        linear.LinearError,
+        match=r"^Linear rejected the label stage: verify after creating stage: build$",
+    ):
+        await linear.create_stage_labels("key", "Platform")

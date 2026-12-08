@@ -4,7 +4,6 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-DEFAULT_PROJECT = "Agent Workflow Harness"
 DEFAULT_MAX_AGENTS = 3
 DEFAULT_STALL_MINUTES = 10
 
@@ -16,7 +15,6 @@ class SettingsError(Exception):
 @dataclass(frozen=True)
 class Settings:
     api_key: str
-    project: str
     repo: str | None
     max_agents: int
     stall_minutes: int
@@ -33,7 +31,6 @@ def read_settings(env: Mapping[str, str]) -> Settings:
         )
     return Settings(
         api_key=api_key,
-        project=env.get("BUILDBANANAS_PROJECT", DEFAULT_PROJECT),
         repo=env.get("BUILDBANANAS_REPO"),
         max_agents=_positive_int(env, "BUILDBANANAS_MAX_AGENTS", DEFAULT_MAX_AGENTS),
         stall_minutes=_positive_int(

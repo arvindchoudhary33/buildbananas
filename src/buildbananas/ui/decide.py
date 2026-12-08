@@ -19,8 +19,6 @@ from buildbananas.core.build_report import (
 from buildbananas.core.commands import has_stage_chat
 from buildbananas.core.jobs import DIED, Job, context_text, duration
 from buildbananas.core.models import (
-    DONE_STATUS,
-    GATE_STATUS,
     STAGES,
     Comment,
     Issue,
@@ -28,6 +26,7 @@ from buildbananas.core.models import (
     role_of,
     sent_back_to,
 )
+from buildbananas.core.workflow import workflow
 from buildbananas.services.runner import DESIGN_SECTIONS
 from buildbananas.ui.board_rows import short_age, stage_name
 
@@ -120,7 +119,7 @@ def card(
         return failed_card(job, now)
     if issue.closed:
         return Card(issue.status, "muted", text=first_paragraph(issue.description))
-    if issue.status == GATE_STATUS:
+    if issue.status == workflow().gate:
         return gate_card(issue, comments, problem)
     return ready_card(issue)
 
@@ -246,7 +245,7 @@ def gate_actions(issue: Issue) -> tuple[tuple[str, str], ...]:
     stage = issue.stage
     position = STAGES.index(stage) + 1 if stage in STAGES else 0
     if position == len(STAGES):
-        actions = [("approve", f"approve → {DONE_STATUS}")]
+        actions = [("approve", f"approve → {workflow().done}")]
     elif position:
         actions = [("approve", f"approve → {STAGES[position]}")]
     else:

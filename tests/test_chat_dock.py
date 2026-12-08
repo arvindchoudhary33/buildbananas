@@ -1188,7 +1188,7 @@ def app_console_tools(app: BuildBananasApp, chats: Chats):
     from buildbananas.ui.app import ConsoleHost
 
     assert app.repo is not None
-    return console_tools(ConsoleHost(app), app.commands, app.repo).tools
+    return console_tools(ConsoleHost(app), app.commands, app.repo, app.api_key).tools
 
 
 async def test_a_console_question_waits_while_typing(chat_app, chats: Chats) -> None:
@@ -1250,7 +1250,9 @@ async def test_the_console_creates_and_closes_tasks(
 ) -> None:
     sent: list[tuple[str, str]] = []
 
-    async def create_issue(api_key: str, project: str, title: str) -> str:
+    async def create_issue(
+        api_key: str, project: str, team: str | None, title: str
+    ) -> str:
         sent.append(("create", title))
         return "PRE-500"
 

@@ -283,7 +283,9 @@ async def test_reject_note_is_its_own_confirm(
 def record_creates(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     sent: list[tuple[str, str]] = []
 
-    async def create_issue(api_key: str, project: str, title: str) -> str:
+    async def create_issue(
+        api_key: str, project: str, team: str | None, title: str
+    ) -> str:
         sent.append((project, title))
         return "PRE-500"
 
@@ -324,7 +326,9 @@ def serve_new_task(monkeypatch: pytest.MonkeyPatch) -> list[Issue]:
     """Linear's tasks, where a created task shows up on the next fetch."""
     tasks = list(SAMPLE)
 
-    async def create_issue(api_key: str, project: str, title: str) -> str:
+    async def create_issue(
+        api_key: str, project: str, team: str | None, title: str
+    ) -> str:
         tasks.append(issue(500, title, "design", updated_at="2025-12-02T10:05:00Z"))
         return "PRE-500"
 
@@ -1453,7 +1457,7 @@ async def test_load_failure_is_shown_in_the_detail(
 ) -> None:
     app = make_app()
 
-    async def fetch_issues(api_key: str, project: str) -> list[Issue]:
+    async def fetch_issues(api_key: str, project: str, team: str | None) -> list[Issue]:
         raise app_module.LinearError("Could not reach Linear: offline")
 
     monkeypatch.setattr(app_module, "fetch_issues", fetch_issues)
