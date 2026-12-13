@@ -468,6 +468,12 @@ mutation Label($input: IssueLabelCreateInput!) {
 }
 """
 
+PROJECT_MUTATION = """
+mutation Project($input: ProjectCreateInput!) {
+  projectCreate(input: $input) { success }
+}
+"""
+
 
 @dataclass(frozen=True)
 class Team:
@@ -545,3 +551,23 @@ async def create_stage_labels(api_key: str, team_name: str) -> list[str]:
             raise LinearError(f"Linear rejected the label {name}{done}")
         created.append(name)
     return created
+
+
+async def project_exists(api_key: str, name: str) -> bool:
+    data = await graphql(api_key, PROJECT_TEAMS_QUERY, {"project": name})
+    return bool(data["projects"]["nodes"])
+
+
+async def create_project(api_key: str, team_name: str, name: str) -> None:
+    """Create a project in the team. The config finds a project by its name, so a
+    name already taken anywhere is refused."""
+    if not name:
+        raise LinearError("The project needs a name")
+    team = await fetch_team(api_key, team_name)
+    if await project_exists(api_key, name):
+        raise LinearError(f"A project named {name} already exists")
+    result = await graphql(
+        api_key, PROJECT_MUTATION, {"input": {"name": name, "teamIds": [team.id]}}
+    )
+    if not result["projectCreate"]["success"]:
+        raise LinearError(f"Linear rejected the project {name}")

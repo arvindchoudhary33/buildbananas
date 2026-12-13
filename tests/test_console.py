@@ -340,7 +340,8 @@ CONFIG = {
 
 @pytest.fixture
 def linear(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Fakes Linear for the setup tools; returns the labels they created."""
+    """Fakes Linear for the setup tools; returns the labels and projects they
+    created."""
     created: list[str] = []
 
     async def fetch_teams(api_key: str) -> list[tuple[str, str]]:
@@ -361,7 +362,21 @@ def linear(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         created.extend(missing)
         return missing
 
-    for fake in (fetch_teams, fetch_team, check_workflow, create_stage_labels):
+    async def project_exists(api_key: str, name: str) -> bool:
+        return name in (*PLATFORM.projects, *created)
+
+    async def create_project(api_key: str, team: str, name: str) -> None:
+        await fetch_team(api_key, team)
+        created.append(name)
+
+    for fake in (
+        fetch_teams,
+        fetch_team,
+        check_workflow,
+        create_stage_labels,
+        project_exists,
+        create_project,
+    ):
         monkeypatch.setattr(console_module, fake.__name__, fake)
     return created
 
@@ -473,11 +488,61 @@ async def test_create_stage_labels_asks_for_the_missing_ones(
     assert len(host.asked) == 1
 
 
+async def test_create_project_asks_first(
+    console: ConsoleTools, host: Host, linear: list[str]
+) -> None:
+    project = {"team": "Platform", "project": "Checkout"}
+    verdict = await console.can_use_tool("mcp__console__create_project", project, ASK)
+    assert isinstance(verdict, PermissionResultAllow)
+    assert host.asked == [
+        ("Create a project", "Create the Linear project Checkout in the team Platform?")
+    ]
+    assert await call(console, "create_project", **project) == (
+        "Created the project Checkout in Platform.",
+        False,
+    )
+
+    verdict = await console.can_use_tool("mcp__console__create_project", project, ASK)
+    assert isinstance(verdict, PermissionResultDeny)
+    assert verdict.message == "A project named Checkout already exists: use it."
+    assert len(host.asked) == 1
+
+
+async def test_a_project_you_say_no_to_is_not_created(
+    console: ConsoleTools, host: Host, linear: list[str]
+) -> None:
+    host.answer = False
+    project = {"team": "Platform", "project": "Checkout"}
+    verdict = await console.can_use_tool("mcp__console__create_project", project, ASK)
+    assert isinstance(verdict, PermissionResultDeny)
+    assert verdict.message == DENIED
+    assert linear == []
+
+
+async def test_create_project_needs_a_name_and_a_real_team(
+    console: ConsoleTools, host: Host, linear: list[str]
+) -> None:
+    for project, message in (
+        ({"team": "Platform", "project": " "}, "The project needs a name."),
+        (
+            {"team": "Nope", "project": "Checkout"},
+            "Expected one Linear team named Nope, found 0",
+        ),
+    ):
+        verdict = await console.can_use_tool(
+            "mcp__console__create_project", project, ASK
+        )
+        assert isinstance(verdict, PermissionResultDeny)
+        assert verdict.message == message
+    assert host.asked == []
+
+
 def test_setup_asks_for_linear_then_the_guides() -> None:
     assert SETUP_REQUEST.startswith("Set up this project in two steps.\n1. Connect")
     assert "new (a new task" in SETUP_REQUEST
     assert "write_config" in SETUP_REQUEST
     assert "create_stage_labels" in SETUP_REQUEST
+    assert "create it with create_project" in SETUP_REQUEST
     assert "\n2. Write the guides" in SETUP_REQUEST
     brief = console_context("Payments")
     assert '"Payments"' in brief

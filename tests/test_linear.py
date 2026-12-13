@@ -421,6 +421,8 @@ def serve_setup(
     teams: list[dict],
     project_teams: tuple[str, ...] = ("Platform",),
     label_answers: tuple[bool, ...] = (True, True, True),
+    project_found: bool = True,
+    project_created: bool = True,
 ) -> list[tuple[str, dict]]:
     sent: list[tuple[str, dict]] = []
     answers = iter(label_answers)
@@ -431,7 +433,9 @@ def serve_setup(
             return {"teams": {"nodes": teams}}
         if query == linear.PROJECT_TEAMS_QUERY:
             nodes = [{"teams": {"nodes": [{"name": n} for n in project_teams]}}]
-            return {"projects": {"nodes": nodes}}
+            return {"projects": {"nodes": nodes if project_found else []}}
+        if query == linear.PROJECT_MUTATION:
+            return {"projectCreate": {"success": project_created}}
         assert query == linear.LABEL_MUTATION
         return {"issueLabelCreate": {"success": next(answers)}}
 
@@ -501,3 +505,32 @@ async def test_a_rejected_label_says_what_was_created(
         match=r"^Linear rejected the label stage: verify after creating stage: build$",
     ):
         await linear.create_stage_labels("key", "Platform")
+
+
+async def test_create_project_puts_it_in_the_team(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_setup(monkeypatch, [team_node()], project_found=False)
+    await linear.create_project("key", "Platform", "Checkout")
+    assert [v for q, v in sent if q == linear.PROJECT_MUTATION] == [
+        {"input": {"name": "Checkout", "teamIds": ["team-id"]}}
+    ]
+
+
+async def test_create_project_refuses_a_name_already_taken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_setup(monkeypatch, [team_node()])
+    with pytest.raises(
+        linear.LinearError, match=r"^A project named Payments already exists$"
+    ):
+        await linear.create_project("key", "Platform", "Payments")
+    assert linear.PROJECT_MUTATION not in [query for query, _ in sent]
+
+
+async def test_a_rejected_project_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    serve_setup(monkeypatch, [team_node()], project_found=False, project_created=False)
+    with pytest.raises(
+        linear.LinearError, match=r"^Linear rejected the project Checkout$"
+    ):
+        await linear.create_project("key", "Platform", "Checkout")

@@ -41,9 +41,11 @@ from buildbananas.services.guides import (
 from buildbananas.services.linear import (
     LinearError,
     check_workflow,
+    create_project,
     create_stage_labels,
     fetch_team,
     fetch_teams,
+    project_exists,
 )
 
 SERVER = "console"
@@ -52,9 +54,10 @@ FILE_TOOLS = ("Read", "Grep", "Glob")
 WRITE_GUIDE = "write_guide"
 WRITE_CONFIG = "write_config"
 CREATE_STAGE_LABELS = "create_stage_labels"
+CREATE_PROJECT = "create_project"
 # What `:setup` puts in the console's input, for the user to change and send.
 SETUP_REQUEST = f"""Set up this project in two steps.
-1. Connect Linear. Find the teams with linear_teams and look at a team with linear_team. Ask me which team and project to use, then propose which of the team's statuses each workflow status maps to: {", ".join(f"{role} ({what})" for role, what in STATUS_ROLES.items())}. Write {CONFIG_FILE} with write_config once I agree. If the team lacks stage labels, offer to create them with create_stage_labels.
+1. Connect Linear. Find the teams with linear_teams and look at a team with linear_team. Ask me which team and project to use; if I want a new project, create it with create_project. Then propose which of the team's statuses each workflow status maps to: {", ".join(f"{role} ({what})" for role, what in STATUS_ROLES.items())}. Write {CONFIG_FILE} with write_config once I agree. If the team lacks stage labels, offer to create them with create_stage_labels.
 2. Write the guides for the designer, builder and verifier. Read the repository first: its layout, docs, config, conventions and tests. Then show me each guide, and write it with write_guide once I agree.
 - Designer: the folder structure, where things belong, how the project designs code and APIs, and the conventions a design must follow.
 - Builder: how code is written here: patterns, shared utilities to reuse, limits such as file size, naming, comments, and the checks to run before handing off.
@@ -66,7 +69,7 @@ DENIED = "The user said no. Do not try it again unless they ask."
 CONSOLE_BRIEF = """You are the console of a staged workflow on the Linear project "{project}": tasks move through design, build and verify, with agents doing each stage and the user approving each step.
 The user asks about the tasks and asks you to act on them. Look with list_tasks, show_task and show_log, and the repository with Read, Grep and Glob. Act with run, stop, approve, reject, comment, new_task and close_task.
 Each role has a guide to this project in {guides}/<role>.md ({roles}), which its agent follows. Read them with Read; write one with write_guide when the user asks.
-{config} sets the Linear team, project and statuses. Look at Linear with linear_teams and linear_team; write the file with write_config, and add missing stage labels with create_stage_labels, when the user asks.
+{config} sets the Linear team, project and statuses. Look at Linear with linear_teams and linear_team; write the file with write_config, create a project with create_project, and add missing stage labels with create_stage_labels, when the user asks.
 Every action asks the user first. If they say no, accept it. Comments and notes you write are posted as the user's, tagged as written by the console: write them the way the user would want them posted.
 Keep replies short, in markdown."""
 
@@ -269,6 +272,14 @@ def console_tools(
             return _error(str(error))
         return _text(f"Created {', '.join(created)}." if created else "None missing.")
 
+    async def create_project_tool(args: dict[str, Any]) -> ToolResult:
+        team, project = _team_and_project(args)
+        try:
+            await create_project(api_key, team, project)
+        except LinearError as error:
+            return _error(str(error))
+        return _text(f"Created the project {project} in {team}.")
+
     reads.extend(
         [
             tool("linear_teams", "List the Linear teams: name and key", {})(
@@ -298,6 +309,11 @@ def console_tools(
             {"team": str},
         )(create_stage_labels_tool),
         tool(
+            CREATE_PROJECT,
+            "Create a Linear project in a team",
+            {"team": str, "project": str},
+        )(create_project_tool),
+        tool(
             WRITE_GUIDE,
             f"Write a role's guide to this project ({', '.join(GUIDE_ROLES)}), "
             f"replacing {GUIDES_FOLDER}/<role>.md: markdown its agent follows",
@@ -324,6 +340,8 @@ def console_tools(
             return await ask_to_write_config(tool_input)
         if name == f"{TOOL_PREFIX}{CREATE_STAGE_LABELS}":
             return await ask_to_create_stage_labels(tool_input)
+        if name == f"{TOOL_PREFIX}{CREATE_PROJECT}":
+            return await ask_to_create_project(tool_input)
         action = ACTIONS.get(name.removeprefix(TOOL_PREFIX))
         if action is None or not name.startswith(TOOL_PREFIX):
             return PermissionResultDeny(message=f"The console cannot use {name}.")
@@ -403,6 +421,23 @@ def console_tools(
             return PermissionResultAllow()
         return PermissionResultDeny(message=DENIED)
 
+    async def ask_to_create_project(tool_input: Mapping[str, Any]) -> PermissionResult:
+        team_name, project = _team_and_project(tool_input)
+        if not project:
+            return PermissionResultDeny(message="The project needs a name.")
+        try:
+            team = await fetch_team(api_key, team_name)
+            if await project_exists(api_key, project):
+                return PermissionResultDeny(
+                    message=f"A project named {project} already exists: use it."
+                )
+        except LinearError as error:
+            return PermissionResultDeny(message=str(error))
+        question = f"Create the Linear project {project} in the team {team.name}?"
+        if await host.ask("Create a project", question):
+            return PermissionResultAllow()
+        return PermissionResultDeny(message=DENIED)
+
     return ConsoleTools(server, can_use_tool, {t.name: t for t in (*reads, *writes)})
 
 
@@ -414,6 +449,10 @@ def _chosen(args: Mapping[str, Any]) -> Workflow:
     if missing := [key for key, name in names.items() if not name]:
         raise ConfigError(f"write_config needs {', '.join(missing)}")
     return Workflow(**names)
+
+
+def _team_and_project(args: Mapping[str, Any]) -> tuple[str, str]:
+    return str(args.get("team") or "").strip(), str(args.get("project") or "").strip()
 
 
 def _role(args: Mapping[str, Any]) -> str:
