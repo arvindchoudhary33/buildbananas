@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -38,7 +38,7 @@ from buildbananas.core.commands import (
     resolve,
     run_steps,
 )
-from buildbananas.core.jobs import DIED, STOPPED, Job, describe, stop_note, superseded
+from buildbananas.core.jobs import STOPPED, Job, describe
 from buildbananas.core.models import (
     CONSOLE_TAG,
     OPERATOR_TAG,
@@ -65,17 +65,13 @@ from buildbananas.services.console import (
 )
 from buildbananas.services.jobs import (
     JobControlError,
-    read_jobs,
-    settle_death,
     start_job,
 )
 from buildbananas.services.linear import (
     LinearError,
     add_comment,
     close_client,
-    fetch_issue,
     finish_stage,
-    record_stop,
 )
 from buildbananas.services.steer import JobSteer
 from buildbananas.services.tasks import TaskService, Work
@@ -92,7 +88,15 @@ from buildbananas.state import job_files
 from buildbananas.state import view as view_files
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import project_folder
-from buildbananas.state.store import Event, Filter, Notice, SelectionChanged, Store
+from buildbananas.state.store import (
+    Event,
+    Filter,
+    JobChanged,
+    JobEnded,
+    Notice,
+    SelectionChanged,
+    Store,
+)
 from buildbananas.state.view import View, load_view, save_view
 from buildbananas.ui import vim
 from buildbananas.ui.board_rows import DONE, TaskRow
@@ -281,22 +285,13 @@ class BuildBananasApp(App):
             self.store,
             Cache(project_folder(cache_root or cache_files.default_root(), project)),
             self.jobs_root,
+            stall_minutes,
             self.spawn,
-            self.poll_jobs,
         )
-        self.stall_minutes = stall_minutes
         self.chat_budget_usd = chat_budget_usd
         self.chat_dock = ChatDock(id=CHAT)
-        self.polling = False
-        self.poll_warned = False
         # The step waiting for the final the chat of that generation writes.
         self._final_waiter: tuple[int, asyncio.Future[str | None]] | None = None
-        self.notified: dict[str, float] = {}
-        # Where the selected task's log was read up to: task, job run, offset.
-        self.log_read: tuple[str, float, int] | None = None
-        # The job poll and a new selection both read it: one at a time, or both
-        # would read from the same offset and add its events twice.
-        self.log_lock = asyncio.Lock()
         self.keymap_path = keymap_path or default_path()
         bindings, self.keymap_errors = load_keymap(
             default_bindings(COMMANDS), self.keymap_path
@@ -485,8 +480,8 @@ class BuildBananasApp(App):
         self.action_refresh()
         # On a widget, not the app: an app timer outlives the widgets at shutdown.
         self.board.set_interval(VIEW_SAVE_INTERVAL, self.save_view)
-        self.poll_jobs()
-        self.board.set_interval(JOB_POLL_INTERVAL, self.poll_jobs)
+        self.tasks.poll_jobs()
+        self.board.set_interval(JOB_POLL_INTERVAL, self.tasks.poll_jobs)
 
     def exit(self, *args, **kwargs) -> None:
         self.save_view()
@@ -1126,120 +1121,17 @@ class BuildBananasApp(App):
         # `s` is refused without a repo, so it is set here.
         assert self.repo is not None
         warning = await start_job(self.jobs_root, self.repo, issue)
-        self.poll_jobs()
+        self.tasks.poll_jobs()
         return warning
 
     def action_cancel(self) -> None:
         issue = self.highlighted_issue()
         if issue:
             self.run_worker(
-                self.stop_agent(issue.identifier, "cancelled"),
+                self.tasks.stop_and_tell(issue.identifier, "cancelled"),
                 group=f"agent-{issue.identifier}",
                 exit_on_error=False,
             )
-
-    async def stop_agent(self, identifier: str, reason: str) -> None:
-        try:
-            self.notify(await self.tasks.stop(identifier, reason))
-        except JobControlError as error:
-            self.notify(str(error), severity="error")
-
-    def poll_jobs(self) -> None:
-        if not self.polling:
-            self.polling = True
-            self.run_worker(self.load_jobs(), group="jobs", exit_on_error=False)
-
-    async def load_jobs(self) -> None:
-        # One poll at a time, or two could announce the same ending.
-        try:
-            jobs = await self.settle_deaths(
-                await read_jobs(self.jobs_root, self.stall_minutes)
-            )
-            self.store.set_jobs(jobs)
-            await self.follow_log()
-            await self.end_steering(jobs)
-            self.tasks.stopping &= {i for i, job in jobs.items() if job.active}
-            await self.reconcile(jobs)
-            await self.announce(jobs)
-        except JobControlError as error:
-            if not self.poll_warned:
-                self.poll_warned = True
-                self.notify(str(error), severity="error")
-        finally:
-            self.polling = False
-
-    async def settle_deaths(self, jobs: dict[str, Job]) -> dict[str, Job]:
-        """A dead job cannot record its own ending, so the TUI does, once."""
-        settled = dict(jobs)
-        for identifier, job in jobs.items():
-            if job.error == DIED and job.state.state != "failed":
-                settled[identifier] = dead = await settle_death(self.jobs_root, job)
-                self.run_worker(
-                    self.record_death(dead),
-                    group=f"agent-{identifier}",
-                    exit_on_error=False,
-                )
-        return settled
-
-    async def record_death(self, job: Job) -> None:
-        identifier = job.state.identifier
-        try:
-            await record_stop(
-                self.api_key, self.workflow, identifier, stop_note(job.state, DIED)
-            )
-        except LinearError as error:
-            self.notify(
-                f"Could not record in Linear that the agent on {identifier} died: {error}",
-                severity="error",
-            )
-            return
-        self.tasks.refresh()
-        issue = self.store.issues.get(identifier)
-        if issue:
-            self.tasks.reload_comments(issue)
-
-    async def reconcile(self, jobs: dict[str, Job]) -> None:
-        # Cached issues can be hours old, so only Linear's answer may stop a job.
-        if self.store.sync.source != "live":
-            return
-        for identifier, job in jobs.items():
-            if identifier in self.tasks.stopping:
-                continue
-            if not superseded(job, self.store.issues.get(identifier)):
-                continue
-            # The board refreshes only after your own actions, so a task changed
-            # elsewhere looks moved on: ask Linear before stopping its job.
-            try:
-                issue = await fetch_issue(self.api_key, identifier)
-            except LinearError:
-                continue
-            if reason := superseded(job, issue):
-                await self.stop_agent(identifier, reason)
-            else:
-                self.tasks.refresh()
-
-    async def announce(self, jobs: dict[str, Job]) -> None:
-        """Tell once how each job ended, including jobs that ended while the TUI was closed."""
-        for identifier, job in jobs.items():
-            finished_at = job.state.finished_at
-            if finished_at is None or self.notified.get(identifier) == finished_at:
-                continue
-            told = await asyncio.to_thread(
-                job_files.load_notified, self.jobs_root, identifier
-            )
-            self.notified[identifier] = finished_at
-            if told == finished_at:
-                continue
-            self.tasks.write_file(
-                partial(
-                    job_files.save_notified, self.jobs_root, identifier, finished_at
-                )
-            )
-            self.notify_ended(job)
-            issue = self.store.issues.get(identifier)
-            self.tasks.refresh()
-            if issue:
-                self.tasks.reload_comments(issue)
 
     def notify_ended(self, job: Job) -> None:
         state = job.state
@@ -1425,12 +1317,14 @@ class BuildBananasApp(App):
         )
         if dock.attach(generation, session):
             await session.start()
+            # A job that ended before the chat attached sends no change to end it.
+            await self.end_steering()
 
-    async def end_steering(self, jobs: Mapping[str, Job]) -> None:
+    async def end_steering(self) -> None:
         dock = self.chat_dock
         session = dock.session
         if isinstance(session, JobSteer) and dock.identifier:
-            job = jobs.get(dock.identifier)
+            job = self.store.jobs.get(dock.identifier)
             if job is None or not job.active:
                 await session.finish(job)
                 dock.refresh_header()
@@ -1811,48 +1705,25 @@ class BuildBananasApp(App):
             self.close_chat()
         return done
 
-    def spawn(self, work: Work, group: str, exclusive: bool) -> None:
-        self.run_worker(work, group=group, exclusive=exclusive)
+    def spawn(
+        self, work: Work, group: str, *, exclusive: bool = False, fatal: bool = True
+    ) -> None:
+        self.run_worker(work, group=group, exclusive=exclusive, exit_on_error=fatal)
 
     def on_store(self, event: Event) -> None:
         if isinstance(event, Notice):
             self.notify(event.text, severity=event.severity)
+        elif isinstance(event, JobEnded):
+            self.notify_ended(event.job)
+        elif isinstance(event, JobChanged):
+            if event.identifier == self.chat_dock.identifier:
+                self.run_worker(self.end_steering, exit_on_error=False)
         elif isinstance(event, SelectionChanged):
             self.refresh_status_line()
             issue = self.highlighted_issue()
             if issue:
                 self.tasks.reload_comments(issue, "discussion")
-                self.run_worker(self.follow_log(), group="log", exclusive=True)
-
-    async def follow_log(self) -> None:
-        """Read what the selected task's job wrote since the last read."""
-        async with self.log_lock:
-            await self.read_log()
-
-    async def read_log(self) -> None:
-        issue = self.highlighted_issue()
-        job = self.store.jobs.get(issue.identifier) if issue else None
-        if issue is None or job is None:
-            return
-        identifier, started_at = issue.identifier, job.state.started_at
-        read = self.log_read
-        offset = read[2] if read and read[:2] == (identifier, started_at) else 0
-        stamp = await asyncio.to_thread(
-            job_files.events_stamp, self.jobs_root, identifier
-        )
-        # A file smaller than what was read is a new run's, even if its state
-        # has not been read yet.
-        restart = offset == 0 or (stamp is not None and stamp[0] < offset)
-        if restart:
-            offset = 0
-        events, offset = await asyncio.to_thread(
-            job_files.read_events, self.jobs_root, identifier, offset
-        )
-        # The selection may have moved on while the file was read.
-        if self.store.selected != identifier:
-            return
-        self.log_read = (identifier, started_at, offset)
-        self.store.add_log(identifier, started_at, events, restart=restart)
+                self.run_worker(self.tasks.follow_log, group="log", exclusive=True)
 
 
 def stopped_at(steps: tuple[Step, ...], number: int, error: Exception) -> str:

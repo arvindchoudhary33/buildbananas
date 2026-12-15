@@ -89,7 +89,7 @@ def test_decide_a_running_agent(
     async def read_jobs(*_):
         return {"PRE-364": replace(running, activity=calls)}
 
-    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
     keys = ("right_curly_bracket", "j")
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
@@ -145,7 +145,7 @@ def test_agents_in_every_group(
     async def read_jobs(*_):
         return dict(jobs)
 
-    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app))
 
@@ -265,7 +265,7 @@ def test_steer_a_running_agent(
     async def read_jobs(*_):
         return {"PRE-364": job("PRE-364", "running")}
 
-    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
     app.tasks.repo = str(tmp_path)
     folder = job_folder(app.jobs_root, "PRE-364")
@@ -299,7 +299,7 @@ def test_the_log_of_a_build_that_ran_on_into_its_verification(
     async def read_jobs(*_):
         return {"PRE-336": done}
 
-    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
     folder = job_folder(app.jobs_root, "PRE-336")
     folder.mkdir(parents=True)

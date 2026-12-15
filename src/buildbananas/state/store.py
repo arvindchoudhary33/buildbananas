@@ -48,6 +48,13 @@ class Notice:
 
 
 @dataclass(frozen=True)
+class JobEnded:
+    """A job finished, failed or stopped, told once even across restarts."""
+
+    job: Job
+
+
+@dataclass(frozen=True)
 class LogChanged:
     identifier: str
 
@@ -83,6 +90,7 @@ Event = (
     | CommentsChanged
     | CommentsFailed
     | Notice
+    | JobEnded
     | LogChanged
     | SelectionChanged
     | SyncChanged
@@ -212,6 +220,9 @@ class Store:
 
     def notice(self, text: str, severity: Severity = "information") -> None:
         self._emit(Notice(text, severity))
+
+    def job_ended(self, job: Job) -> None:
+        self._emit(JobEnded(job))
 
     def add_log(
         self,

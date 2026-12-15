@@ -12,7 +12,7 @@ from textual.widgets import Markdown, Static
 from buildbananas.core.jobs import describe
 from buildbananas.core.models import Issue, split_discussion
 from buildbananas.core.transcript import transcript
-from buildbananas.state.store import CommentsFailed, Event, Notice, Store
+from buildbananas.state.store import CommentsFailed, Event, JobEnded, Notice, Store
 from buildbananas.ui.board_rows import (
     age,
     group_name,
@@ -121,7 +121,7 @@ class Detail(Vertical):
     def on_store(self, event: Event) -> None:
         if isinstance(event, CommentsFailed):
             self.show_problem(event.identifier, event.error)
-        elif not isinstance(event, Notice):
+        elif not isinstance(event, Notice | JobEnded):
             self.sync()
 
     @property

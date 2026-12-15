@@ -413,7 +413,7 @@ def agent_on_336(monkeypatch: pytest.MonkeyPatch, stops: bool) -> list[str]:
         return {"PRE-336": job("PRE-336", "running")} if running else {}
 
     monkeypatch.setattr(tasks_module, "cancel_job", cancel_job)
-    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     monkeypatch.setattr(tasks_module, "STOP_POLL_SECONDS", 0.01)
     return stopped
 
@@ -1943,8 +1943,8 @@ def job_on_336_at(monkeypatch: pytest.MonkeyPatch, stage: str, linear_stage: str
         return replace(cached, labels=(f"stage: {linear_stage}", "Feature"))
 
     monkeypatch.setattr(tasks_module, "cancel_job", cancel_job)
-    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
-    monkeypatch.setattr(app_module, "fetch_issue", fetch_issue)
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(tasks_module, "fetch_issue", fetch_issue)
     return stopped
 
 
@@ -1959,7 +1959,7 @@ async def test_a_job_on_a_task_changed_outside_the_tui_keeps_running(
         issues[0] = replace(issues[0], labels=("stage: build", "Feature"))
         await wait_for(pilot, lambda: "PRE-336" in app.store.busy)
         await wait_for(pilot, lambda: app.store.issues["PRE-336"].stage == "build")
-        await app.load_jobs()
+        await app.tasks.load_jobs()
         assert stopped == []
 
 
@@ -1997,7 +1997,7 @@ async def test_the_log_tab_follows_the_selected_task_job(
     async def read_jobs(root, stall_minutes: int) -> dict:
         return dict(jobs)
 
-    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
     append_events(app, "PRE-336", {"type": "stage", "stage": "design"})
     append_events(app, "PRE-336", said("Reading the repo."))
@@ -2009,11 +2009,11 @@ async def test_the_log_tab_follows_the_selected_task_job(
             "# Designer\n\nReading the repo.\n\n_The designer is working…_"
         )
         append_events(app, "PRE-336", said("Writing the design."))
-        await app.load_jobs()
+        await app.tasks.load_jobs()
         await wait_for(pilot, lambda: "Writing the design." in app.detail.content())
         assert app.detail.content().count("Reading the repo.") == 1
         jobs["PRE-336"] = job("PRE-336", "done")
-        await app.load_jobs()
+        await app.tasks.load_jobs()
         await wait_for(pilot, lambda: "finished" in app.detail.content())
         assert app.detail.content().endswith(
             "**The designer finished and posted its handoff**"
@@ -2028,7 +2028,7 @@ async def test_a_new_job_starts_the_log_over(
     async def read_jobs(root, stall_minutes: int) -> dict:
         return dict(jobs)
 
-    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
     append_events(app, "PRE-336", said("First run."))
     async with app.run_test(size=(120, 30)) as pilot:
@@ -2040,7 +2040,7 @@ async def test_a_new_job_starts_the_log_over(
         append_events(app, "PRE-336", said("Second run."))
         jobs["PRE-336"] = job("PRE-336", "running")
         jobs["PRE-336"].state.started_at = 5.0
-        await app.load_jobs()
+        await app.tasks.load_jobs()
         await wait_for(pilot, lambda: "Second run." in app.detail.content())
         assert "First run." not in app.detail.content()
 
@@ -2059,7 +2059,7 @@ async def test_the_log_opens_at_the_end_and_follows_only_from_there(
     async def read_jobs(root, stall_minutes: int) -> dict:
         return {"PRE-336": job("PRE-336", "running")}
 
-    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
     append_events(app, "PRE-336", *(said(f"Step {n}.") for n in range(40)))
     async with app.run_test(size=(120, 30)) as pilot:
@@ -2078,11 +2078,11 @@ async def test_the_log_opens_at_the_end_and_follows_only_from_there(
         assert body.max_scroll_y > 0
         assert body.scroll_y == body.max_scroll_y
         append_events(app, "PRE-336", said("Step 40."))
-        await app.load_jobs()
+        await app.tasks.load_jobs()
         await rendered("Step 40.")
         assert body.scroll_y == body.max_scroll_y
         body.scroll_to(y=3, animate=False, immediate=True)
         append_events(app, "PRE-336", said("Step 41."))
-        await app.load_jobs()
+        await app.tasks.load_jobs()
         await rendered("Step 41.")
         assert body.scroll_y == 3

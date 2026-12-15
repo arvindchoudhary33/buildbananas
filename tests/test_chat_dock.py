@@ -1373,7 +1373,7 @@ async def test_c_on_a_running_task_steers_its_agent(
     async def read_jobs(*_):
         return dict(jobs)
 
-    monkeypatch.setattr(app_module, "read_jobs", read_jobs)
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = chat_app()
     add_events(
         app,
@@ -1434,7 +1434,7 @@ async def test_c_on_a_running_task_steers_its_agent(
         )
         add_events(app, "PRE-364", {"type": "result", "total_cost_usd": 0.42})
         jobs["PRE-364"] = job("PRE-364", "done")
-        app.poll_jobs()
+        app.tasks.poll_jobs()
         await wait_for(pilot, lambda: dock.status() == "finished")
         await wait_for(pilot, lambda: len(transcript(dock)) == 9)
         assert transcript(dock)[7:] == [

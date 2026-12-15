@@ -3,17 +3,19 @@
 from pathlib import Path
 
 import pytest
-from conftest import SAMPLE, issue
+from conftest import SAMPLE, issue, job
 
+from buildbananas.core.jobs import DIED, Job
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.workflow import Workflow
 from buildbananas.services import tasks as tasks_module
+from buildbananas.services.jobs import JobControlError
 from buildbananas.services.linear import LinearError
 from buildbananas.services.tasks import TaskService, Work
 from buildbananas.services.worktree import WorktreeError
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import WriteError
-from buildbananas.state.store import CommentsFailed, Event, Notice, Store
+from buildbananas.state.store import CommentsFailed, Event, JobEnded, Notice, Store
 
 TASK = issue(1, "One", "build", "In Review", "started")
 COMMENTS = [Comment("bot", "**[builder]**\n\nBuilt it.", "2026-12-01T10:00:00Z")]
@@ -23,7 +25,9 @@ class Spawned:
     def __init__(self) -> None:
         self.work: list[tuple[Work, str, bool]] = []
 
-    def __call__(self, work: Work, group: str, exclusive: bool) -> None:
+    def __call__(
+        self, work: Work, group: str, *, exclusive: bool = False, fatal: bool = True
+    ) -> None:
         self.work.append((work, group, exclusive))
 
     @property
@@ -45,8 +49,8 @@ def service(tmp_path: Path, spawned: Spawned, repo: str | None = None) -> TaskSe
         Store(workflow),
         Cache(tmp_path / "cache"),
         tmp_path / "jobs",
+        30,
         spawned,
-        lambda: None,
     )
 
 
@@ -174,3 +178,67 @@ async def test_a_build_is_not_approved_without_a_repo_to_check(
     tasks = service(tmp_path, Spawned())
     with pytest.raises(WorktreeError, match="No repo is set"):
         await tasks.approve(TASK)
+
+
+def serve_jobs(monkeypatch: pytest.MonkeyPatch, jobs: dict[str, Job]) -> None:
+    async def read_jobs(root: Path, stall_minutes: int) -> dict[str, Job]:
+        return dict(jobs)
+
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
+
+
+async def test_a_jobs_ending_is_told_once_even_after_a_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    serve(monkeypatch, [TASK])
+    ended = job("PRE-1", "done", "build")
+    ended.state.finished_at = 5.0
+    serve_jobs(monkeypatch, {"PRE-1": ended})
+    tasks = service(tmp_path, Spawned())
+    events = heard(tasks)
+    await tasks.load_jobs()
+    await tasks.load_jobs()
+    assert [e for e in events if isinstance(e, JobEnded)] == [JobEnded(ended)]
+
+    later = service(tmp_path, Spawned())
+    events = heard(later)
+    await later.load_jobs()
+    assert not [e for e in events if isinstance(e, JobEnded)]
+
+
+async def test_a_dead_job_is_settled_and_recorded_in_linear(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    serve(monkeypatch, [TASK])
+    dead = Job(job("PRE-1", "running", "build").state, "failed", DIED)
+    serve_jobs(monkeypatch, {"PRE-1": dead})
+    recorded: list[str] = []
+
+    async def record_stop(
+        api_key: str, workflow: Workflow, identifier: str, note: str
+    ) -> None:
+        recorded.append(identifier)
+
+    monkeypatch.setattr(tasks_module, "record_stop", record_stop)
+    spawned = Spawned()
+    tasks = service(tmp_path, spawned)
+    await tasks.load_jobs()
+    assert tasks.store.jobs["PRE-1"].state.state == "failed"
+    assert ("agent-PRE-1", False) in spawned.groups
+    await spawned.run_all()
+    assert recorded == ["PRE-1"]
+
+
+async def test_a_failing_poll_warns_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def read_jobs(root: Path, stall_minutes: int) -> dict[str, Job]:
+        raise JobControlError("systemd is not answering")
+
+    monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
+    tasks = service(tmp_path, Spawned())
+    events = heard(tasks)
+    await tasks.load_jobs()
+    await tasks.load_jobs()
+    assert events == [Notice("systemd is not answering", "error")]
+    assert not tasks.polling

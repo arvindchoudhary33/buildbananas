@@ -4,7 +4,7 @@ from typing import ClassVar
 from rich.text import Text
 from textual.widgets import Static
 
-from buildbananas.state.store import Event, Filter, Notice, Store, Sync
+from buildbananas.state.store import Event, Filter, JobEnded, Notice, Store, Sync
 from buildbananas.ui.board_rows import matches, needs_you, stage_name
 
 SYNC_TICK = 30.0
@@ -89,7 +89,7 @@ class StatusLine(Static):
         self.unsubscribe()
 
     def on_store(self, event: Event) -> None:
-        if not isinstance(event, Notice):
+        if not isinstance(event, Notice | JobEnded):
             self.refresh()
 
     def show_state(self, mode: str, subject: str, pending: str) -> None:
