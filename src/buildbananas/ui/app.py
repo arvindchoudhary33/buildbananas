@@ -65,7 +65,6 @@ from buildbananas.services.console import (
 )
 from buildbananas.services.jobs import (
     JobControlError,
-    cancel_job,
     read_jobs,
     settle_death,
     start_job,
@@ -73,23 +72,17 @@ from buildbananas.services.jobs import (
 from buildbananas.services.linear import (
     LinearError,
     add_comment,
-    approve,
     close_client,
-    create_issue,
-    fetch_comments,
     fetch_issue,
-    fetch_issues,
     finish_stage,
     record_stop,
-    reject,
-    set_status,
 )
 from buildbananas.services.steer import JobSteer
+from buildbananas.services.tasks import TaskService, Work
 from buildbananas.services.worktree import (
     NoChangesError,
     WorktreeError,
     changes_between,
-    check_handoff,
     ensure_worktree,
     handoff_text,
     worktree_tree,
@@ -98,8 +91,8 @@ from buildbananas.state import cache as cache_files
 from buildbananas.state import job_files
 from buildbananas.state import view as view_files
 from buildbananas.state.cache import Cache
-from buildbananas.state.files import WriteError, project_folder
-from buildbananas.state.store import Event, Filter, SelectionChanged, Store
+from buildbananas.state.files import project_folder
+from buildbananas.state.store import Event, Filter, Notice, SelectionChanged, Store
 from buildbananas.state.view import View, load_view, save_view
 from buildbananas.ui import vim
 from buildbananas.ui.board_rows import DONE, TaskRow
@@ -131,18 +124,11 @@ PENDING_TIMEOUT = 2.5
 NARROW_WIDTH = 100
 VIEW_SAVE_INTERVAL = 2.0
 JOB_POLL_INTERVAL = 2.0
-# A job gets TimeoutStopSec (60s) to stop, then a few seconds to record it.
-STOP_WAIT_SECONDS = 90.0
-STOP_POLL_SECONDS = 0.5
 CTRL_BRACKET = "ctrl+left_square_bracket"
 PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body", CHAT: "#chat-input"}
 
 Handler = Callable[[int | None, str | None], None]
 CANCELLED = "Nothing changed"
-VERIFIED_CHANGED = (
-    "The worktree of {identifier} changed since it was verified: send it back to "
-    "build with x"
-)
 NO_FOLDS = "Nothing to fold in the chat"
 
 
@@ -189,7 +175,7 @@ class ConsoleHost:
         if cached is not None:
             return tuple(cached)
         try:
-            return tuple(await self.app.fetch_comments(issue))
+            return tuple(await self.app.tasks.fetch_comments(issue))
         except LinearError as error:
             raise ConsoleActionError(str(error)) from error
 
@@ -217,13 +203,15 @@ class ConsoleHost:
                 done, warning = await app.ran(issue)
                 done = f"{done}. {warning}" if warning else done
             elif command == "cancel":
-                done = await app.stopped(issue.identifier, "stopped from the console")
+                done = await app.tasks.stop(
+                    issue.identifier, "stopped from the console"
+                )
             elif command == "approve":
-                done = await app.approved(issue)
+                done = await app.tasks.approve(issue)
             elif command == "reject":
-                done = await app.rejected(issue, f"{CONSOLE_TAG} {arg}")
+                done = await app.tasks.reject(issue, f"{CONSOLE_TAG} {arg}")
             elif command == "comment":
-                done = await app.commented(issue, f"{CONSOLE_TAG} {arg}")
+                done = await app.tasks.comment(issue, f"{CONSOLE_TAG} {arg}")
             elif command == "close_task":
                 done = await app.closed(issue)
             else:
@@ -277,27 +265,30 @@ class BuildBananasApp(App):
         self.api_key = api_key
         self.workflow = workflow
         project = workflow.project
-        self.repo = repo
         # The board is titled after the folder you work in, not the Linear project.
         self.folder = folder
         self.store = Store(workflow)
-        self.cache = Cache(
-            project_folder(cache_root or cache_files.default_root(), project)
-        )
         self.view_folder = project_folder(
             state_root or view_files.default_root(), project
         )
         self.saved_view: View | None = None
-        self.write_warned = False
         # Jobs share the state root with the view, outside any project folder.
         self.jobs_root = state_root or job_files.default_root()
+        self.tasks = TaskService(
+            api_key,
+            workflow,
+            repo,
+            self.store,
+            Cache(project_folder(cache_root or cache_files.default_root(), project)),
+            self.jobs_root,
+            self.spawn,
+            self.poll_jobs,
+        )
         self.stall_minutes = stall_minutes
         self.chat_budget_usd = chat_budget_usd
         self.chat_dock = ChatDock(id=CHAT)
         self.polling = False
         self.poll_warned = False
-        self.stopping: set[str] = set()
-        self.finishing: set[str] = set()
         # The step waiting for the final the chat of that generation writes.
         self._final_waiter: tuple[int, asyncio.Future[str | None]] | None = None
         self.notified: dict[str, float] = {}
@@ -456,6 +447,10 @@ class BuildBananasApp(App):
         self.query_one(ToastBar).show(message, severity)
 
     @property
+    def repo(self) -> str | None:
+        return self.tasks.repo
+
+    @property
     def board(self) -> Board:
         return self.query_one(Board)
 
@@ -486,7 +481,7 @@ class BuildBananasApp(App):
         self.narrow = self.size.width < NARROW_WIDTH
         self.restore_view()
         self.apply_zoom()
-        self.load_cache()
+        self.tasks.load_cache()
         self.action_refresh()
         # On a widget, not the app: an app timer outlives the widgets at shutdown.
         self.board.set_interval(VIEW_SAVE_INTERVAL, self.save_view)
@@ -534,7 +529,7 @@ class BuildBananasApp(App):
         view = self.current_view()
         if view != self.saved_view:
             self.saved_view = view
-            self.write_file(lambda: save_view(self.view_folder, view))
+            self.tasks.write_file(lambda: save_view(self.view_folder, view))
 
     def on_resize(self, event: events.Resize) -> None:
         narrow = event.size.width < NARROW_WIDTH
@@ -637,7 +632,7 @@ class BuildBananasApp(App):
             final_stage=dock.stage if dock.final else None,
             console=dock.console,
             steering=dock.steering,
-            finishing=frozenset(self.finishing),
+            finishing=frozenset(self.tasks.finishing),
         )
 
     def dispatch(
@@ -968,10 +963,10 @@ class BuildBananasApp(App):
         self.move(direction * max(1, height // 2))
 
     def action_refresh(self) -> None:
-        self.run_worker(self.load_issues(), group="issues", exclusive=True)
+        self.tasks.refresh()
         issue = self.highlighted_issue()
         if issue:
-            self.reload_comments(issue)
+            self.tasks.reload_comments(issue, "discussion")
 
     def action_approve(self) -> None:
         issue = self.highlighted_issue()
@@ -1032,7 +1027,7 @@ class BuildBananasApp(App):
         dock = self.chat_dock
         final = dock.final if dock.identifier == identifier else None
         warning: str | None = None
-        self.finishing.add(identifier)
+        self.tasks.finishing.add(identifier)
         try:
             for number, step in enumerate(steps, 1):
                 if len(steps) > 1:
@@ -1064,7 +1059,7 @@ class BuildBananasApp(App):
                         raise
                     raise StepError(stopped_at(steps, number, error)) from error
         finally:
-            self.finishing.discard(identifier)
+            self.tasks.finishing.discard(identifier)
         if len(steps) == 1:
             done = f"Started the {issue.stage} agent on {identifier}"
         else:
@@ -1116,7 +1111,7 @@ class BuildBananasApp(App):
         issue = self.store.issues.get(identifier)
         if issue is None:
             raise StepError(f"{identifier} is no longer on the board")
-        await self.approved(issue)
+        await self.tasks.approve(issue)
         next_stage = STAGES[STAGES.index(issue.stage) + 1]
         moved = self.store.issues.get(identifier)
         if moved is None or moved.stage != next_stage:
@@ -1145,31 +1140,9 @@ class BuildBananasApp(App):
 
     async def stop_agent(self, identifier: str, reason: str) -> None:
         try:
-            self.notify(await self.stopped(identifier, reason))
+            self.notify(await self.tasks.stop(identifier, reason))
         except JobControlError as error:
             self.notify(str(error), severity="error")
-
-    async def stopped(self, identifier: str, reason: str) -> str:
-        self.stopping.add(identifier)
-        try:
-            await cancel_job(self.jobs_root, identifier, reason)
-        except JobControlError:
-            self.stopping.discard(identifier)
-            raise
-        return f"Stopping the agent on {identifier}: {reason}"
-
-    async def until_stopped(self, identifier: str) -> None:
-        """Wait for the job to end, so nothing it records lands after you."""
-        try:
-            async with asyncio.timeout(STOP_WAIT_SECONDS):
-                while identifier in self.store.busy:
-                    self.poll_jobs()
-                    await asyncio.sleep(STOP_POLL_SECONDS)
-        except TimeoutError:
-            raise JobControlError(
-                f"The agent on {identifier} did not stop within "
-                f"{STOP_WAIT_SECONDS:.0f}s, so {identifier} was not closed"
-            ) from None
 
     def poll_jobs(self) -> None:
         if not self.polling:
@@ -1185,7 +1158,7 @@ class BuildBananasApp(App):
             self.store.set_jobs(jobs)
             await self.follow_log()
             await self.end_steering(jobs)
-            self.stopping &= {i for i, job in jobs.items() if job.active}
+            self.tasks.stopping &= {i for i, job in jobs.items() if job.active}
             await self.reconcile(jobs)
             await self.announce(jobs)
         except JobControlError as error:
@@ -1220,17 +1193,17 @@ class BuildBananasApp(App):
                 severity="error",
             )
             return
-        self.run_worker(self.load_issues(), group="issues", exclusive=True)
+        self.tasks.refresh()
         issue = self.store.issues.get(identifier)
         if issue:
-            self.reload_comments(issue, group=f"comments-{identifier}")
+            self.tasks.reload_comments(issue)
 
     async def reconcile(self, jobs: dict[str, Job]) -> None:
         # Cached issues can be hours old, so only Linear's answer may stop a job.
         if self.store.sync.source != "live":
             return
         for identifier, job in jobs.items():
-            if identifier in self.stopping:
+            if identifier in self.tasks.stopping:
                 continue
             if not superseded(job, self.store.issues.get(identifier)):
                 continue
@@ -1243,7 +1216,7 @@ class BuildBananasApp(App):
             if reason := superseded(job, issue):
                 await self.stop_agent(identifier, reason)
             else:
-                self.run_worker(self.load_issues(), group="issues", exclusive=True)
+                self.tasks.refresh()
 
     async def announce(self, jobs: dict[str, Job]) -> None:
         """Tell once how each job ended, including jobs that ended while the TUI was closed."""
@@ -1257,16 +1230,16 @@ class BuildBananasApp(App):
             self.notified[identifier] = finished_at
             if told == finished_at:
                 continue
-            self.write_file(
+            self.tasks.write_file(
                 partial(
                     job_files.save_notified, self.jobs_root, identifier, finished_at
                 )
             )
             self.notify_ended(job)
             issue = self.store.issues.get(identifier)
-            self.run_worker(self.load_issues(), group="issues", exclusive=True)
+            self.tasks.refresh()
             if issue:
-                self.reload_comments(issue, group=f"comments-{identifier}")
+                self.tasks.reload_comments(issue)
 
     def notify_ended(self, job: Job) -> None:
         state = job.state
@@ -1419,7 +1392,7 @@ class BuildBananasApp(App):
         try:
             comments = self.store.comments.get(issue.identifier)
             if comments is None:
-                comments = tuple(await self.fetch_comments(issue))
+                comments = tuple(await self.tasks.fetch_comments(issue))
             session = await open_task_chat(
                 self.jobs_root,
                 self.repo,
@@ -1500,7 +1473,7 @@ class BuildBananasApp(App):
             try:
                 if await self.record_chat_edits(*opened):
                     issue = self.store.issues[opened[0]]
-                    self.reload_comments(issue, group=f"comments-{issue.identifier}")
+                    self.tasks.reload_comments(issue)
             except (LinearError, WorktreeError) as error:
                 self.notify(
                     f"Could not record the chat's edits on {opened[0]}: {error}",
@@ -1516,7 +1489,7 @@ class BuildBananasApp(App):
         tree = await worktree_tree(worktree.path)
         if tree == opened_tree:
             return False
-        handoff = latest_handoff(await self.fetch_comments(issue), "builder")
+        handoff = latest_handoff(await self.tasks.fetch_comments(issue), "builder")
         handed_off = tree_of(handoff) if handoff else None
         if tree == handed_off:
             return False
@@ -1696,8 +1669,8 @@ class BuildBananasApp(App):
             dock.note(
                 f"Posted as the {role} handoff. {identifier} is {self.workflow.gate}."
             )
-        self.reload_comments(issue, group=f"comments-{identifier}")
-        await self.load_issues()
+        self.tasks.reload_comments(issue)
+        await self.tasks.load_issues()
 
     def yank_reply(self) -> None:
         reply = self.chat_dock.last_reply
@@ -1733,7 +1706,7 @@ class BuildBananasApp(App):
         self, issue: Issue, what: str, part: Callable[[str], str | None]
     ) -> None:
         try:
-            comments = await self.fetch_comments(issue)
+            comments = await self.tasks.fetch_comments(issue)
         except LinearError as error:
             self.notify(str(error), severity="error")
             return
@@ -1798,13 +1771,13 @@ class BuildBananasApp(App):
         return self.store.selected_issue
 
     async def approve_issue(self, issue: Issue) -> None:
-        await self.linear_action(self.approved(issue), decided=issue)
+        await self.linear_action(self.tasks.approve(issue), decided=issue)
 
     async def reject_issue(self, issue: Issue, comment: str) -> None:
-        await self.linear_action(self.rejected(issue, comment), decided=issue)
+        await self.linear_action(self.tasks.reject(issue, comment), decided=issue)
 
     async def comment_issue(self, issue: Issue, body: str) -> None:
-        await self.linear_action(self.commented(issue, body))
+        await self.linear_action(self.tasks.comment(issue, body))
 
     async def linear_action(
         self, action: Awaitable[str], decided: Issue | None = None
@@ -1817,36 +1790,6 @@ class BuildBananasApp(App):
             return
         self.notify(done + (self.after_decision(decided) if decided else ""))
 
-    async def approved(self, issue: Issue) -> str:
-        if issue.stage in ("build", "verify"):
-            await self.check_worktree(issue)
-        moved = await approve(self.api_key, self.workflow, issue)
-        await self.load_issues()
-        if moved == self.workflow.done:
-            return f"{issue.identifier} approved, now {moved}"
-        return f"{issue.identifier} approved, now in {moved}"
-
-    async def check_worktree(self, issue: Issue) -> None:
-        """Approve passes only the code Linear describes, never later edits."""
-        if not self.repo:
-            raise WorktreeError(
-                f"No repo is set, so the {issue.stage} of {issue.identifier} "
-                "cannot be checked"
-            )
-        comments = await self.fetch_comments(issue)
-        if issue.stage == "build":
-            handoff = latest_handoff(comments, "builder")
-            await check_handoff(self.repo, issue.identifier, handoff)
-        else:
-            handoff = latest_handoff(comments, "verifier")
-            await check_handoff(self.repo, issue.identifier, handoff, VERIFIED_CHANGED)
-
-    async def rejected(self, issue: Issue, comment: str) -> str:
-        back = await reject(self.api_key, self.workflow, issue, comment)
-        self.reload_comments(issue, group=f"comments-{issue.identifier}")
-        await self.load_issues()
-        return f"{issue.identifier} sent back to {back}"
-
     def after_decision(self, issue: Issue) -> str:
         """Move on to the next task that needs you, unless you already moved."""
         if self.store.selected != issue.identifier:
@@ -1855,93 +1798,30 @@ class BuildBananasApp(App):
             return f" · next: {self.store.selected}"
         return " · nothing else needs you"
 
-    async def commented(self, issue: Issue, body: str) -> str:
-        await add_comment(self.api_key, issue, body)
-        self.reload_comments(issue, group=f"comments-{issue.identifier}")
-        return f"Commented on {issue.identifier}"
-
     async def created(self, title: str) -> str:
-        identifier = await create_issue(self.api_key, self.workflow, title)
-        await self.load_issues()
+        identifier = await self.tasks.create(title)
         done = f"Created {identifier}: {title}"
         if identifier in self.store.issues and not self.board.reveal(identifier):
             return f"{done} (hidden by the filter)"
         return done
 
     async def closed(self, issue: Issue) -> str:
-        identifier = issue.identifier
-        self.finishing.add(identifier)
-        try:
-            if identifier in self.store.busy:
-                self.notify(f"Stopping the agent on {identifier}, then closing it…")
-                await self.stopped(identifier, "stopped to close the task")
-                await self.until_stopped(identifier)
-            await set_status(self.api_key, issue, self.workflow.canceled)
-        finally:
-            self.finishing.discard(identifier)
-        if self.chat_dock.identifier == identifier:
+        done = await self.tasks.close(issue)
+        if self.chat_dock.identifier == issue.identifier:
             self.close_chat()
-        await self.load_issues()
-        return f"{identifier} closed ({self.workflow.canceled})"
+        return done
 
-    def load_cache(self) -> None:
-        cached = self.cache.load_issues()
-        if cached is None:
-            return
-        issues, saved_at = cached
-        self.store.set_issues(issues, "cached", saved_at)
-        self.run_worker(self.load_cached_comments(issues), group="cache")
-
-    async def load_cached_comments(self, issues: list[Issue]) -> None:
-        for issue in issues:
-            comments = await asyncio.to_thread(
-                self.cache.load_comments, issue.identifier
-            )
-            if comments is not None:
-                self.store.prime_comments(issue.identifier, comments)
-
-    def write_file(self, write: Callable[[], None]) -> None:
-        try:
-            write()
-        except WriteError as error:
-            if not self.write_warned:
-                self.write_warned = True
-                self.notify(str(error), severity="warning")
-
-    async def load_issues(self) -> None:
-        self.store.start_refresh()
-        try:
-            issues = await fetch_issues(
-                self.api_key, self.workflow.project, self.workflow.team
-            )
-        except LinearError as error:
-            self.store.end_refresh(str(error))
-            self.notify(str(error), severity="error")
-            return
-        fetched_at = time.time()
-        self.store.set_issues(issues, "live", fetched_at)
-        self.store.end_refresh()
-        self.write_file(lambda: self.cache.save_issues(issues, fetched_at))
-
-    async def fetch_comments(self, issue: Issue) -> list[Comment]:
-        """Always from Linear; the store and the cache take the fresh copy."""
-        comments = await fetch_comments(self.api_key, issue)
-        self.store.set_comments(issue.identifier, comments)
-        self.write_file(lambda: self.cache.save_comments(issue.identifier, comments))
-        return comments
-
-    def reload_comments(self, issue: Issue, group: str = "discussion") -> None:
-        # The selected task shares one group, so moving on cancels the last fetch.
-        self.run_worker(
-            partial(self.load_discussion, issue), group=group, exclusive=True
-        )
+    def spawn(self, work: Work, group: str, exclusive: bool) -> None:
+        self.run_worker(work, group=group, exclusive=exclusive)
 
     def on_store(self, event: Event) -> None:
-        if isinstance(event, SelectionChanged):
+        if isinstance(event, Notice):
+            self.notify(event.text, severity=event.severity)
+        elif isinstance(event, SelectionChanged):
             self.refresh_status_line()
             issue = self.highlighted_issue()
             if issue:
-                self.reload_comments(issue)
+                self.tasks.reload_comments(issue, "discussion")
                 self.run_worker(self.follow_log(), group="log", exclusive=True)
 
     async def follow_log(self) -> None:
@@ -1973,18 +1853,6 @@ class BuildBananasApp(App):
             return
         self.log_read = (identifier, started_at, offset)
         self.store.add_log(identifier, started_at, events, restart=restart)
-
-    async def load_discussion(self, issue: Issue) -> None:
-        try:
-            await self.fetch_comments(issue)
-        except LinearError as error:
-            if issue.identifier in self.store.comments:
-                self.notify(
-                    f"{issue.identifier}: could not refresh comments: {error}",
-                    severity="warning",
-                )
-            else:
-                self.detail.show_problem(issue.identifier, str(error))
 
 
 def stopped_at(steps: tuple[Step, ...], number: int, error: Exception) -> str:

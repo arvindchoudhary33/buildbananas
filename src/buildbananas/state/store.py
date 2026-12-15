@@ -12,6 +12,7 @@ from buildbananas.core.models import Comment, Issue
 from buildbananas.core.workflow import Workflow
 
 Source = Literal["none", "cached", "live"]
+Severity = Literal["information", "warning", "error"]
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,22 @@ class JobChanged:
 @dataclass(frozen=True)
 class CommentsChanged:
     identifier: str
+
+
+@dataclass(frozen=True)
+class CommentsFailed:
+    """The task's comments could not be loaded, and none were loaded before."""
+
+    identifier: str
+    error: str
+
+
+@dataclass(frozen=True)
+class Notice:
+    """Something to tell the user, from work that ran out of their sight."""
+
+    text: str
+    severity: Severity = "information"
 
 
 @dataclass(frozen=True)
@@ -64,6 +81,8 @@ Event = (
     IssuesChanged
     | JobChanged
     | CommentsChanged
+    | CommentsFailed
+    | Notice
     | LogChanged
     | SelectionChanged
     | SyncChanged
@@ -187,6 +206,12 @@ class Store:
         """Cached comments, kept only if nothing fresher arrived first."""
         if identifier not in self.comments:
             self.set_comments(identifier, comments)
+
+    def comments_failed(self, identifier: str, error: str) -> None:
+        self._emit(CommentsFailed(identifier, error))
+
+    def notice(self, text: str, severity: Severity = "information") -> None:
+        self._emit(Notice(text, severity))
 
     def add_log(
         self,
