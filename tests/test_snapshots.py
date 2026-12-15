@@ -13,6 +13,7 @@ from textual.widgets import Markdown
 
 from buildbananas.core.jobs import DIED, Activity
 from buildbananas.services import chat as chat_module
+from buildbananas.services import tasks as tasks_module
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import project_folder
 from buildbananas.state.job_files import EVENTS_FILE, job_folder
@@ -111,7 +112,7 @@ def test_a_question_with_steps(
     make_app, snap_compare, tmp_path: Path, size: tuple[int, int]
 ) -> None:
     app = make_app()
-    app.repo = str(tmp_path)
+    app.tasks.repo = str(tmp_path)
     assert snap_compare(app, terminal_size=size, run_before=settled(app, "s"))
 
 
@@ -194,7 +195,7 @@ def test_cached_tasks_while_refreshing(
     async def never(api_key: str, project: str, team: str | None):
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(app_module, "fetch_issues", never)
+    monkeypatch.setattr(tasks_module, "fetch_issues", never)
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app))
 
 
@@ -252,7 +253,7 @@ def test_chat_dock(
     size: tuple[int, int],
 ) -> None:
     app = make_app()
-    app.repo = str(tmp_path)
+    app.tasks.repo = str(tmp_path)
     assert snap_compare(
         app, terminal_size=size, run_before=chat_with_a_reply(app, monkeypatch)
     )
@@ -266,7 +267,7 @@ def test_steer_a_running_agent(
 
     monkeypatch.setattr(app_module, "read_jobs", read_jobs)
     app = make_app()
-    app.repo = str(tmp_path)
+    app.tasks.repo = str(tmp_path)
     folder = job_folder(app.jobs_root, "PRE-364")
     folder.mkdir(parents=True)
     steer = "Keep the guard in the runner, not in job.py"

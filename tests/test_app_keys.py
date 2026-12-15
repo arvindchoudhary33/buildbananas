@@ -10,6 +10,7 @@ from textual.widgets import Input, Markdown, Static
 from buildbananas.core.commands import COMMANDS
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.workflow import Workflow
+from buildbananas.services import tasks as tasks_module
 from buildbananas.services.worktree import WorktreeError
 from buildbananas.state import job_files
 from buildbananas.state.store import Filter
@@ -76,7 +77,7 @@ def record_approvals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         approved.append(issue.identifier)
         return "build"
 
-    monkeypatch.setattr(app_module, "approve", approve)
+    monkeypatch.setattr(tasks_module, "approve", approve)
     return approved
 
 
@@ -89,7 +90,7 @@ def record_rejects(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         sent.append((issue.identifier, comment))
         return issue.stage
 
-    monkeypatch.setattr(app_module, "reject", reject)
+    monkeypatch.setattr(tasks_module, "reject", reject)
     return sent
 
 
@@ -290,7 +291,7 @@ def record_creates(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         sent.append((workflow.project, title))
         return "PRE-500"
 
-    monkeypatch.setattr(app_module, "create_issue", create_issue)
+    monkeypatch.setattr(tasks_module, "create_issue", create_issue)
     return sent
 
 
@@ -300,7 +301,7 @@ def record_statuses(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     async def set_status(api_key: str, issue: Issue, status: str) -> None:
         sent.append((issue.identifier, status))
 
-    monkeypatch.setattr(app_module, "set_status", set_status)
+    monkeypatch.setattr(tasks_module, "set_status", set_status)
     return sent
 
 
@@ -331,7 +332,7 @@ def serve_new_task(monkeypatch: pytest.MonkeyPatch) -> list[Issue]:
         tasks.append(issue(500, title, "design", updated_at="2025-12-02T10:05:00Z"))
         return "PRE-500"
 
-    monkeypatch.setattr(app_module, "create_issue", create_issue)
+    monkeypatch.setattr(tasks_module, "create_issue", create_issue)
     return tasks
 
 
@@ -411,9 +412,9 @@ def agent_on_336(monkeypatch: pytest.MonkeyPatch, stops: bool) -> list[str]:
         running = not (stops and stopped)
         return {"PRE-336": job("PRE-336", "running")} if running else {}
 
-    monkeypatch.setattr(app_module, "cancel_job", cancel_job)
+    monkeypatch.setattr(tasks_module, "cancel_job", cancel_job)
     monkeypatch.setattr(app_module, "read_jobs", read_jobs)
-    monkeypatch.setattr(app_module, "STOP_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(tasks_module, "STOP_POLL_SECONDS", 0.01)
     return stopped
 
 
@@ -427,7 +428,7 @@ async def test_dd_stops_a_running_agent_before_closing_the_task(
     async def set_status(api_key: str, issue: Issue, status: str) -> None:
         sent.append((issue.identifier, status, issue.identifier in app.store.busy))
 
-    monkeypatch.setattr(app_module, "set_status", set_status)
+    monkeypatch.setattr(tasks_module, "set_status", set_status)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
@@ -449,7 +450,7 @@ async def test_an_agent_that_does_not_stop_leaves_the_task_open(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     agent_on_336(monkeypatch, stops=False)
-    monkeypatch.setattr(app_module, "STOP_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(tasks_module, "STOP_WAIT_SECONDS", 0.05)
     sent = record_statuses(monkeypatch)
     app = make_app()
     notes = capture_notes(app)
@@ -483,7 +484,7 @@ def gate_design_steps(
     async def start_job(root, repo: str, task: Issue) -> None:
         started.append((task.identifier, task.stage))
 
-    monkeypatch.setattr(app_module, "approve", approve)
+    monkeypatch.setattr(tasks_module, "approve", approve)
     monkeypatch.setattr(app_module, "start_job", start_job)
     return approved, started
 
@@ -494,7 +495,7 @@ async def test_s_on_a_design_at_the_gate_approves_and_starts_the_build(
     issues = list(SAMPLE)
     approved, started = gate_design_steps(monkeypatch, issues)
     app = make_app(issues=issues)
-    app.repo = str(tmp_path)
+    app.tasks.repo = str(tmp_path)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
@@ -522,7 +523,7 @@ async def test_a_failed_step_says_where_it_stopped(
 
     monkeypatch.setattr(app_module, "start_job", start_job)
     app = make_app(issues=issues)
-    app.repo = str(tmp_path)
+    app.tasks.repo = str(tmp_path)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
@@ -644,7 +645,7 @@ async def test_run_asks_before_starting_an_agent(make_app, tmp_path) -> None:
         started.append(issue.identifier)
 
     app.run_agent = run_agent
-    app.repo = str(tmp_path)
+    app.tasks.repo = str(tmp_path)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("j", "j", "j", "j", "j", "s")
@@ -1033,7 +1034,7 @@ async def test_a_decision_moves_on_to_the_next_task_that_needs_you(
         issues[index] = replace(issue, status="In Progress")
         return "build"
 
-    monkeypatch.setattr(app_module, "approve", approve)
+    monkeypatch.setattr(tasks_module, "approve", approve)
     app = make_app(issues=issues)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
@@ -1060,13 +1061,13 @@ def build_at_gate(
         if problem:
             raise WorktreeError(problem)
 
-    monkeypatch.setattr(app_module, "check_handoff", check_handoff)
+    monkeypatch.setattr(tasks_module, "check_handoff", check_handoff)
     issues = [
         replace(i, status="In Review") if i.identifier == "PRE-304" else i
         for i in SAMPLE
     ]
     app = make_app(issues=issues)
-    app.repo = "/repo"
+    app.tasks.repo = "/repo"
     return app, checked, record_approvals(monkeypatch)
 
 
@@ -1124,14 +1125,14 @@ def verify_at_gate(
             Comment("bot", "**[verifier]**\n\nAll good.", "2026-12-01T11:00:00Z"),
         ]
 
-    monkeypatch.setattr(app_module, "check_handoff", check_handoff)
+    monkeypatch.setattr(tasks_module, "check_handoff", check_handoff)
     issues = [
         replace(i, status="In Review") if i.identifier == "PRE-390" else i
         for i in SAMPLE
     ]
     app = make_app(issues=issues)
-    monkeypatch.setattr(app_module, "fetch_comments", fetch_comments)
-    app.repo = "/repo"
+    monkeypatch.setattr(tasks_module, "fetch_comments", fetch_comments)
+    app.tasks.repo = "/repo"
     return app, checked
 
 
@@ -1145,7 +1146,7 @@ async def test_approving_the_verification_checks_it_and_marks_done(
         approved.append(issue.identifier)
         return "Done"
 
-    monkeypatch.setattr(app_module, "approve", approve)
+    monkeypatch.setattr(tasks_module, "approve", approve)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await select_task(pilot, await loaded(app, pilot), "PRE-390")
@@ -1190,7 +1191,7 @@ async def test_sending_the_verification_back_returns_it_to_build(
         sent.append((issue.identifier, comment))
         return "build"
 
-    monkeypatch.setattr(app_module, "reject", reject)
+    monkeypatch.setattr(tasks_module, "reject", reject)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await select_task(pilot, await loaded(app, pilot), "PRE-390")
@@ -1225,11 +1226,11 @@ async def test_s_on_a_build_at_the_gate_approves_and_starts_the_verifier(
     async def start_job(root, repo: str, task: Issue) -> None:
         started.append((task.identifier, task.stage))
 
-    monkeypatch.setattr(app_module, "check_handoff", check_handoff)
-    monkeypatch.setattr(app_module, "approve", approve)
+    monkeypatch.setattr(tasks_module, "check_handoff", check_handoff)
+    monkeypatch.setattr(tasks_module, "approve", approve)
     monkeypatch.setattr(app_module, "start_job", start_job)
     app = make_app(issues=issues)
-    app.repo = str(tmp_path)
+    app.tasks.repo = str(tmp_path)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await select_task(pilot, await loaded(app, pilot), "PRE-304")
@@ -1251,7 +1252,7 @@ async def test_s_on_a_verification_at_the_gate_says_approve_or_send_back(
     make_app, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     app, _ = verify_at_gate(make_app, monkeypatch)
-    app.repo = str(tmp_path)
+    app.tasks.repo = str(tmp_path)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await select_task(pilot, await loaded(app, pilot), "PRE-390")
@@ -1461,7 +1462,7 @@ async def test_load_failure_is_shown_in_the_detail(
     async def fetch_issues(api_key: str, project: str, team: str | None) -> list[Issue]:
         raise app_module.LinearError("Could not reach Linear: offline")
 
-    monkeypatch.setattr(app_module, "fetch_issues", fetch_issues)
+    monkeypatch.setattr(tasks_module, "fetch_issues", fetch_issues)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         markdown = app.detail.query_one(Markdown)
@@ -1941,7 +1942,7 @@ def job_on_336_at(monkeypatch: pytest.MonkeyPatch, stage: str, linear_stage: str
         cached = next(i for i in SAMPLE if i.identifier == identifier)
         return replace(cached, labels=(f"stage: {linear_stage}", "Feature"))
 
-    monkeypatch.setattr(app_module, "cancel_job", cancel_job)
+    monkeypatch.setattr(tasks_module, "cancel_job", cancel_job)
     monkeypatch.setattr(app_module, "read_jobs", read_jobs)
     monkeypatch.setattr(app_module, "fetch_issue", fetch_issue)
     return stopped

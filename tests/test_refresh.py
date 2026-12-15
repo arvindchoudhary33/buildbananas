@@ -7,6 +7,7 @@ from conftest import DISCUSSION, SAMPLE, issue, wait_for
 from textual.widgets import Markdown
 
 from buildbananas.core.models import Comment, Issue
+from buildbananas.services import tasks as tasks_module
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import project_folder
 from buildbananas.ui import app as app_module
@@ -29,7 +30,7 @@ def serve(monkeypatch: pytest.MonkeyPatch, issues: list[Issue]) -> None:
     async def fetch_issues(api_key: str, project: str, team: str | None) -> list[Issue]:
         return list(issues)
 
-    monkeypatch.setattr(app_module, "fetch_issues", fetch_issues)
+    monkeypatch.setattr(tasks_module, "fetch_issues", fetch_issues)
 
 
 def status_line(app: BuildBananasApp) -> str:
@@ -140,7 +141,7 @@ async def test_cached_issues_show_while_linear_is_slow(
         await release.wait()
         return list(SAMPLE)
 
-    monkeypatch.setattr(app_module, "fetch_issues", slow_fetch)
+    monkeypatch.setattr(tasks_module, "fetch_issues", slow_fetch)
     async with app.run_test(size=(120, 30)) as pilot:
         await wait_for(pilot, lambda: app.board.issue is not None)
         assert len(app.store.issues) == 3
@@ -166,7 +167,7 @@ async def test_cached_comments_show_then_fresh_ones(
         await release.wait()
         return list(DISCUSSION.get(issue.identifier, []))
 
-    monkeypatch.setattr(app_module, "fetch_comments", slow_comments)
+    monkeypatch.setattr(tasks_module, "fetch_comments", slow_comments)
     async with app.run_test(size=(120, 30)) as pilot:
         markdown = app.detail.query_one(Markdown)
         await wait_for(pilot, lambda: app.board.issue is not None)
@@ -186,7 +187,7 @@ async def test_failed_refresh_keeps_cached_tasks(
     async def offline(api_key: str, project: str, team: str | None) -> list[Issue]:
         raise app_module.LinearError("Could not reach Linear: offline")
 
-    monkeypatch.setattr(app_module, "fetch_issues", offline)
+    monkeypatch.setattr(tasks_module, "fetch_issues", offline)
     async with app.run_test(size=(120, 30)) as pilot:
         await wait_for(pilot, lambda: "offline" in status_line(app))
         assert "cached" in status_line(app)
@@ -205,7 +206,7 @@ async def test_comment_refresh_failure_keeps_cached_comments(
         async def offline(api_key: str, issue: Issue) -> list[Comment]:
             raise app_module.LinearError("offline")
 
-        monkeypatch.setattr(app_module, "fetch_comments", offline)
+        monkeypatch.setattr(tasks_module, "fetch_comments", offline)
         await pilot.press("R")
         await wait_for(pilot, lambda: bool(notes))
         assert notes == ["PRE-336: could not refresh comments: offline"]

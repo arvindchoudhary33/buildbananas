@@ -7,7 +7,7 @@ import pytest
 from buildbananas.core.jobs import Job, JobState, JobStatus
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.workflow import Workflow
-from buildbananas.ui import app as app_module
+from buildbananas.services import tasks as tasks_module
 from buildbananas.ui.app import BuildBananasApp
 
 WAIT_LIMIT = 10
@@ -137,8 +137,8 @@ def make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         async def fetch_comments(api_key: str, issue: Issue) -> list[Comment]:
             return list(DISCUSSION.get(issue.identifier, []))
 
-        monkeypatch.setattr(app_module, "fetch_issues", fetch_issues)
-        monkeypatch.setattr(app_module, "fetch_comments", fetch_comments)
+        monkeypatch.setattr(tasks_module, "fetch_issues", fetch_issues)
+        monkeypatch.setattr(tasks_module, "fetch_comments", fetch_comments)
         path = tmp_path / "keymap.toml"
         if keymap is not None:
             path.write_text(keymap, encoding="utf-8")

@@ -7,10 +7,10 @@ from conftest import issue, wait_for
 from textual.widgets import Markdown
 
 from buildbananas.core.models import Comment, Issue
+from buildbananas.services import tasks as tasks_module
 from buildbananas.state.files import project_folder
 from buildbananas.state.store import Filter
 from buildbananas.state.view import VERSION, View, load_view, save_view
-from buildbananas.ui import app as app_module
 from buildbananas.ui.widgets.detail import HANDOFF
 
 PROJECT = "Agent Workflow Harness"
@@ -30,7 +30,7 @@ def serve_handoff(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fetch_comments(api_key: str, issue: Issue) -> list[Comment]:
         return [LONG_HANDOFF] if issue.identifier == "PRE-25" else []
 
-    monkeypatch.setattr(app_module, "fetch_comments", fetch_comments)
+    monkeypatch.setattr(tasks_module, "fetch_comments", fetch_comments)
 
 
 def test_view_round_trip(tmp_path: Path) -> None:
@@ -129,7 +129,7 @@ async def test_a_slow_start_keeps_the_saved_view(
         await asyncio.Event().wait()
         return []
 
-    monkeypatch.setattr(app_module, "fetch_issues", never)
+    monkeypatch.setattr(tasks_module, "fetch_issues", never)
     async with app.run_test(size=(120, 20)) as pilot:
         await pilot.pause()
         app.save_view()

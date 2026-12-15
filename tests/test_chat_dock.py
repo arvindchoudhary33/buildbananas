@@ -20,6 +20,7 @@ from buildbananas.core.build_report import tree_of
 from buildbananas.core.models import STAGES, Comment, Issue
 from buildbananas.core.workflow import Workflow
 from buildbananas.services import chat as chat_module
+from buildbananas.services import tasks as tasks_module
 from buildbananas.services.chat import ChatError, final_prompt
 from buildbananas.services.console import DENIED, SETUP_REQUEST
 from buildbananas.services.steer import READ
@@ -77,7 +78,7 @@ def chats(monkeypatch: pytest.MonkeyPatch) -> Chats:
 def chat_app(make_app, tmp_path: Path):
     def make() -> BuildBananasApp:
         app = make_app()
-        app.repo = str(tmp_path)
+        app.tasks.repo = str(tmp_path)
         return app
 
     return make
@@ -301,7 +302,7 @@ async def test_dd_closes_the_task_and_its_open_chat(
     async def set_status(api_key: str, issue: Issue, status: str) -> None:
         sent.append((issue.identifier, status))
 
-    monkeypatch.setattr(app_module, "set_status", set_status)
+    monkeypatch.setattr(tasks_module, "set_status", set_status)
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
@@ -526,7 +527,7 @@ async def test_comments_are_fetched_when_not_loaded_yet(
         return [Comment("arvind", "note", "2026-12-02T10:00:00Z")]
 
     app = chat_app()
-    monkeypatch.setattr(app_module, "fetch_comments", fetch_comments)
+    monkeypatch.setattr(tasks_module, "fetch_comments", fetch_comments)
     async with app.run_test(size=(120, 36)) as pilot:
         await loaded(app, pilot)
         app.store.comments.pop("PRE-336")
@@ -1168,7 +1169,7 @@ async def test_a_console_write_asks_like_the_key(
         approved.append(issue.identifier)
         return "build"
 
-    monkeypatch.setattr(app_module, "approve", approve)
+    monkeypatch.setattr(tasks_module, "approve", approve)
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         await console_opened(app, pilot)
@@ -1236,7 +1237,7 @@ async def test_console_comments_are_tagged(
     async def add_comment(api_key: str, issue: Issue, body: str) -> None:
         posted.append((issue.identifier, body))
 
-    monkeypatch.setattr(app_module, "add_comment", add_comment)
+    monkeypatch.setattr(tasks_module, "add_comment", add_comment)
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         await console_opened(app, pilot)
@@ -1260,8 +1261,8 @@ async def test_the_console_creates_and_closes_tasks(
     async def set_status(api_key: str, issue: Issue, status: str) -> None:
         sent.append((issue.identifier, status))
 
-    monkeypatch.setattr(app_module, "create_issue", create_issue)
-    monkeypatch.setattr(app_module, "set_status", set_status)
+    monkeypatch.setattr(tasks_module, "create_issue", create_issue)
+    monkeypatch.setattr(tasks_module, "set_status", set_status)
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         await console_opened(app, pilot)
@@ -1281,7 +1282,7 @@ async def test_the_comment_command_posts_untagged(
     async def add_comment(api_key: str, issue: Issue, body: str) -> None:
         posted.append((issue.identifier, body))
 
-    monkeypatch.setattr(app_module, "add_comment", add_comment)
+    monkeypatch.setattr(tasks_module, "add_comment", add_comment)
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         await loaded(app, pilot)
@@ -1488,14 +1489,14 @@ def steps(monkeypatch: pytest.MonkeyPatch, posts: Posts) -> Steps:
         steps.started.append((issue.identifier, issue.stage))
 
     monkeypatch.setattr(app_module, "finish_stage", finish_stage)
-    monkeypatch.setattr(app_module, "approve", approve)
+    monkeypatch.setattr(tasks_module, "approve", approve)
     monkeypatch.setattr(app_module, "start_job", start_job)
     return steps
 
 
 def steps_app(make_app, steps: Steps, tmp_path: Path) -> BuildBananasApp:
     app = make_app(issues=steps.issues)
-    app.repo = str(tmp_path)
+    app.tasks.repo = str(tmp_path)
     return app
 
 
@@ -1621,7 +1622,7 @@ async def test_s_in_a_build_chat_hands_the_build_off_to_the_verifier(
     async def check_handoff(repo: str, identifier: str, handoff: str | None) -> None:
         checked.append(identifier)
 
-    monkeypatch.setattr(app_module, "check_handoff", check_handoff)
+    monkeypatch.setattr(tasks_module, "check_handoff", check_handoff)
     app = steps_app(make_app, steps, tmp_path)
     async with app.run_test(size=(120, 36)) as pilot:
         await build_chat(app, pilot)
