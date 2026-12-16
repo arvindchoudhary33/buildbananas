@@ -54,6 +54,11 @@ def service(tmp_path: Path, spawned: Spawned, repo: str | None = None) -> TaskSe
     )
 
 
+def on_board(tasks: TaskService) -> TaskService:
+    tasks.store.set_issues([TASK], "live", 0.0)
+    return tasks
+
+
 def heard(tasks: TaskService) -> list[Event]:
     events: list[Event] = []
     tasks.store.subscribe(events.append)
@@ -65,6 +70,13 @@ def serve(monkeypatch: pytest.MonkeyPatch, issues: list[Issue]) -> None:
         return list(issues)
 
     monkeypatch.setattr(tasks_module, "fetch_issues", fetch_issues)
+
+
+def serve_comments(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fetch_comments(api_key: str, issue: Issue) -> list[Comment]:
+        return list(COMMENTS)
+
+    monkeypatch.setattr(tasks_module, "fetch_comments", fetch_comments)
 
 
 def fail_comments(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -194,13 +206,13 @@ async def test_a_jobs_ending_is_told_once_even_after_a_restart(
     ended = job("PRE-1", "done", "build")
     ended.state.finished_at = 5.0
     serve_jobs(monkeypatch, {"PRE-1": ended})
-    tasks = service(tmp_path, Spawned())
+    tasks = on_board(service(tmp_path, Spawned()))
     events = heard(tasks)
     await tasks.load_jobs()
     await tasks.load_jobs()
     assert [e for e in events if isinstance(e, JobEnded)] == [JobEnded(ended)]
 
-    later = service(tmp_path, Spawned())
+    later = on_board(service(tmp_path, Spawned()))
     events = heard(later)
     await later.load_jobs()
     assert not [e for e in events if isinstance(e, JobEnded)]
@@ -220,13 +232,32 @@ async def test_a_dead_job_is_settled_and_recorded_in_linear(
         recorded.append(identifier)
 
     monkeypatch.setattr(tasks_module, "record_stop", record_stop)
+    serve_comments(monkeypatch)
     spawned = Spawned()
-    tasks = service(tmp_path, spawned)
+    tasks = on_board(service(tmp_path, spawned))
     await tasks.load_jobs()
     assert tasks.store.jobs["PRE-1"].state.state == "failed"
     assert ("agent-PRE-1", False) in spawned.groups
     await spawned.run_all()
     assert recorded == ["PRE-1"]
+    # Its comments, reloaded for the note the death left.
+    assert tasks.store.comments["PRE-1"] == tuple(COMMENTS)
+
+
+async def test_another_projects_jobs_are_left_to_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ended = job("OTHER-1", "done", "build")
+    ended.state.finished_at = 5.0
+    dead = Job(job("OTHER-2", "running", "build").state, "failed", DIED)
+    serve_jobs(monkeypatch, {"OTHER-1": ended, "OTHER-2": dead})
+    spawned = Spawned()
+    tasks = on_board(service(tmp_path, spawned))
+    events = heard(tasks)
+    await tasks.load_jobs()
+    assert tasks.store.jobs == {}
+    assert not [e for e in events if isinstance(e, JobEnded)]
+    assert spawned.work == []
 
 
 async def test_a_failing_poll_warns_once(
