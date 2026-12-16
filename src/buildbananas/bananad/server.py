@@ -249,6 +249,7 @@ class Daemon:
             "action.run": self.action_run,
             "chat.open": self.chat_open,
             "chat.console": self.chat_console,
+            "chat.clarify": self.chat_clarify,
             "chat.send": self.chat_send,
             "chat.interrupt": self.chat_interrupt,
             "chat.final": self.chat_final,
@@ -458,6 +459,8 @@ class Daemon:
         question = None
         if problem is None and confirm is not None:
             question = confirm(project.service.context_for(issue), arg)
+            if description := optional_text(params, "description"):
+                question = f"{question}\n\n{description}"
         return {"problem": problem, "confirm": question}
 
     async def action_run(self, _: Connection, params: Mapping[str, Any]) -> Any:
@@ -469,8 +472,11 @@ class Daemon:
         wanted = project.service.commands[command_id].arg
         if wanted and arg is None:
             raise RpcError(INVALID_PARAMS, f"{command_id} needs a {wanted}")
+        description = optional_text(params, "description")
         try:
-            done = await project.service.perform(command_id, issue, arg, console=False)
+            done = await project.service.perform(
+                command_id, issue, arg, console=False, description=description
+            )
         except ACTION_ERRORS as failure:
             raise RpcError(REFUSED, str(failure)) from failure
         return {"done": done}
@@ -483,6 +489,15 @@ class Daemon:
     async def chat_console(self, _: Connection, params: Mapping[str, Any]) -> Any:
         project = self.project(params)
         refuse(project.service.open_console_chat(flag(params, "fresh")))
+        return wire.chat_state(project.chats)
+
+    async def chat_clarify(self, _: Connection, params: Mapping[str, Any]) -> Any:
+        """Open a fresh console that talks `idea` through before creating a task."""
+        project = self.project(params)
+        idea = text(params, "idea")
+        if not idea.strip():
+            raise RpcError(INVALID_PARAMS, "idea is empty")
+        refuse(project.service.clarify(idea))
         return wire.chat_state(project.chats)
 
     async def chat_send(self, _: Connection, params: Mapping[str, Any]) -> Any:

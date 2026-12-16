@@ -36,6 +36,7 @@ class Host:
         self.answer = True
         self.asked: list[tuple[str, str]] = []
         self.done: list[tuple[str, str | None, str | None]] = []
+        self.descriptions: list[str | None] = []
         self.jobs: dict[str, str] = {}
         self.fail: str | None = None
         self.log: str | None = None
@@ -64,11 +65,18 @@ class Host:
         self.asked.append((title, question))
         return self.answer
 
-    async def perform(self, command: str, issue: Issue | None, arg: str | None) -> str:
+    async def perform(
+        self,
+        command: str,
+        issue: Issue | None,
+        arg: str | None,
+        description: str | None = None,
+    ) -> str:
         if self.fail:
             raise ConsoleActionError(self.fail)
         identifier = issue.identifier if issue else None
         self.done.append((command, identifier, arg))
+        self.descriptions.append(description)
         return f"{command} {identifier}"
 
 
@@ -237,6 +245,27 @@ async def test_new_task_needs_no_task(console: ConsoleTools, host: Host) -> None
         False,
     )
     assert host.done == [("new_task", None, "Fix it")]
+    assert host.descriptions == [None]
+
+
+async def test_a_new_tasks_description_is_asked_about_and_kept(
+    console: ConsoleTools, host: Host
+) -> None:
+    description = "Why it is needed.\n\nDone when the board loads fast."
+    verdict = await console.can_use_tool(
+        "mcp__console__new_task",
+        {"title": "Fix it", "description": f" {description} "},
+        ASK,
+    )
+    assert isinstance(verdict, PermissionResultAllow)
+    assert host.asked == [
+        ("New task", f'New design task, Todo: "Fix it"?\n\n{description}')
+    ]
+    await call(console, "new_task", title="Fix it", description=description)
+    assert host.descriptions == [description]
+    schema = console.tools["new_task"].input_schema
+    assert schema["required"] == ["title"]
+    assert set(schema["properties"]) == {"title", "description"}
 
 
 async def test_close_task_asks_and_says_it_stops_a_running_agent(

@@ -63,6 +63,10 @@ SETUP_REQUEST = f"""Set up this project in two steps.
 - Builder: how code is written here: patterns, shared utilities to reuse, limits such as file size, naming, comments, and the checks to run before handing off.
 - Verifier: exactly which commands check the project (lint, format check, types, tests), how to run them, and what else to check in a change.
 Keep each one short and specific to this repo, with real paths and commands."""
+# The first message of a console opened to shape an idea into a task.
+CLARIFY_REQUEST = """I have an idea for a new task. Before creating anything, talk it through with me: ask what you need to know to make it clear, look at the code where it helps, and point out anything that already exists or conflicts with it. When I say so, propose a title and a description (what it is, why it is needed, what done looks like) and create it with new_task.
+
+My idea: {idea}"""
 LOG_LINES = 60
 DENIED = "The user said no. Do not try it again unless they ask."
 
@@ -86,7 +90,11 @@ class ConsoleHost(Protocol):
     def context_for(self, issue: Issue | None) -> Context: ...
     async def ask(self, title: str, question: str) -> bool: ...
     async def perform(
-        self, command: str, issue: Issue | None, arg: str | None
+        self,
+        command: str,
+        issue: Issue | None,
+        arg: str | None,
+        description: str | None = None,
     ) -> str: ...
 
 
@@ -94,13 +102,15 @@ class ConsoleHost(Protocol):
 class Action:
     """A write tool: the registry command it runs and the input field for its argument.
 
-    `task`: it acts on the task named in its `task` field.
+    `task`: it acts on the task named in its `task` field. `detail`: an optional
+    field, passed on as the new task's description.
     """
 
     command: str
     description: str
     arg: str | None = None
     task: bool = True
+    detail: str | None = None
 
 
 ACTIONS = {
@@ -109,7 +119,7 @@ ACTIONS = {
     "approve": Action("approve", "Approve a task waiting at a gate: moves it to the next stage"),
     "reject": Action("reject", "Send a task waiting at a gate back to its stage, with a note", "note"),
     "comment": Action("comment", "Add a comment to a task", "text"),
-    "new_task": Action("new_task", "Create a task at the design stage, assigned to the user", "title", task=False),
+    "new_task": Action("new_task", "Create a task at the design stage, assigned to the user, with a markdown description of what it is for and what done looks like", "title", task=False, detail="description"),
     "close_task": Action("close_task", "Close a task: cancels it"),
 }  # fmt: skip
 
@@ -177,9 +187,9 @@ def console_tools(
         return _text("\n".join(log.splitlines()[-LOG_LINES:]))
 
     def write_tool(name: str, action: Action) -> SdkMcpTool[Any]:
-        schema: dict[str, type] = {"task": str} if action.task else {}
-        if action.arg:
-            schema[action.arg] = str
+        fields = [f for f in ("task" if action.task else None, action.arg) if f]
+        properties = {f: {"type": "string"} for f in (*fields, action.detail) if f}
+        schema = {"type": "object", "properties": properties, "required": fields}
 
         async def handler(args: dict[str, Any]) -> ToolResult:
             issue = find(args.get("task")) if action.task else None
@@ -191,7 +201,12 @@ def console_tools(
                 return _error(problem)
             try:
                 return _text(
-                    await host.perform(action.command, issue, _arg(args, action))
+                    await host.perform(
+                        action.command,
+                        issue,
+                        _arg(args, action),
+                        _detail(args, action),
+                    )
                 )
             except ConsoleActionError as error:
                 return _error(str(error))
@@ -357,6 +372,8 @@ def console_tools(
             return PermissionResultDeny(message=problem)
         assert command.confirm is not None
         question = command.confirm(context, arg)
+        if detail := _detail(tool_input, action):
+            question = f"{question}\n\n{detail}"
         if await host.ask(command.description.capitalize(), question):
             return PermissionResultAllow()
         return PermissionResultDeny(message=DENIED)
@@ -463,6 +480,12 @@ def _arg(args: Mapping[str, Any], action: Action) -> str | None:
     if action.arg is None:
         return None
     return str(args.get(action.arg) or "").strip() or None
+
+
+def _detail(args: Mapping[str, Any], action: Action) -> str | None:
+    if action.detail is None:
+        return None
+    return str(args.get(action.detail) or "").strip() or None
 
 
 def _inside_repo(name: str, tool_input: Mapping[str, Any], repo: str) -> bool:

@@ -206,8 +206,8 @@ class TaskService:
         self.reload_comments(issue)
         return f"Commented on {issue.identifier}"
 
-    async def create(self, title: str) -> str:
-        identifier = await create_issue(self.api_key, self.workflow, title)
+    async def create(self, title: str, description: str = "") -> str:
+        identifier = await create_issue(self.api_key, self.workflow, title, description)
         await self.load_issues()
         self.store.task_created(identifier)
         done = f"Created {identifier}: {title}"

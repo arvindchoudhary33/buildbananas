@@ -12,6 +12,9 @@ from buildbananas.services import linear as linear_module
 from buildbananas.services import tasks as tasks_module
 from buildbananas.ui.app import BuildBananasApp
 
+# A real bananad on a socket, for the tests of it and of its front ends.
+pytest_plugins = ["bananad_harness"]
+
 WAIT_LIMIT = 10
 # 2025-12-02 10:06:40 UTC: the clock the sample ages are read against.
 NOW = 1_764_670_000.0

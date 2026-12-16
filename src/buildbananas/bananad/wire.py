@@ -50,6 +50,8 @@ def snapshot(project: ProjectService, key: str) -> Json:
         "workflow": asdict(project.tasks.workflow),
         "issues": [issue_json(issue) for issue in store.issues.values()],
         "jobs": {i: job_json(job) for i, job in store.jobs.items()},
+        # The status of each job the board shows, by task.
+        "agents": store.agents,
         "sync": asdict(store.sync),
         "chat": chat_state(project.chats),
     }

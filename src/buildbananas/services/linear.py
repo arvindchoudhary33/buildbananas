@@ -316,9 +316,11 @@ async def set_status(api_key: str, issue: Issue, status: str) -> None:
         raise LinearError(f"Linear rejected the status change for {issue.identifier}")
 
 
-async def create_issue(api_key: str, workflow: Workflow, title: str) -> str:
+async def create_issue(
+    api_key: str, workflow: Workflow, title: str, description: str = ""
+) -> str:
     """A task at the first stage, in the workflow's team or the project's only team,
-    assigned to you; returns its identifier."""
+    assigned to you; returns its identifier. `description` is markdown."""
     project, team_name = workflow.project, workflow.team
     teams_filter = {"name": {"eq": team_name}} if team_name is not None else {}
     data = await graphql(
@@ -355,6 +357,7 @@ async def create_issue(api_key: str, workflow: Workflow, title: str) -> str:
                 "stateId": states[workflow.new],
                 "labelIds": [labels[stage_label]],
                 "assigneeId": data["viewer"]["id"],
+                **({"description": description} if description else {}),
             }
         },
     )

@@ -287,7 +287,9 @@ async def test_reject_note_is_its_own_confirm(
 def record_creates(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     sent: list[tuple[str, str]] = []
 
-    async def create_issue(api_key: str, workflow: Workflow, title: str) -> str:
+    async def create_issue(
+        api_key: str, workflow: Workflow, title: str, description: str = ""
+    ) -> str:
         sent.append((workflow.project, title))
         return "PRE-500"
 
@@ -328,7 +330,9 @@ def serve_new_task(monkeypatch: pytest.MonkeyPatch) -> list[Issue]:
     """Linear's tasks, where a created task shows up on the next fetch."""
     tasks = list(SAMPLE)
 
-    async def create_issue(api_key: str, workflow: Workflow, title: str) -> str:
+    async def create_issue(
+        api_key: str, workflow: Workflow, title: str, description: str = ""
+    ) -> str:
         tasks.append(issue(500, title, "design", updated_at="2025-12-02T10:05:00Z"))
         return "PRE-500"
 

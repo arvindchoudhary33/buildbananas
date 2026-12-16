@@ -174,6 +174,14 @@ async def test_create_issue_starts_at_design_assigned_to_you(
     ]
 
 
+async def test_create_issue_sends_a_description_when_there_is_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_create(monkeypatch, project_refs())
+    await linear.create_issue("key", Workflow(), "Fix it", "## Why\n\nIt is slow.")
+    assert sent[-1]["input"]["description"] == "## Why\n\nIt is slow."
+
+
 @pytest.mark.parametrize(
     ("refs", "message"),
     [

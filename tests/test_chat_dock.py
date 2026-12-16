@@ -1257,7 +1257,9 @@ async def test_the_console_creates_and_closes_tasks(
 ) -> None:
     sent: list[tuple[str, str]] = []
 
-    async def create_issue(api_key: str, workflow: Workflow, title: str) -> str:
+    async def create_issue(
+        api_key: str, workflow: Workflow, title: str, description: str = ""
+    ) -> str:
         sent.append(("create", title))
         return "PRE-500"
 

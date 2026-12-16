@@ -17,7 +17,11 @@ from buildbananas.core.jobs import describe
 from buildbananas.core.models import CONSOLE_TAG, Comment, Issue
 from buildbananas.services.chat import ChatError
 from buildbananas.services.chat_service import ChatService
-from buildbananas.services.console import ConsoleActionError, console_tools
+from buildbananas.services.console import (
+    CLARIFY_REQUEST,
+    ConsoleActionError,
+    console_tools,
+)
 from buildbananas.services.jobs import JobControlError
 from buildbananas.services.linear import LinearError
 from buildbananas.services.tasks import StepError, TaskService
@@ -50,14 +54,14 @@ class ProjectService:
             finishing=frozenset(self.tasks.finishing),
         )
 
-    def open_console(self, fresh: bool) -> None:
+    def open_console(self, fresh: bool, first: str | None = None) -> None:
         repo = self.tasks.repo
         # `C` is refused without a repo, so it is set here.
         assert repo is not None
         tools = console_tools(
             ConsoleHost(self), self.commands, repo, self.tasks.api_key
         )
-        self.chats.open_console(tools, fresh)
+        self.chats.open_console(tools, fresh, first)
 
     async def run(self, issue: Issue) -> tuple[str, str | None]:
         """Take the steps `s` asked about on `issue`.
@@ -113,13 +117,22 @@ class ProjectService:
         return done
 
     async def perform(
-        self, command: str, issue: Issue | None, arg: str | None, *, console: bool
+        self,
+        command: str,
+        issue: Issue | None,
+        arg: str | None,
+        *,
+        console: bool,
+        description: str | None = None,
     ) -> str:
         """Run one of `ACTIONS`, once its `available` check passed and its
-        `confirm` question was answered; `console` tags what the console wrote."""
+        `confirm` question was answered; `console` tags what the console wrote.
+
+        `description`: the new task's, for `new_task`.
+        """
         tasks = self.tasks
         if command == "new_task":
-            return await tasks.create(arg or "")
+            return await tasks.create(arg or "", description or "")
         if issue is None:
             raise StepError(f"{command} needs a task")
         note = f"{CONSOLE_TAG} {arg}" if console else arg or ""
@@ -168,6 +181,17 @@ class ProjectService:
         self.open_console(fresh)
         return None
 
+    def clarify(self, idea: str) -> str | None:
+        """Open a fresh console to shape `idea` into a task with the user; returns
+        why not."""
+        if problem := self.commands["console"].available(self.context_for(None)):
+            return problem
+        if problem := self.switch_problem():
+            return problem
+        self.chats.close()
+        self.open_console(True, CLARIFY_REQUEST.format(idea=idea.strip()))
+        return None
+
     def switch_problem(self) -> str | None:
         """Why the open chat cannot be closed for another now."""
         if self.chats.busy:
@@ -214,9 +238,17 @@ class ConsoleHost:
     async def ask(self, title: str, question: str) -> bool:
         return await self.project.chats.ask(title, question)
 
-    async def perform(self, command: str, issue: Issue | None, arg: str | None) -> str:
+    async def perform(
+        self,
+        command: str,
+        issue: Issue | None,
+        arg: str | None,
+        description: str | None = None,
+    ) -> str:
         try:
-            done = await self.project.perform(command, issue, arg, console=True)
+            done = await self.project.perform(
+                command, issue, arg, console=True, description=description
+            )
         except ACTION_ERRORS as error:
             raise ConsoleActionError(str(error)) from error
         self.store.notice(done)

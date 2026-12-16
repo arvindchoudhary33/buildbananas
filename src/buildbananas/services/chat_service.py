@@ -191,10 +191,13 @@ class ChatService:
         start = self._start_steering if steering else self._start_chat
         self.tasks.spawn(partial(start, issue, generation), "chat", fatal=False)
 
-    def open_console(self, tools: ConsoleTools, fresh: bool) -> None:
+    def open_console(
+        self, tools: ConsoleTools, fresh: bool, first: str | None = None
+    ) -> None:
+        """Open the console; `first` is sent as soon as it is open."""
         generation = self._show(None, False)
         self.tasks.spawn(
-            partial(self._start_console, tools, generation, fresh),
+            partial(self._start_console, tools, generation, fresh, first),
             "chat",
             fatal=False,
         )
@@ -382,7 +385,7 @@ class ChatService:
             await self.end_steering()
 
     async def _start_console(
-        self, tools: ConsoleTools, generation: int, fresh: bool
+        self, tools: ConsoleTools, generation: int, fresh: bool, first: str | None
     ) -> None:
         repo = self.tasks.repo
         # `C` is refused without a repo, so it is set here.
@@ -402,6 +405,9 @@ class ChatService:
             return
         if not self._attach(generation, session):
             await session.close()
+            return
+        if first:
+            self.send(first)
 
     def _on_store(self, event: Event) -> None:
         if isinstance(event, JobChanged) and event.identifier == self.identifier:
