@@ -291,9 +291,11 @@ class TaskService:
     async def load_jobs(self) -> None:
         # One poll at a time, or two could announce the same ending.
         try:
-            jobs = await self.settle_deaths(
-                await read_jobs(self.jobs_root, self.stall_minutes)
-            )
+            found = await read_jobs(self.jobs_root, self.stall_minutes)
+            # The jobs folder is shared by every project: only this one's tasks
+            # are its to settle, stop and announce.
+            mine = {i: job for i, job in found.items() if i in self.store.issues}
+            jobs = await self.settle_deaths(mine)
             self.store.set_jobs(jobs)
             await self.follow_log()
             self.stopping &= {i for i, job in jobs.items() if job.active}

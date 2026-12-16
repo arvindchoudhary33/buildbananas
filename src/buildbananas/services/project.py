@@ -6,7 +6,13 @@ chat, and the console's view of it all. No Textual, so any front end drives it.
 
 import time
 
-from buildbananas.core.commands import COMMANDS, Context, Step, run_steps
+from buildbananas.core.commands import (
+    COMMANDS,
+    Context,
+    Step,
+    has_stage_chat,
+    run_steps,
+)
 from buildbananas.core.jobs import describe
 from buildbananas.core.models import CONSOLE_TAG, Comment, Issue
 from buildbananas.services.chat import ChatError
@@ -17,6 +23,10 @@ from buildbananas.services.linear import LinearError
 from buildbananas.services.tasks import StepError, TaskService
 from buildbananas.services.worktree import WorktreeError
 from buildbananas.state import job_files
+
+# The commands that act on Linear or a job, which any front end may run.
+ACTIONS = ("run", "cancel", "approve", "reject", "comment", "new_task", "close_task")
+ACTION_ERRORS = (LinearError, JobControlError, WorktreeError, StepError, ChatError)
 
 
 class ProjectService:
@@ -102,6 +112,70 @@ class ProjectService:
             self.chats.close()
         return done
 
+    async def perform(
+        self, command: str, issue: Issue | None, arg: str | None, *, console: bool
+    ) -> str:
+        """Run one of `ACTIONS`, once its `available` check passed and its
+        `confirm` question was answered; `console` tags what the console wrote."""
+        tasks = self.tasks
+        if command == "new_task":
+            return await tasks.create(arg or "")
+        if issue is None:
+            raise StepError(f"{command} needs a task")
+        note = f"{CONSOLE_TAG} {arg}" if console else arg or ""
+        match command:
+            case "run":
+                done, warning = await self.run(issue)
+                return f"{done}. {warning}" if warning else done
+            case "cancel":
+                reason = "stopped from the console" if console else "cancelled"
+                return await tasks.stop(issue.identifier, reason)
+            case "approve":
+                return await tasks.approve(issue)
+            case "reject":
+                return await tasks.reject(issue, note)
+            case "comment":
+                return await tasks.comment(issue, note)
+            case "close_task":
+                return await self.close_task(issue)
+        raise StepError(f"Not an action: {command}")
+
+    def open_chat(self, issue: Issue) -> str | None:
+        """Open the chat on `issue`, or steer its running job; returns why not."""
+        if problem := self.commands["chat"].available(self.context_for(issue)):
+            return problem
+        identifier = issue.identifier
+        steering = identifier in self.store.busy
+        if not steering and not has_stage_chat(issue):
+            return f"{identifier} has no stage chat: ask the console about it"
+        if self.chats.identifier == identifier:
+            return None
+        if problem := self.switch_problem():
+            return problem
+        self.chats.close()
+        self.chats.open_task(issue, steering)
+        return None
+
+    def open_console_chat(self, fresh: bool) -> str | None:
+        """Open the console, unless it is open and not asked `fresh`; returns why not."""
+        if problem := self.commands["console"].available(self.context_for(None)):
+            return problem
+        if self.chats.console and not fresh:
+            return None
+        if problem := self.switch_problem():
+            return problem
+        self.chats.close()
+        self.open_console(fresh)
+        return None
+
+    def switch_problem(self) -> str | None:
+        """Why the open chat cannot be closed for another now."""
+        if self.chats.busy:
+            return (
+                f"{self.chats.name.capitalize()} is still answering: stop it, or wait"
+            )
+        return None
+
 
 class ConsoleHost:
     """What the console's tools see of the project: the board, and the key actions."""
@@ -141,28 +215,9 @@ class ConsoleHost:
         return await self.project.chats.ask(title, question)
 
     async def perform(self, command: str, issue: Issue | None, arg: str | None) -> str:
-        project, tasks = self.project, self.project.tasks
         try:
-            if command == "new_task":
-                done = await tasks.create(arg or "")
-            elif issue is None:
-                raise ConsoleActionError(f"The console needs a task for {command}")
-            elif command == "run":
-                done, warning = await project.run(issue)
-                done = f"{done}. {warning}" if warning else done
-            elif command == "cancel":
-                done = await tasks.stop(issue.identifier, "stopped from the console")
-            elif command == "approve":
-                done = await tasks.approve(issue)
-            elif command == "reject":
-                done = await tasks.reject(issue, f"{CONSOLE_TAG} {arg}")
-            elif command == "comment":
-                done = await tasks.comment(issue, f"{CONSOLE_TAG} {arg}")
-            elif command == "close_task":
-                done = await project.close_task(issue)
-            else:
-                raise ConsoleActionError(f"The console cannot run {command}")
-        except (LinearError, JobControlError, WorktreeError, StepError) as error:
+            done = await self.project.perform(command, issue, arg, console=True)
+        except ACTION_ERRORS as error:
             raise ConsoleActionError(str(error)) from error
         self.store.notice(done)
         return done

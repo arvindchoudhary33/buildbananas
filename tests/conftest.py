@@ -1,12 +1,14 @@
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
+import httpx
 import pytest
 
 from buildbananas.core.jobs import Job, JobState, JobStatus
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.workflow import Workflow
+from buildbananas.services import linear as linear_module
 from buildbananas.services import tasks as tasks_module
 from buildbananas.ui.app import BuildBananasApp
 
@@ -122,6 +124,22 @@ DISCUSSION = {
         ),
     ],
 }
+
+
+@pytest.fixture(autouse=True)
+def no_linear(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test may reach Linear. A request would also leave a connection on the
+    test's loop in the shared client, which a later test then fails to close.
+    Checked at the end, since background work may only log the failure."""
+    requests: list[str] = []
+
+    def shared_client() -> httpx.AsyncClient:
+        requests.append("Linear")
+        raise httpx.ConnectError("no Linear in tests")
+
+    monkeypatch.setattr(linear_module, "_shared_client", shared_client)
+    yield
+    assert requests == [], "a test sent a request to the real Linear API"
 
 
 @pytest.fixture
