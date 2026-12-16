@@ -13,11 +13,11 @@ from textual.widgets import Markdown
 
 from buildbananas.core.jobs import DIED, Activity
 from buildbananas.services import chat as chat_module
+from buildbananas.services import chat_service as chat_service_module
 from buildbananas.services import tasks as tasks_module
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import project_folder
 from buildbananas.state.job_files import EVENTS_FILE, job_folder
-from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 
 WIDE = (120, 30)
@@ -209,13 +209,13 @@ def chat_with_a_reply(app: BuildBananasApp, monkeypatch: pytest.MonkeyPatch):
     async def open_task_chat(*args):
         return await chat_module.open_task_chat(*args, client_factory=factory)
 
-    monkeypatch.setattr(app_module, "open_task_chat", open_task_chat)
+    monkeypatch.setattr(chat_service_module, "open_task_chat", open_task_chat)
     dock = app.chat_dock
 
     async def run_before(pilot) -> None:
         await settled(app)(pilot)
         await pilot.press("c")
-        await wait_for(pilot, lambda: dock.state == "open")
+        await wait_for(pilot, lambda: dock.chat.state == "open")
         await pilot.press(*"why", "space", *"two", "space", *"files", "escape", "enter")
         # The app sends from a worker; the reply waits until the client has the message.
         await wait_for(pilot, lambda: bool(clients[-1].sent))

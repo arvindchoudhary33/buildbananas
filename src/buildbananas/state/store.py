@@ -55,6 +55,13 @@ class JobEnded:
 
 
 @dataclass(frozen=True)
+class TaskCreated:
+    """A task was just created here: a front end may want to show it."""
+
+    identifier: str
+
+
+@dataclass(frozen=True)
 class LogChanged:
     identifier: str
 
@@ -91,6 +98,7 @@ Event = (
     | CommentsFailed
     | Notice
     | JobEnded
+    | TaskCreated
     | LogChanged
     | SelectionChanged
     | SyncChanged
@@ -123,6 +131,12 @@ class Filter:
     @property
     def active(self) -> bool:
         return bool(self.words) or self.stage is not None
+
+    def shows(self, issue: Issue) -> bool:
+        if self.stage is not None and issue.stage != self.stage:
+            return False
+        text = f"{issue.identifier} {issue.title} {issue.status}".lower()
+        return all(word in text for word in self.words)
 
 
 class Store:
@@ -223,6 +237,9 @@ class Store:
 
     def job_ended(self, job: Job) -> None:
         self._emit(JobEnded(job))
+
+    def task_created(self, identifier: str) -> None:
+        self._emit(TaskCreated(identifier))
 
     def add_log(
         self,

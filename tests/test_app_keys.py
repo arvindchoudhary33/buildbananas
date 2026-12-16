@@ -485,7 +485,7 @@ def gate_design_steps(
         started.append((task.identifier, task.stage))
 
     monkeypatch.setattr(tasks_module, "approve", approve)
-    monkeypatch.setattr(app_module, "start_job", start_job)
+    monkeypatch.setattr(tasks_module, "start_job", start_job)
     return approved, started
 
 
@@ -521,7 +521,7 @@ async def test_a_failed_step_says_where_it_stopped(
     async def start_job(root, repo: str, task: Issue) -> None:
         raise app_module.JobControlError("Could not start PRE-336: no systemd")
 
-    monkeypatch.setattr(app_module, "start_job", start_job)
+    monkeypatch.setattr(tasks_module, "start_job", start_job)
     app = make_app(issues=issues)
     app.tasks.repo = str(tmp_path)
     notes = capture_notes(app)
@@ -1228,7 +1228,7 @@ async def test_s_on_a_build_at_the_gate_approves_and_starts_the_verifier(
 
     monkeypatch.setattr(tasks_module, "check_handoff", check_handoff)
     monkeypatch.setattr(tasks_module, "approve", approve)
-    monkeypatch.setattr(app_module, "start_job", start_job)
+    monkeypatch.setattr(tasks_module, "start_job", start_job)
     app = make_app(issues=issues)
     app.tasks.repo = str(tmp_path)
     notes = capture_notes(app)

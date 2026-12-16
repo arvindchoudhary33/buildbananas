@@ -12,13 +12,14 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from buildbananas.core.jobs import DIED, Job, stop_note, superseded
-from buildbananas.core.models import Comment, Issue, latest_handoff
+from buildbananas.core.models import STAGES, Comment, Issue, latest_handoff, role_of
 from buildbananas.core.workflow import Workflow
 from buildbananas.services.jobs import (
     JobControlError,
     cancel_job,
     read_jobs,
     settle_death,
+    start_job,
 )
 from buildbananas.services.linear import (
     LinearError,
@@ -58,6 +59,10 @@ VERIFIED_CHANGED = (
 # A job gets TimeoutStopSec (60s) to stop, then a few seconds to record it.
 STOP_WAIT_SECONDS = 90.0
 STOP_POLL_SECONDS = 0.5
+
+
+class StepError(Exception):
+    """A step that cannot go on; the message says why, and what to do."""
 
 
 class TaskService:
@@ -202,10 +207,37 @@ class TaskService:
         return f"Commented on {issue.identifier}"
 
     async def create(self, title: str) -> str:
-        """Returns the new task's identifier, once the board has it."""
         identifier = await create_issue(self.api_key, self.workflow, title)
         await self.load_issues()
-        return identifier
+        self.store.task_created(identifier)
+        done = f"Created {identifier}: {title}"
+        issue = self.store.issues.get(identifier)
+        if issue and not self.store.filter.shows(issue):
+            return f"{done} (hidden by the filter)"
+        return done
+
+    async def approved_gate(self, identifier: str) -> Issue:
+        """Approve the stage as Linear has it now; returns the task at the next one."""
+        issue = self.store.issues.get(identifier)
+        if issue is None:
+            raise StepError(f"{identifier} is no longer on the board")
+        await self.approve(issue)
+        next_stage = STAGES[STAGES.index(issue.stage) + 1]
+        moved = self.store.issues.get(identifier)
+        if moved is None or moved.stage != next_stage:
+            raise StepError(
+                f"Linear does not show {identifier} in {next_stage} yet: refresh with "
+                f"R, then press s to start the {role_of(next_stage)}"
+            )
+        return moved
+
+    async def start(self, issue: Issue) -> str | None:
+        """Start the stage agent; returns a warning to show, if any."""
+        # `s` is refused without a repo, so it is set here.
+        assert self.repo is not None
+        warning = await start_job(self.jobs_root, self.repo, issue)
+        self.poll_jobs()
+        return warning
 
     async def close(self, issue: Issue) -> str:
         identifier = issue.identifier

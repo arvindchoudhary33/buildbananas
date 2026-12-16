@@ -18,7 +18,6 @@ from buildbananas.ui.board_rows import (
     group_name,
     group_of,
     group_of_key,
-    matches,
     stage_name,
 )
 from buildbananas.ui.decide import Card, card
@@ -365,7 +364,7 @@ class Detail(Vertical):
                 group_of(issue, agents.get(issue.identifier), self.store.workflow)
                 == group
                 for issue in self.store.issues.values()
-                if matches(issue, board_filter)
+                if board_filter.shows(issue)
             )
             return (
                 f"# {group_name(group)}\n\n{count} {'task' if count == 1 else 'tasks'}"

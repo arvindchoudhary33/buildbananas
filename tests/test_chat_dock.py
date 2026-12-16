@@ -20,6 +20,7 @@ from buildbananas.core.build_report import tree_of
 from buildbananas.core.models import STAGES, Comment, Issue
 from buildbananas.core.workflow import Workflow
 from buildbananas.services import chat as chat_module
+from buildbananas.services import chat_service as chat_service_module
 from buildbananas.services import tasks as tasks_module
 from buildbananas.services.chat import ChatError, final_prompt
 from buildbananas.services.console import DENIED, SETUP_REQUEST
@@ -65,12 +66,12 @@ def chats(monkeypatch: pytest.MonkeyPatch) -> Chats:
             root, repo, issue, comments, *args, client_factory=chats.factory
         )
 
-    monkeypatch.setattr(app_module, "open_task_chat", open_task_chat)
+    monkeypatch.setattr(chat_service_module, "open_task_chat", open_task_chat)
 
     async def open_console(*args):
         return await chat_module.open_console(*args, client_factory=chats.factory)
 
-    monkeypatch.setattr(app_module, "open_console", open_console)
+    monkeypatch.setattr(chat_service_module, "open_console", open_console)
     return chats
 
 
@@ -97,7 +98,7 @@ async def opened(app: BuildBananasApp, pilot) -> ChatDock:
     await loaded(app, pilot)
     await pilot.press("c")
     dock = app.chat_dock
-    await wait_for(pilot, lambda: dock.state == "open")
+    await wait_for(pilot, lambda: dock.chat.state == "open")
     return dock
 
 
@@ -189,7 +190,7 @@ async def test_a_turn_streams_into_the_transcript(chat_app, chats: Chats) -> Non
             "chat--tool:Read src/chat.py",
             "md:Checked.",
         ]
-        assert dock.last_reply == "Because **one** is the engine.\n\nChecked."
+        assert dock.chat.last_reply == "Because **one** is the engine.\n\nChecked."
 
 
 async def test_enter_and_shift_enter_add_lines_in_insert(
@@ -234,7 +235,7 @@ async def test_esc_in_normal_stops_a_running_reply(chat_app, chats: Chats) -> No
         dock = await opened(app, pilot)
         await pilot.press("ctrl+w", "j", "i")
         await send(pilot, "write it all out")
-        await wait_for(pilot, lambda: dock.busy)
+        await wait_for(pilot, lambda: dock.chat.busy)
         await pilot.press("escape")
         await wait_for(pilot, lambda: chats.client.interrupts == 1)
         assert dock.border_subtitle == "stopping · $0.00"
@@ -253,7 +254,7 @@ async def test_the_workspace_shows_the_task_or_the_chat(chat_app, chats: Chats) 
         await pilot.press("escape", "ctrl+w", "l")
         assert app.focused_pane() == "detail"
         assert app.detail.display and not dock.display
-        assert dock.is_open
+        assert dock.chat.is_open
         await pilot.press("ctrl+w", "h")
         assert app.detail.display
         await pilot.press("c")
@@ -344,9 +345,9 @@ async def test_c_on_another_task_moves_the_chat(chat_app, chats: Chats) -> None:
         first = chats.client
         await pilot.press("escape", "ctrl+w", "h", "j", "c")
         await wait_for(pilot, lambda: len(chats.clients) == 2)
-        await wait_for(pilot, lambda: dock.state == "open")
+        await wait_for(pilot, lambda: dock.chat.state == "open")
         assert first.disconnected
-        assert dock.identifier == "PRE-371"
+        assert dock.chat.identifier == "PRE-371"
         assert transcript(dock) == []
 
 
@@ -355,11 +356,11 @@ async def test_a_busy_chat_is_not_replaced(chat_app, chats: Chats) -> None:
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
         await send(pilot, "think hard")
-        await wait_for(pilot, lambda: dock.busy)
+        await wait_for(pilot, lambda: dock.chat.busy)
         notes = notes_of(app)
         await pilot.press("ctrl+w", "h", "j", "c")
         assert "still answering" in notes[-1]
-        assert dock.identifier == "PRE-336"
+        assert dock.chat.identifier == "PRE-336"
 
 
 async def test_tab_out_of_insert_returns_to_normal(chat_app, chats: Chats) -> None:
@@ -412,7 +413,7 @@ async def test_yy_yanks_the_last_reply(chat_app, chats: Chats) -> None:
         await pilot.press("i")
         await send(pilot, "hi")
         chats.client.push(text("Hello."), result(0.01))
-        await wait_for(pilot, lambda: dock.last_reply == "Hello.")
+        await wait_for(pilot, lambda: dock.chat.last_reply == "Hello.")
         await pilot.press("y", "y", "p")
         assert notes[-1] == "Yanked the last reply"
         assert dock.input.text == "Hello."
@@ -478,7 +479,7 @@ async def test_a_chat_that_ends_refuses_messages(chat_app, chats: Chats) -> None
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
         chats.client.push(OSError("broken pipe"))
-        await wait_for(pilot, lambda: dock.state == "ended")
+        await wait_for(pilot, lambda: dock.chat.state == "ended")
         notes = notes_of(app)
         await send(pilot, "hello?")
         assert "The chat has ended" in notes[-1]
@@ -493,13 +494,13 @@ async def test_a_chat_that_cannot_open_says_why(
     async def broken(*args) -> None:
         raise ChatError("Could not start Claude: no claude")
 
-    monkeypatch.setattr(app_module, "open_task_chat", broken)
+    monkeypatch.setattr(chat_service_module, "open_task_chat", broken)
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         await loaded(app, pilot)
         await pilot.press("c")
         dock = app.chat_dock
-        await wait_for(pilot, lambda: dock.state == "failed")
+        await wait_for(pilot, lambda: dock.chat.state == "failed")
         await pilot.pause()
         assert transcript(dock) == [
             "chat--notice:Could not open: Could not start Claude: no claude"
@@ -511,7 +512,7 @@ async def test_the_chat_budget_setting_reaches_the_session(
     chat_app, chats: Chats
 ) -> None:
     app = chat_app()
-    app.chat_budget_usd = 0.75
+    app.chats.chat_budget_usd = 0.75
     async with app.run_test(size=(120, 36)) as pilot:
         await opened(app, pilot)
         assert chats.client.options.max_budget_usd == 0.75
@@ -532,7 +533,7 @@ async def test_comments_are_fetched_when_not_loaded_yet(
         await loaded(app, pilot)
         app.store.comments.pop("PRE-336")
         await pilot.press("c")
-        await wait_for(pilot, lambda: app.chat_dock.state == "open")
+        await wait_for(pilot, lambda: app.chats.state == "open")
         assert chats.opened == [("PRE-336", 1)]
 
 
@@ -564,7 +565,7 @@ async def test_normal_mode_keys_leave_the_chat(
         assert app.focused_pane() == pane
         assert app.keys.mode is Mode.NORMAL
         assert chats.client.interrupts == 0
-        assert app.chat_dock.is_open
+        assert app.chats.is_open
         assert app.chat_dock.display == (pane == "board")
 
 
@@ -663,7 +664,7 @@ async def test_a_reopened_chat_shows_its_history_and_total_cost(
         await wait_for(pilot, lambda: len(dock.log.children) == 2)
         assert transcript(dock) == ["chat--user:why two files?", "md:One **engine**."]
         assert dock.border_subtitle == "ready · $0.30"
-        assert dock.last_reply == "One **engine**."
+        assert dock.chat.last_reply == "One **engine**."
         await send(pilot, "and now?")
         chats.client.push(text("Now this."), result(0.5))
         await wait_for(pilot, lambda: dock.border_subtitle == "ready · $0.50")
@@ -696,7 +697,7 @@ def posts(monkeypatch: pytest.MonkeyPatch) -> Posts:
     ) -> None:
         posts.posted.append((issue.identifier, role, text))
 
-    monkeypatch.setattr(app_module, "finish_stage", finish_stage)
+    monkeypatch.setattr(chat_service_module, "finish_stage", finish_stage)
     return posts
 
 
@@ -704,7 +705,7 @@ async def finalize(app: BuildBananasApp, pilot, chats: Chats, reply: str) -> Non
     await pilot.press("escape", "ctrl+s")
     await wait_for(pilot, lambda: len(chats.client.sent) == 1)
     chats.client.push(text(reply), result(0.3))
-    await wait_for(pilot, lambda: not app.chat_dock.busy)
+    await wait_for(pilot, lambda: not app.chats.busy)
 
 
 async def confirm_shown(app: BuildBananasApp, pilot) -> None:
@@ -740,7 +741,7 @@ async def test_ctrl_s_posts_the_final_design(
             f"md:{FINAL}",
             "chat--notice:Posted as the designer handoff. PRE-336 is In Review.",
         ]
-        assert dock.final is None
+        assert dock.chat.final is None
 
 
 async def test_a_reply_missing_sections_is_not_posted(
@@ -758,7 +759,7 @@ async def test_a_reply_missing_sections_is_not_posted(
             "Ask for it, then press Ctrl-s again."
         )
         assert app.question is None
-        assert dock.final is None
+        assert dock.chat.final is None
         assert posts.posted == []
 
 
@@ -792,9 +793,9 @@ async def test_a_message_after_the_final_asks_again(
         await pilot.press("i")
         await send(pilot, "one more thing")
         await wait_for(pilot, lambda: len(chats.client.sent) == 2)
-        assert dock.final is None
+        assert dock.chat.final is None
         chats.client.push(text("Done."), result(0.4))
-        await wait_for(pilot, lambda: not dock.busy)
+        await wait_for(pilot, lambda: not dock.chat.busy)
         await pilot.press("ctrl+s")
         await wait_for(pilot, lambda: len(chats.client.sent) == 3)
         assert chats.client.sent[-1] == final_prompt("design")
@@ -835,7 +836,7 @@ async def test_a_stopped_final_turn_is_not_checked(
         await wait_for(pilot, lambda: transcript(dock)[-1] == "chat--notice:Stopped.")
         await pilot.pause()
         assert app.question is None
-        assert dock.final is None
+        assert dock.chat.final is None
 
 
 BUILD_FINAL = "Renamed it.\n\n## Changes from chat\n- renamed\n\nCOMMIT: fix(x): rename"
@@ -851,7 +852,7 @@ async def build_chat(app: BuildBananasApp, pilot) -> None:
         )
     )
     await pilot.press("c")
-    await wait_for(pilot, lambda: app.chat_dock.state == "open")
+    await wait_for(pilot, lambda: app.chats.state == "open")
 
 
 @pytest.fixture
@@ -869,9 +870,9 @@ def worktrees(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
         return "aaaa"
 
     monkeypatch.setattr(chat_module, "ensure_worktree", ensure_worktree)
-    monkeypatch.setattr(app_module, "ensure_worktree", ensure_worktree)
-    monkeypatch.setattr(app_module, "handoff_text", handoff_text)
-    monkeypatch.setattr(app_module, "worktree_tree", worktree_tree)
+    monkeypatch.setattr(chat_service_module, "ensure_worktree", ensure_worktree)
+    monkeypatch.setattr(chat_service_module, "handoff_text", handoff_text)
+    monkeypatch.setattr(chat_service_module, "worktree_tree", worktree_tree)
     return seen
 
 
@@ -909,9 +910,9 @@ def edits(monkeypatch: pytest.MonkeyPatch, worktrees: list[str]) -> Edits:
     async def add_comment(api_key: str, issue: Issue, body: str) -> None:
         edits.comments.append((issue.identifier, body))
 
-    monkeypatch.setattr(app_module, "worktree_tree", worktree_tree)
-    monkeypatch.setattr(app_module, "changes_between", changes_between)
-    monkeypatch.setattr(app_module, "add_comment", add_comment)
+    monkeypatch.setattr(chat_service_module, "worktree_tree", worktree_tree)
+    monkeypatch.setattr(chat_service_module, "changes_between", changes_between)
+    monkeypatch.setattr(chat_service_module, "add_comment", add_comment)
     # make_app's fetch reads DISCUSSION on each call, so the fake handoffs show.
     monkeypatch.setitem(DISCUSSION, "PRE-304", edits.discussion)
     return edits
@@ -919,7 +920,7 @@ def edits(monkeypatch: pytest.MonkeyPatch, worktrees: list[str]) -> Edits:
 
 async def close_build_chat(app: BuildBananasApp, pilot) -> None:
     await pilot.press("escape", "q")
-    await wait_for(pilot, lambda: not app.chat_dock.is_open)
+    await wait_for(pilot, lambda: not app.chats.is_open)
     await app.workers.wait_for_complete()
 
 
@@ -1000,7 +1001,7 @@ async def test_a_clean_worktree_posts_nothing(
     async def handoff_text(worktree: Worktree, agent_text: str) -> str:
         raise NoChangesError(agent_text)
 
-    monkeypatch.setattr(app_module, "handoff_text", handoff_text)
+    monkeypatch.setattr(chat_service_module, "handoff_text", handoff_text)
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         await build_chat(app, pilot)
@@ -1047,7 +1048,7 @@ async def test_a_final_that_arrives_while_typing_waits_for_ctrl_s(
         await wait_for(pilot, lambda: len(chats.client.sent) == 1)
         await pilot.press("i", "h", "i")
         chats.client.push(text(FINAL), result(0.3))
-        await wait_for(pilot, lambda: dock.final == FINAL)
+        await wait_for(pilot, lambda: dock.chat.final == FINAL)
         await wait_for(
             pilot, lambda: transcript(dock)[-1].startswith("chat--notice:Ready")
         )
@@ -1062,7 +1063,7 @@ async def console_opened(app: BuildBananasApp, pilot) -> ChatDock:
     await loaded(app, pilot)
     await pilot.press("C")
     dock = app.chat_dock
-    await wait_for(pilot, lambda: dock.state == "open")
+    await wait_for(pilot, lambda: dock.chat.state == "open")
     return dock
 
 
@@ -1077,7 +1078,7 @@ async def test_capital_c_opens_the_console(chat_app, chats: Chats) -> None:
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await console_opened(app, pilot)
-        assert dock.console
+        assert dock.chat.console
         assert dock.border_title == "Console · all tasks"
         assert app.keys.mode is Mode.INSERT
         options = chats.client.options
@@ -1109,8 +1110,8 @@ async def test_c_on_a_task_without_a_stage_chat_asks_the_console(
         select(app, "PRE-390")
         await pilot.press("c")
         dock = app.chat_dock
-        await wait_for(pilot, lambda: dock.state == "open")
-        assert dock.console
+        await wait_for(pilot, lambda: dock.chat.state == "open")
+        assert dock.chat.console
         assert chats.opened == []
         assert dock.input.text == "About PRE-390: "
         assert app.keys.mode is Mode.INSERT
@@ -1126,8 +1127,8 @@ async def test_setup_opens_the_console_with_the_setup_request(
         await loaded(app, pilot)
         await pilot.press("colon", *"setup", "enter")
         dock = app.chat_dock
-        await wait_for(pilot, lambda: dock.state == "open")
-        assert dock.console
+        await wait_for(pilot, lambda: dock.chat.state == "open")
+        assert dock.chat.console
         assert dock.input.text == SETUP_REQUEST
         assert app.keys.mode is Mode.INSERT
         tools = chats.client.options.mcp_servers["console"]
@@ -1141,7 +1142,7 @@ async def test_console_from_the_command_line_is_ready_to_type(
     async with app.run_test(size=(120, 36)) as pilot:
         await loaded(app, pilot)
         await pilot.press("colon", *"console", "enter")
-        await wait_for(pilot, lambda: app.chat_dock.state == "open")
+        await wait_for(pilot, lambda: app.chats.state == "open")
         await pilot.pause()
         assert (app.keys.mode, app.focused_pane()) == (Mode.INSERT, "chat")
         await press_text(pilot, "hi")
@@ -1189,10 +1190,12 @@ async def test_a_console_write_asks_like_the_key(
 
 def app_console_tools(app: BuildBananasApp, chats: Chats):
     from buildbananas.services.console import console_tools
-    from buildbananas.ui.app import ConsoleHost
+    from buildbananas.services.project import ConsoleHost
 
     assert app.repo is not None
-    return console_tools(ConsoleHost(app), app.commands, app.repo, app.api_key).tools
+    return console_tools(
+        ConsoleHost(app.project), app.commands, app.repo, app.api_key
+    ).tools
 
 
 async def test_a_console_question_waits_while_typing(chat_app, chats: Chats) -> None:
@@ -1223,7 +1226,7 @@ async def test_closing_the_console_says_no_to_waiting_questions(
     async with app.run_test(size=(120, 36)) as pilot:
         await console_opened(app, pilot)
         verdict = ask_tool(chats, "approve", task="PRE-336")
-        await wait_for(pilot, lambda: bool(app.console_questions))
+        await wait_for(pilot, lambda: bool(app.chats.questions))
         app.close_chat()
         assert await verdict == PermissionResultDeny(message=DENIED)
         await pilot.pause()
@@ -1308,7 +1311,9 @@ async def test_capital_c_continues_and_console_new_starts_over(
         await pilot.press("escape", ":")
         await press_text(pilot, "console new")
         await pilot.press("enter")
-        await wait_for(pilot, lambda: len(chats.clients) == 2 and dock.state == "open")
+        await wait_for(
+            pilot, lambda: len(chats.clients) == 2 and dock.chat.state == "open"
+        )
         assert chats.client.options.resume is None
         assert not path.exists()
         assert dock.border_subtitle == "ready · $0.00"
@@ -1319,11 +1324,13 @@ async def test_c_and_capital_c_replace_each_other(chat_app, chats: Chats) -> Non
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await console_opened(app, pilot)
         await pilot.press("escape", "ctrl+w", "h", "c")
-        await wait_for(pilot, lambda: dock.state == "open" and not dock.console)
-        assert dock.identifier == "PRE-336"
+        await wait_for(
+            pilot, lambda: dock.chat.state == "open" and not dock.chat.console
+        )
+        assert dock.chat.identifier == "PRE-336"
         assert chats.clients[0].disconnected
         await pilot.press("escape", "ctrl+w", "h", "C")
-        await wait_for(pilot, lambda: dock.state == "open" and dock.console)
+        await wait_for(pilot, lambda: dock.chat.state == "open" and dock.chat.console)
         assert chats.clients[1].disconnected
 
 
@@ -1349,7 +1356,7 @@ async def test_console_tool_lines_drop_the_server_prefix(
         chats.client.push(
             tool("mcp__console__show_task", {"task": "PRE-336"}), result(0.1)
         )
-        await wait_for(pilot, lambda: not dock.busy)
+        await wait_for(pilot, lambda: not dock.chat.busy)
         assert "chat--tool:show_task PRE-336" in transcript(dock)
 
 
@@ -1389,9 +1396,9 @@ async def test_c_on_a_running_task_steers_its_agent(
         notes = notes_of(app)
         await pilot.press("right_curly_bracket", "j", "c")
         dock = app.chat_dock
-        await wait_for(pilot, lambda: dock.state == "open")
+        await wait_for(pilot, lambda: dock.chat.state == "open")
         await wait_for(pilot, lambda: len(transcript(dock)) == 3)
-        assert dock.steering
+        assert dock.chat.steering
         assert dock.border_title == "Steer · PRE-364 · designer running"
         assert transcript(dock) == [
             "md:Reading the runner first.",
@@ -1435,7 +1442,7 @@ async def test_c_on_a_running_task_steers_its_agent(
         add_events(app, "PRE-364", {"type": "result", "total_cost_usd": 0.42})
         jobs["PRE-364"] = job("PRE-364", "done")
         app.tasks.poll_jobs()
-        await wait_for(pilot, lambda: dock.status() == "finished")
+        await wait_for(pilot, lambda: dock.chat.status() == "finished")
         await wait_for(pilot, lambda: len(transcript(dock)) == 9)
         assert transcript(dock)[7:] == [
             "chat--notice:Not delivered, the designer had already given its final answer: "
@@ -1488,9 +1495,9 @@ def steps(monkeypatch: pytest.MonkeyPatch, posts: Posts) -> Steps:
     async def start_job(root, repo: str, issue: Issue) -> None:
         steps.started.append((issue.identifier, issue.stage))
 
-    monkeypatch.setattr(app_module, "finish_stage", finish_stage)
+    monkeypatch.setattr(chat_service_module, "finish_stage", finish_stage)
     monkeypatch.setattr(tasks_module, "approve", approve)
-    monkeypatch.setattr(app_module, "start_job", start_job)
+    monkeypatch.setattr(tasks_module, "start_job", start_job)
     return steps
 
 
@@ -1537,7 +1544,7 @@ async def test_s_in_a_design_chat_finishes_it_and_starts_the_build(
         assert steps.approved == ["PRE-336"]
         assert steps.started == [("PRE-336", "build")]
         await wait_for(pilot, lambda: chats.client.disconnected)
-        assert not dock.is_open
+        assert not dock.chat.is_open
         assert app.question is None
         await wait_for(pilot, lambda: notes[-1].startswith("PRE-336:"))
         assert notes[-1] == (
@@ -1583,8 +1590,8 @@ async def test_s_stops_when_the_final_misses_a_section(
             "Stopped at step 1 of 5 (Write the final design): The reply is missing "
             "## Risks: ask the chat for it, then press s again"
         )
-        assert dock.is_open
-        assert dock.final is None
+        assert dock.chat.is_open
+        assert dock.chat.final is None
         assert posts.posted == steps.approved == steps.started == []
         assert app.context().finishing == frozenset()
 
@@ -1648,6 +1655,6 @@ async def test_s_in_a_build_chat_hands_the_build_off_to_the_verifier(
             ("PRE-304", "builder", f"{BUILD_FINAL}\n\n(git status of bb/PRE-304)")
         ]
         await wait_for(pilot, lambda: chats.client.disconnected)
-        assert not app.chat_dock.is_open
+        assert not app.chats.is_open
         assert checked == steps.approved == ["PRE-304"]
         assert steps.started == [("PRE-304", "verify")]

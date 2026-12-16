@@ -15,7 +15,6 @@ from buildbananas.ui.board_rows import (
     badge,
     build_rows,
     group_of_key,
-    matches,
     needs_you,
 )
 
@@ -110,7 +109,7 @@ def test_only_done_tasks_have_no_gap() -> None:
 
 def test_every_word_must_match_the_id_title_or_status() -> None:
     def found(text: str) -> list[str]:
-        return [i.identifier for i in SAMPLE if matches(i, Filter(text))]
+        return [i.identifier for i in SAMPLE if Filter(text).shows(i)]
 
     assert found("TUI") == ["PRE-336", "PRE-371", "PRE-304"]
     assert found("tui in review") == ["PRE-336", "PRE-371"]

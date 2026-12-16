@@ -85,13 +85,6 @@ def group_of(issue: Issue, agent: str | None, workflow: Workflow) -> str:
     return TODO
 
 
-def matches(issue: Issue, board_filter: Filter) -> bool:
-    if board_filter.stage is not None and issue.stage != board_filter.stage:
-        return False
-    text = f"{issue.identifier} {issue.title} {issue.status}".lower()
-    return all(word in text for word in board_filter.words)
-
-
 def build_rows(
     issues: Collection[Issue],
     agents: Mapping[str, str],
@@ -102,7 +95,7 @@ def build_rows(
 ) -> list[Row]:
     members: dict[str, list[Issue]] = {group: [] for group in (*GROUPS, DONE)}
     for issue in issues:
-        if matches(issue, board_filter):
+        if board_filter.shows(issue):
             members[group_of(issue, agents.get(issue.identifier), workflow)].append(
                 issue
             )

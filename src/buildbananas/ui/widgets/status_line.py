@@ -5,7 +5,7 @@ from rich.text import Text
 from textual.widgets import Static
 
 from buildbananas.state.store import Event, Filter, JobEnded, Notice, Store, Sync
-from buildbananas.ui.board_rows import matches, needs_you, stage_name
+from buildbananas.ui.board_rows import needs_you, stage_name
 
 SYNC_TICK = 30.0
 GAP = "   "
@@ -103,7 +103,7 @@ class StatusLine(Static):
         store = self.store
         tone = "insert" if self.mode == "INSERT" else "mode"
         line = Text.assemble((f" {self.mode} ", self.style_of(tone)))
-        shown = sum(matches(i, store.filter) for i in store.issues.values())
+        shown = sum(store.filter.shows(i) for i in store.issues.values())
         chip = filter_label(store.filter, shown, len(store.issues))
         if self.subject:
             line.append(f"  {self.subject}", self.style_of("bright"))

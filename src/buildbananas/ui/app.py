@@ -1,11 +1,8 @@
 import asyncio
-import contextlib
 import os
 import shlex
 import subprocess
 import tempfile
-import time
-from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
@@ -21,7 +18,7 @@ from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Input
 
-from buildbananas.core.build_report import branch_of, commands_of, tree_of
+from buildbananas.core.build_report import branch_of, commands_of
 from buildbananas.core.commands import (
     BOARD,
     CHAT,
@@ -32,17 +29,12 @@ from buildbananas.core.commands import (
     Command,
     CommandLineError,
     Context,
-    Step,
     has_stage_chat,
     registry_problems,
     resolve,
-    run_steps,
 )
-from buildbananas.core.jobs import STOPPED, Job, describe
+from buildbananas.core.jobs import STOPPED, Job
 from buildbananas.core.models import (
-    CONSOLE_TAG,
-    OPERATOR_TAG,
-    STAGES,
     Comment,
     Issue,
     latest_handoff,
@@ -50,38 +42,28 @@ from buildbananas.core.models import (
 )
 from buildbananas.core.settings import DEFAULT_STALL_MINUTES
 from buildbananas.core.workflow import Workflow
-from buildbananas.services.chat import (
-    ChatError,
-    DockSession,
-    final_problem,
-    final_prompt,
-    open_console,
-    open_task_chat,
+from buildbananas.services.chat_service import (
+    ChatService,
+    Closed,
+    FinalReady,
+    Line,
+    QuestionAsked,
+    Unsent,
 )
 from buildbananas.services.console import (
     SETUP_REQUEST,
-    ConsoleActionError,
-    console_tools,
 )
 from buildbananas.services.jobs import (
     JobControlError,
-    start_job,
 )
 from buildbananas.services.linear import (
     LinearError,
-    add_comment,
     close_client,
-    finish_stage,
 )
-from buildbananas.services.steer import JobSteer
-from buildbananas.services.tasks import TaskService, Work
+from buildbananas.services.project import ProjectService
+from buildbananas.services.tasks import StepError, TaskService, Work
 from buildbananas.services.worktree import (
-    NoChangesError,
     WorktreeError,
-    changes_between,
-    ensure_worktree,
-    handoff_text,
-    worktree_tree,
 )
 from buildbananas.state import cache as cache_files
 from buildbananas.state import job_files
@@ -91,11 +73,11 @@ from buildbananas.state.files import project_folder
 from buildbananas.state.store import (
     Event,
     Filter,
-    JobChanged,
     JobEnded,
     Notice,
     SelectionChanged,
     Store,
+    TaskCreated,
 )
 from buildbananas.state.view import View, load_view, save_view
 from buildbananas.ui import vim
@@ -136,10 +118,6 @@ CANCELLED = "Nothing changed"
 NO_FOLDS = "Nothing to fold in the chat"
 
 
-class StepError(Exception):
-    """A step that cannot go on; the message says why, and what to do."""
-
-
 @dataclass(frozen=True)
 class Question:
     """A write waiting for its answer, tied to the task it was asked about."""
@@ -159,71 +137,6 @@ def check_handlers(commands: tuple[Command, ...], handlers: dict[str, Handler]) 
     ]
     if problems:
         raise RuntimeError("; ".join(problems))
-
-
-class ConsoleHost:
-    """What the console's tools see of the app: the board, and the key actions."""
-
-    def __init__(self, app: "BuildBananasApp") -> None:
-        self.app = app
-
-    def tasks(self) -> list[Issue]:
-        return list(self.app.store.issues.values())
-
-    def agent(self, identifier: str) -> str | None:
-        job = self.app.store.agent(identifier)
-        return describe(job, time.time()) if job else None
-
-    async def comments(self, issue: Issue) -> tuple[Comment, ...]:
-        cached = self.app.store.comments.get(issue.identifier)
-        if cached is not None:
-            return tuple(cached)
-        try:
-            return tuple(await self.app.tasks.fetch_comments(issue))
-        except LinearError as error:
-            raise ConsoleActionError(str(error)) from error
-
-    def job_log(self, identifier: str) -> str | None:
-        path = job_files.job_folder(self.app.jobs_root, identifier) / job_files.LOG_FILE
-        try:
-            return path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return None
-
-    def context_for(self, issue: Issue | None) -> Context:
-        return self.app.context_for(issue)
-
-    async def ask(self, title: str, question: str) -> bool:
-        return await self.app.ask_console(title, question)
-
-    async def perform(self, command: str, issue: Issue | None, arg: str | None) -> str:
-        app = self.app
-        try:
-            if command == "new_task":
-                done = await app.created(arg or "")
-            elif issue is None:
-                raise ConsoleActionError(f"The console needs a task for {command}")
-            elif command == "run":
-                done, warning = await app.ran(issue)
-                done = f"{done}. {warning}" if warning else done
-            elif command == "cancel":
-                done = await app.tasks.stop(
-                    issue.identifier, "stopped from the console"
-                )
-            elif command == "approve":
-                done = await app.tasks.approve(issue)
-            elif command == "reject":
-                done = await app.tasks.reject(issue, f"{CONSOLE_TAG} {arg}")
-            elif command == "comment":
-                done = await app.tasks.comment(issue, f"{CONSOLE_TAG} {arg}")
-            elif command == "close_task":
-                done = await app.closed(issue)
-            else:
-                raise ConsoleActionError(f"The console cannot run {command}")
-        except (LinearError, JobControlError, WorktreeError, StepError) as error:
-            raise ConsoleActionError(str(error)) from error
-        app.notify(done)
-        return done
 
 
 class BuildBananasApp(App):
@@ -288,10 +201,9 @@ class BuildBananasApp(App):
             stall_minutes,
             self.spawn,
         )
-        self.chat_budget_usd = chat_budget_usd
-        self.chat_dock = ChatDock(id=CHAT)
-        # The step waiting for the final the chat of that generation writes.
-        self._final_waiter: tuple[int, asyncio.Future[str | None]] | None = None
+        self.chats = ChatService(self.tasks, chat_budget_usd)
+        self.chat_dock = ChatDock(self.chats, id=CHAT)
+        self.project = ProjectService(self.tasks, self.chats)
         self.keymap_path = keymap_path or default_path()
         bindings, self.keymap_errors = load_keymap(
             default_bindings(COMMANDS), self.keymap_path
@@ -402,7 +314,6 @@ class BuildBananasApp(App):
             "quit": lambda *_: self.call_later(self.exit),
         }
         check_handlers(COMMANDS, self.handlers)
-        self.console_questions: deque[tuple[str, str, asyncio.Future[bool]]] = deque()
         self._key_timers: list[Timer] = []
         self._which_key_options: tuple[Option, ...] = ()
         self._return_pane = BOARD
@@ -410,8 +321,6 @@ class BuildBananasApp(App):
         self._pane: str | None = None
         self.zoomed = False
         self.narrow = False
-        # The open build chat's generation, task and worktree tree when it opened.
-        self._chat_tree: tuple[int, str, str] | None = None
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="panes"):
@@ -458,19 +367,13 @@ class BuildBananasApp(App):
         return self.chat_dock.input
 
     async def on_unmount(self) -> None:
-        opened = self.take_chat_tree()
-        session = self.chat_dock.hide()
-        if session:
-            await session.close()
-        if opened:
-            # Nowhere left to show a failure; approve still refuses the edits.
-            with contextlib.suppress(LinearError, WorktreeError):
-                await self.record_chat_edits(*opened)
+        await self.chats.shut_down()
         await close_client()
 
     def on_mount(self) -> None:
         self.board.border_title = self.folder
         self.store.subscribe(self.on_store)
+        self.chats.subscribe(self.on_chat)
         for error in self.keymap_errors:
             self.notify(error, severity="warning")
         self.narrow = self.size.width < NARROW_WIDTH
@@ -617,18 +520,7 @@ class BuildBananasApp(App):
         return self.context_for(self.highlighted_issue())
 
     def context_for(self, issue: Issue | None) -> Context:
-        dock = self.chat_dock
-        return Context(
-            issue=issue,
-            repo=self.repo,
-            workflow=self.workflow,
-            jobs=self.store.busy,
-            chat=dock.identifier,
-            final_stage=dock.stage if dock.final else None,
-            console=dock.console,
-            steering=dock.steering,
-            finishing=frozenset(self.tasks.finishing),
-        )
+        return self.project.context_for(issue)
 
     def dispatch(
         self,
@@ -788,9 +680,9 @@ class BuildBananasApp(App):
         self._key_timers.clear()
 
     def refresh_status_line(self) -> None:
-        dock = self.chat_dock
-        if self.focused_pane() == CHAT and dock.is_open:
-            subject = "console" if dock.console else dock.identifier or ""
+        chats = self.chats
+        if self.focused_pane() == CHAT and chats.is_open:
+            subject = "console" if chats.console else chats.identifier or ""
         else:
             issue = self.highlighted_issue()
             subject = issue.identifier if issue else ""
@@ -834,12 +726,12 @@ class BuildBananasApp(App):
 
     def show_workspace(self, pane: str) -> None:
         """The right side shows the task or the open chat, never both."""
-        chat = pane == CHAT and self.chat_dock.is_open
+        chat = pane == CHAT and self.chats.is_open
         self.detail.display = not chat
         self.chat_dock.display = chat
 
     def open_panes(self) -> tuple[str, ...]:
-        return PANES if self.chat_dock.is_open else (BOARD, DETAIL)
+        return PANES if self.chats.is_open else (BOARD, DETAIL)
 
     def cycle_pane(self, step: int) -> None:
         panes = self.open_panes()
@@ -980,14 +872,16 @@ class BuildBananasApp(App):
 
     def action_new_task(self, title: str) -> None:
         if title:
-            self.run_worker(self.linear_action(self.created(title)), exclusive=True)
+            self.run_worker(
+                self.linear_action(self.tasks.create(title)), exclusive=True
+            )
 
     def action_close_task(self) -> None:
         issue = self.highlighted_issue()
         if issue:
             # Its own group: closing may wait for an agent to stop.
             self.run_worker(
-                self.linear_action(self.closed(issue)),
+                self.linear_action(self.project.close_task(issue)),
                 group=f"close-{issue.identifier}",
                 exclusive=True,
             )
@@ -1003,7 +897,7 @@ class BuildBananasApp(App):
 
     async def run_agent(self, issue: Issue) -> None:
         try:
-            done, warning = await self.ran(issue)
+            done, warning = await self.project.run(issue)
         except (StepError, JobControlError) as error:
             self.notify(str(error), severity="error")
             return
@@ -1011,118 +905,6 @@ class BuildBananasApp(App):
             self.notify(f"{done}. {warning}", severity="warning")
         else:
             self.notify(done)
-
-    async def ran(self, issue: Issue) -> tuple[str, str | None]:
-        """Take the steps `s` asked about on `issue`.
-
-        Returns what they did, and a warning from starting the agent.
-        """
-        steps = run_steps(self.context_for(issue))
-        identifier = issue.identifier
-        dock = self.chat_dock
-        final = dock.final if dock.identifier == identifier else None
-        warning: str | None = None
-        self.tasks.finishing.add(identifier)
-        try:
-            for number, step in enumerate(steps, 1):
-                if len(steps) > 1:
-                    self.note_step(
-                        identifier, f"Step {number} of {len(steps)}: {step.text}"
-                    )
-                try:
-                    match step.id:
-                        case "write":
-                            final = await self.write_final()
-                        case "post":
-                            assert final is not None
-                            await self.handed_off(identifier, issue.stage, final)
-                        case "approve":
-                            issue = await self.approved_gate(identifier)
-                        case "close_chat":
-                            if dock.identifier == identifier:
-                                self.close_chat()
-                        case "start":
-                            warning = await self.started(issue)
-                except (
-                    StepError,
-                    ChatError,
-                    JobControlError,
-                    LinearError,
-                    WorktreeError,
-                ) as error:
-                    if len(steps) == 1:
-                        raise
-                    raise StepError(stopped_at(steps, number, error)) from error
-        finally:
-            self.tasks.finishing.discard(identifier)
-        if len(steps) == 1:
-            done = f"Started the {issue.stage} agent on {identifier}"
-        else:
-            done = f"{identifier}: {', '.join(step.done for step in steps)}"
-        return done, warning
-
-    def note_step(self, identifier: str, text: str) -> None:
-        if self.chat_dock.identifier == identifier:
-            self.chat_dock.note(text)
-
-    async def write_final(self) -> str:
-        """Ask the open chat for its final version, and check it."""
-        dock = self.chat_dock
-        problem = dock.problem()
-        if problem or dock.session is None:
-            raise StepError(problem or "")
-        if dock.busy:
-            raise StepError(
-                "The chat is still answering: wait, or stop it with Esc, "
-                "then press s again"
-            )
-        session, stage = dock.session, dock.stage
-        waiter: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
-        self._final_waiter = (dock.generation, waiter)
-        dock.finalizing = True
-        dock.final = None
-        try:
-            await session.send(final_prompt(stage))
-            dock.refresh_header()
-            reply = await waiter
-        except ChatError:
-            if dock.session is session:
-                dock.finalizing = False
-            raise
-        finally:
-            self._final_waiter = None
-        if reply is None:
-            raise StepError("The chat stopped before it wrote the final: press s again")
-        if missing := final_problem(stage, reply):
-            raise StepError(
-                f"The reply is missing {missing}: ask the chat for it, "
-                "then press s again"
-            )
-        dock.final = reply
-        return reply
-
-    async def approved_gate(self, identifier: str) -> Issue:
-        """Approve the stage as Linear has it now; returns the task at the next one."""
-        issue = self.store.issues.get(identifier)
-        if issue is None:
-            raise StepError(f"{identifier} is no longer on the board")
-        await self.tasks.approve(issue)
-        next_stage = STAGES[STAGES.index(issue.stage) + 1]
-        moved = self.store.issues.get(identifier)
-        if moved is None or moved.stage != next_stage:
-            raise StepError(
-                f"Linear does not show {identifier} in {next_stage} yet: refresh with "
-                f"R, then press s to start the {role_of(next_stage)}"
-            )
-        return moved
-
-    async def started(self, issue: Issue) -> str | None:
-        """Start the stage agent; returns a warning to show, if any."""
-        # `s` is refused without a repo, so it is set here.
-        assert self.repo is not None
-        warning = await start_job(self.jobs_root, self.repo, issue)
-        self.tasks.poll_jobs()
-        return warning
 
     def action_cancel(self) -> None:
         issue = self.highlighted_issue()
@@ -1156,23 +938,21 @@ class BuildBananasApp(App):
         if not steering and not has_stage_chat(issue):
             self.ask_console_about(issue)
             return
-        dock = self.chat_dock
-        if dock.identifier == issue.identifier:
+        chats = self.chats
+        if chats.identifier == issue.identifier:
             self.focus_pane(CHAT)
             return
-        if dock.busy:
+        if chats.busy:
             self.notify(
-                f"{dock.name.capitalize()} is still answering: "
+                f"{chats.name.capitalize()} is still answering: "
                 "stop it with Esc in the chat, or wait",
                 severity="warning",
             )
             return
         self.close_chat()
-        generation = dock.show(issue, steering)
+        chats.open_task(issue, steering)
         self.focus_pane(CHAT)
         self.enter_insert()
-        start = self.start_steering if steering else self.start_chat
-        self.run_worker(start(issue, generation), group="chat", exit_on_error=False)
 
     def ask_console_about(self, issue: Issue) -> None:
         """Open the console with a message about `issue` started, to finish and send."""
@@ -1185,7 +965,7 @@ class BuildBananasApp(App):
         """
         self.open_console(None)
         field = self.chat_input
-        if not self.chat_dock.console or field.text.strip():
+        if not self.chats.console or field.text.strip():
             return
         field.text = text
         field.go(len(field.text))
@@ -1198,67 +978,58 @@ class BuildBananasApp(App):
             )
             return
         fresh = arg == "new"
-        dock = self.chat_dock
-        if dock.console and not fresh:
+        chats = self.chats
+        if chats.console and not fresh:
             self.focus_pane(CHAT)
             return
-        if dock.busy:
+        if chats.busy:
             self.notify(
-                f"{dock.name.capitalize()} is still answering: "
+                f"{chats.name.capitalize()} is still answering: "
                 "stop it with Esc in the chat, or wait",
                 severity="warning",
             )
             return
         self.close_chat()
-        generation = dock.show(None)
+        self.project.open_console(fresh)
         self.focus_pane(CHAT)
         self.enter_insert()
-        self.run_worker(
-            self.start_console(generation, fresh), group="chat", exit_on_error=False
-        )
 
-    async def start_console(self, generation: int, fresh: bool) -> None:
-        dock = self.chat_dock
-        # `C` is refused without a repo, so it is set here.
-        assert self.repo is not None
-        tools = console_tools(ConsoleHost(self), self.commands, self.repo, self.api_key)
-        try:
-            session = await open_console(
-                self.jobs_root,
-                self.workflow.project,
-                self.repo,
-                tools,
-                partial(dock.deliver, generation),
-                fresh,
-                self.chat_budget_usd,
-            )
-        except ChatError as error:
-            dock.failed(generation, str(error))
-            return
-        if not dock.attach(generation, session):
-            await session.close()
-
-    async def ask_console(self, title: str, question: str) -> bool:
-        """A console write waits here for the user's yes, like a key's confirm."""
-        answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-        self.console_questions.append((title, question, answer))
-        if not self.show_console_question():
-            self.chat_dock.note(
-                "Waiting for your answer: press Esc to see the question"
-            )
-        return await answer
+    def on_chat(self, generation: int, line: Line) -> None:
+        if isinstance(line, Closed):
+            self.chat_closed()
+        elif isinstance(line, QuestionAsked):
+            if not self.show_console_question():
+                self.chats.note(
+                    "Waiting for your answer: press Esc to see the question"
+                )
+        elif isinstance(line, FinalReady):
+            # Typing, help or the command line keep the keys: ask once they are done.
+            if self.keys.mode is not Mode.NORMAL or isinstance(
+                self.screen, ModalScreen
+            ):
+                self.chats.note("Ready to post: press Ctrl-s in the chat")
+            else:
+                self.dispatch(self.commands["post"])
+        elif isinstance(line, Unsent):
+            field = self.chat_input
+            if not field.text:
+                field.text = line.text
 
     def show_console_question(self) -> bool:
         """Show the next waiting question, unless typing, help or a dialog has the keys."""
+        questions = self.chats.questions
         if (
-            not self.console_questions
+            not questions
             or self.keys.mode is not Mode.NORMAL
             or isinstance(self.screen, ModalScreen)
         ):
             return False
-        title, question, answer = self.console_questions.popleft()
+        question = questions.popleft()
         self.open_question(
-            title, question, False, partial(self.console_answered, answer)
+            question.title,
+            question.text,
+            False,
+            partial(self.console_answered, question.answer),
         )
         return True
 
@@ -1270,132 +1041,16 @@ class BuildBananasApp(App):
             self.notify(CANCELLED)
         self.show_console_question()
 
-    def drop_console_questions(self) -> None:
-        while self.console_questions:
-            _, _, answer = self.console_questions.popleft()
-            if not answer.done():
-                answer.set_result(False)
-
-    async def start_chat(self, issue: Issue, generation: int) -> None:
-        dock = self.chat_dock
-        # `c` is refused without a repo, so it is set here.
-        assert self.repo is not None
-        job = self.store.jobs.get(issue.identifier)
-        try:
-            comments = self.store.comments.get(issue.identifier)
-            if comments is None:
-                comments = tuple(await self.tasks.fetch_comments(issue))
-            session = await open_task_chat(
-                self.jobs_root,
-                self.repo,
-                issue,
-                comments,
-                job.state if job else None,
-                partial(dock.deliver, generation),
-                self.chat_budget_usd,
-            )
-            # Before the chat can edit anything, so closing it knows what it changed.
-            if issue.stage == "build":
-                worktree = await ensure_worktree(self.repo, issue.identifier)
-                tree = await worktree_tree(worktree.path)
-        except (ChatError, WorktreeError, LinearError) as error:
-            dock.failed(generation, str(error))
-            return
-        if not dock.attach(generation, session):
-            await session.close()
-            return
-        if issue.stage == "build":
-            self._chat_tree = (generation, issue.identifier, tree)
-
-    async def start_steering(self, issue: Issue, generation: int) -> None:
-        dock = self.chat_dock
-        session = JobSteer(
-            self.jobs_root,
-            issue.identifier,
-            issue.stage,
-            partial(dock.deliver, generation),
-        )
-        if dock.attach(generation, session):
-            await session.start()
-            # A job that ended before the chat attached sends no change to end it.
-            await self.end_steering()
-
-    async def end_steering(self) -> None:
-        dock = self.chat_dock
-        session = dock.session
-        if isinstance(session, JobSteer) and dock.identifier:
-            job = self.store.jobs.get(dock.identifier)
-            if job is None or not job.active:
-                await session.finish(job)
-                dock.refresh_header()
-
     def close_chat(self) -> None:
-        dock = self.chat_dock
-        if not dock.is_open:
-            return
-        in_chat = self.focused_pane() == CHAT
-        if in_chat:
+        self.chats.close()
+
+    def chat_closed(self) -> None:
+        if self.focused_pane() == CHAT:
             self.focus_pane(DETAIL)
         if self.keys.mode is Mode.INSERT:
             self.leave_insert()
-        if dock.console:
-            self.drop_console_questions()
-        if self._final_waiter and not self._final_waiter[1].done():
-            self._final_waiter[1].set_result(None)
-        opened = self.take_chat_tree()
-        session = dock.hide()
         self.show_workspace(DETAIL)
-        if session:
-            self.run_worker(self.end_session(session, opened), exit_on_error=False)
         self.refresh_status_line()
-
-    def take_chat_tree(self) -> tuple[str, str] | None:
-        """The open build chat's task and starting tree, forgotten once taken."""
-        opened, self._chat_tree = self._chat_tree, None
-        if opened is None or opened[0] != self.chat_dock.generation:
-            return None
-        return opened[1], opened[2]
-
-    async def end_session(
-        self, session: DockSession, opened: tuple[str, str] | None = None
-    ) -> None:
-        busy = session.busy
-        await session.close()
-        if busy:
-            self.notify("Closed the chat while it was answering: that reply stopped")
-        if opened:
-            try:
-                if await self.record_chat_edits(*opened):
-                    issue = self.store.issues[opened[0]]
-                    self.tasks.reload_comments(issue)
-            except (LinearError, WorktreeError) as error:
-                self.notify(
-                    f"Could not record the chat's edits on {opened[0]}: {error}",
-                    severity="error",
-                )
-
-    async def record_chat_edits(self, identifier: str, opened_tree: str) -> bool:
-        """Leave a trace on Linear of what a build chat changed and did not hand off."""
-        issue = self.store.issues.get(identifier)
-        if issue is None or self.repo is None:
-            return False
-        worktree = await ensure_worktree(self.repo, identifier)
-        tree = await worktree_tree(worktree.path)
-        if tree == opened_tree:
-            return False
-        handoff = latest_handoff(await self.tasks.fetch_comments(issue), "builder")
-        handed_off = tree_of(handoff) if handoff else None
-        if tree == handed_off:
-            return False
-        changes = "\n".join(await changes_between(worktree.path, handed_off, tree))
-        await add_comment(
-            self.api_key,
-            issue,
-            f"{OPERATOR_TAG} The build chat changed files that are in no handoff "
-            f"(tree `{tree}`):\n\n```\n{changes}\n```\n\n"
-            "Post them with Ctrl-s in the chat; approve refuses the build until then.",
-        )
-        return True
 
     def enter_insert(self, edit: Callable[[], None] | None = None) -> None:
         if edit:
@@ -1410,164 +1065,34 @@ class BuildBananasApp(App):
         self.refresh_status_line()
 
     def send_chat(self) -> None:
-        dock, field = self.chat_dock, self.chat_input
+        field = self.chat_input
         text = field.text
         if not text.strip():
             return
-        problem = dock.problem()
-        if problem or dock.session is None:
-            self.notify(problem or "", severity="warning")
+        problem = self.chats.send(text)
+        if problem is not None:
+            self.notify(problem, severity="warning")
             return
         field.clear()
-        dock.said(text)
-        self.run_worker(
-            self.send_message(dock.session, text),
-            group="chat-send",
-            exit_on_error=False,
-        )
-
-    async def send_message(self, session: DockSession, text: str) -> None:
-        dock, field = self.chat_dock, self.chat_input
-        try:
-            await session.send(text)
-        except ChatError as error:
-            self.notify(str(error), severity="error")
-            if dock.session is session and not field.text:
-                field.text = text
-            return
-        dock.refresh_header()
 
     def interrupt_chat(self) -> None:
-        session = self.chat_dock.session
-        if session is None or not session.busy:
+        if not self.chats.interrupt():
             self.escape()
-            return
-        self.chat_dock.stop_requested()
-        self.run_worker(self.stop_reply(session), exit_on_error=False)
-
-    async def stop_reply(self, session: DockSession) -> None:
-        try:
-            await session.interrupt()
-        except ChatError as error:
-            self.notify(str(error), severity="error")
 
     def finalize_chat(self) -> None:
-        dock = self.chat_dock
-        if dock.final:
+        if self.chats.final:
             # Checked already and nothing sent since: no need to pay for it again.
             self.dispatch(self.commands["post"])
             return
-        problem = dock.problem()
-        if problem or dock.session is None:
-            self.notify(problem or "", severity="warning")
-            return
-        if dock.busy:
-            self.notify(
-                "The chat is still answering: wait, or stop it with Esc",
-                severity="warning",
-            )
-            return
-        dock.asked_for_final()
-        self.run_worker(
-            self.ask_for_final(dock.session, final_prompt(dock.stage)),
-            group="chat-send",
-            exit_on_error=False,
-        )
-
-    async def ask_for_final(self, session: DockSession, prompt: str) -> None:
-        try:
-            await session.send(prompt)
-        except ChatError as error:
-            if self.chat_dock.session is session:
-                self.chat_dock.finalizing = False
-            self.notify(str(error), severity="error")
-            return
-        self.chat_dock.refresh_header()
-
-    @on(ChatDock.Finalized)
-    def check_final(self, message: ChatDock.Finalized) -> None:
-        dock = self.chat_dock
-        if message.generation != dock.generation:
-            return
-        waiting = self._final_waiter
-        if waiting and waiting[0] == message.generation:
-            if not waiting[1].done():
-                waiting[1].set_result(message.reply)
-            return
-        if message.reply is None:
-            return
-        missing = final_problem(dock.stage, message.reply)
-        if missing:
-            dock.note(
-                f"Not posted: the reply is missing {missing}. "
-                "Ask for it, then press Ctrl-s again."
-            )
-            return
-        dock.final = message.reply
-        # Typing, help or the command line keep the keys: ask once they are done.
-        if self.keys.mode is not Mode.NORMAL or isinstance(self.screen, ModalScreen):
-            dock.note("Ready to post: press Ctrl-s in the chat")
-            return
-        self.dispatch(self.commands["post"])
+        problem = self.chats.ask_for_final()
+        if problem is not None:
+            self.notify(problem, severity="warning")
 
     def post_final(self) -> None:
-        dock = self.chat_dock
-        if dock.identifier and dock.final:
-            self.run_worker(
-                self.post_handoff(dock.identifier, dock.stage, dock.final),
-                group="post",
-                exclusive=True,
-                exit_on_error=False,
-            )
-
-    async def post_handoff(self, identifier: str, stage: str, final: str) -> None:
-        try:
-            await self.handed_off(identifier, stage, final)
-        except StepError as error:
-            self.notify(f"{error}. Nothing was posted.", severity="error")
-            return
-        except (WorktreeError, LinearError) as error:
-            self.notify(str(error), severity="error")
-            return
-        role = "builder" if stage == "build" else "designer"
-        self.notify(f"{identifier}: posted the {role} handoff from the chat")
-
-    async def handed_off(self, identifier: str, stage: str, final: str) -> None:
-        """Post the chat's final as the stage's handoff, which sets the gate."""
-        issue = self.store.issues.get(identifier)
-        problem = None
-        if issue is None:
-            problem = f"{identifier} is no longer on the board"
-        elif issue.stage != stage:
-            problem = f"{identifier} moved to {issue.stage} since the chat opened"
-        elif identifier in self.store.busy:
-            problem = f"{identifier} has an agent running"
-        if problem or issue is None:
-            raise StepError(problem)
-        role = "builder" if stage == "build" else "designer"
-        text = final
-        if role == "builder":
-            assert self.repo is not None
-            worktree = await ensure_worktree(self.repo, identifier)
-            try:
-                text = await handoff_text(worktree, final)
-            except NoChangesError as error:
-                raise StepError(
-                    f"{identifier}: the worktree has no uncommitted changes, "
-                    "so there is no build to hand off"
-                ) from error
-        await finish_stage(self.api_key, self.workflow, issue, role, text)
-        dock = self.chat_dock
-        if dock.identifier == identifier and dock.final == final:
-            dock.final = None
-            dock.note(
-                f"Posted as the {role} handoff. {identifier} is {self.workflow.gate}."
-            )
-        self.tasks.reload_comments(issue)
-        await self.tasks.load_issues()
+        self.chats.post()
 
     def yank_reply(self) -> None:
-        reply = self.chat_dock.last_reply
+        reply = self.chats.last_reply
         if not reply:
             self.notify("No reply to yank yet")
             return
@@ -1692,19 +1217,6 @@ class BuildBananasApp(App):
             return f" · next: {self.store.selected}"
         return " · nothing else needs you"
 
-    async def created(self, title: str) -> str:
-        identifier = await self.tasks.create(title)
-        done = f"Created {identifier}: {title}"
-        if identifier in self.store.issues and not self.board.reveal(identifier):
-            return f"{done} (hidden by the filter)"
-        return done
-
-    async def closed(self, issue: Issue) -> str:
-        done = await self.tasks.close(issue)
-        if self.chat_dock.identifier == issue.identifier:
-            self.close_chat()
-        return done
-
     def spawn(
         self, work: Work, group: str, *, exclusive: bool = False, fatal: bool = True
     ) -> None:
@@ -1713,22 +1225,13 @@ class BuildBananasApp(App):
     def on_store(self, event: Event) -> None:
         if isinstance(event, Notice):
             self.notify(event.text, severity=event.severity)
+        elif isinstance(event, TaskCreated):
+            self.board.reveal(event.identifier)
         elif isinstance(event, JobEnded):
             self.notify_ended(event.job)
-        elif isinstance(event, JobChanged):
-            if event.identifier == self.chat_dock.identifier:
-                self.run_worker(self.end_steering, exit_on_error=False)
         elif isinstance(event, SelectionChanged):
             self.refresh_status_line()
             issue = self.highlighted_issue()
             if issue:
                 self.tasks.reload_comments(issue, "discussion")
                 self.run_worker(self.tasks.follow_log, group="log", exclusive=True)
-
-
-def stopped_at(steps: tuple[Step, ...], number: int, error: Exception) -> str:
-    step = steps[number - 1]
-    reason = str(error).rstrip(".")
-    text = f"Stopped at step {number} of {len(steps)} ({step.text}): {reason}"
-    done = [s.done for s in steps[: number - 1]]
-    return f"{text}. Done before it: {', '.join(done)}." if done else text
