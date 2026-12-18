@@ -12,6 +12,7 @@ from buildbananas.services.chat import (
     CHANGES_SECTION,
     Notice,
     TextChunk,
+    ToolCall,
     TurnEnded,
     final_prompt,
 )
@@ -112,6 +113,33 @@ async def test_lines_from_a_replaced_chat_are_dropped(opened: Opened) -> None:
     opened.reply("Late reply", generation=old)
     assert TextChunk("Late reply") not in opened.lines
     assert chats.last_reply == ""
+
+
+async def test_the_transcript_holds_what_the_open_chat_showed(
+    opened: Opened,
+) -> None:
+    await opened.open()
+    chats = opened.chats
+    assert chats.send("Hello") is None
+    await opened.spawned.run_all()
+    generation = chats.generation
+    chats.deliver(generation, TextChunk("Hi, "))
+    chats.deliver(generation, TextChunk("there."))
+    chats.deliver(generation, ToolCall("Read", "app.py"))
+    chats.deliver(generation, TextChunk("Done."))
+    chats.deliver(generation, TurnEnded(False, None, 0.1))
+    assert chats.transcript == [
+        Said("Hello"),
+        TextChunk("Hi, there."),
+        ToolCall("Read", "app.py"),
+        TextChunk("Done."),
+        TurnEnded(False, None, 0.1),
+    ]
+
+    chats.close()
+    assert chats.transcript == []
+    await opened.open()
+    assert chats.transcript == []
 
 
 async def test_closing_ends_the_session_and_says_no_to_waiting_questions(

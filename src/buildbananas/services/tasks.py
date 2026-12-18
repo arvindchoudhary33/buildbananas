@@ -395,16 +395,8 @@ class TaskService:
         identifier, started_at = issue.identifier, job.state.started_at
         read = self.log_read
         offset = read[2] if read and read[:2] == (identifier, started_at) else 0
-        stamp = await asyncio.to_thread(
-            job_files.events_stamp, self.jobs_root, identifier
-        )
-        # A file smaller than what was read is a new run's, even if its state
-        # has not been read yet.
-        restart = offset == 0 or (stamp is not None and stamp[0] < offset)
-        if restart:
-            offset = 0
-        events, offset = await asyncio.to_thread(
-            job_files.read_events, self.jobs_root, identifier, offset
+        events, offset, restart = await asyncio.to_thread(
+            job_files.read_log, self.jobs_root, identifier, offset
         )
         # The selection may have moved on while the file was read.
         if self.store.selected != identifier:

@@ -9,9 +9,9 @@ from typing import Any
 
 import pytest
 from bananad_harness import AT_GATE, Running, next_event, next_line
-from conftest import issue
+from conftest import issue, job
 from test_chat_service import FakeSession
-from test_tasks import serve
+from test_tasks import serve, serve_jobs
 
 from buildbananas.bananad import server as server_module
 from buildbananas.bananad.client import BananadError
@@ -27,6 +27,8 @@ from buildbananas.bananad.units import service_unit, socket_unit
 from buildbananas.core.models import Issue
 from buildbananas.services import chat_service as chat_service_module
 from buildbananas.services import tasks as tasks_module
+from buildbananas.services.chat import TextChunk
+from buildbananas.state.job_files import EVENTS_FILE, job_folder
 
 
 async def refused(call: Any) -> BananadError:
@@ -169,6 +171,77 @@ async def test_the_open_chat_is_shared_by_every_front_end(
     assert (await next_line(second, "closed"))["chat"]["open"] is False
     error = await refused(second.call("chat.send", project=project, text="Hi"))
     assert error.message == "No chat is open"
+
+
+async def test_a_front_end_that_joins_late_gets_the_chat_so_far(
+    monkeypatch: pytest.MonkeyPatch, running: Running
+) -> None:
+    async def open_task_chat(*args: object) -> FakeSession:
+        return FakeSession()
+
+    monkeypatch.setattr(chat_service_module, "open_task_chat", open_task_chat)
+    first, project = await running.opened()
+    await first.call("subscribe", project=project)
+    await first.call("chat.open", project=project, task="PRE-2")
+    await next_line(first, "changed")
+    await first.call("chat.send", project=project, text="Hello")
+    chats = running.daemon.projects[project].chats
+    chats.deliver(chats.generation, TextChunk("Hi, "))
+    chats.deliver(chats.generation, TextChunk("there."))
+
+    second = await running.client()
+    snapshot = await second.call("subscribe", project=project)
+    assert snapshot["transcript"] == [
+        {"kind": "said", "text": "Hello"},
+        {"kind": "text_chunk", "text": "Hi, there."},
+    ]
+
+
+async def test_a_tasks_log_is_read_on_from_where_the_last_read_ended(
+    monkeypatch: pytest.MonkeyPatch, running: Running
+) -> None:
+    building = job("PRE-2", "running")
+    serve_jobs(monkeypatch, {"PRE-2": building})
+    client, project = await running.opened()
+    tasks = running.daemon.projects[project].tasks
+    await tasks.load_jobs()
+    folder = job_folder(tasks.jobs_root, "PRE-2")
+    folder.mkdir(parents=True, exist_ok=True)
+    first, second = {"type": "one"}, {"type": "two"}
+    path = folder / EVENTS_FILE
+    path.write_text(json.dumps(first) + "\n")
+
+    log = await client.call("task.log", project=project, task="PRE-2")
+    assert log["started_at"] == building.state.started_at
+    assert (log["events"], log["restart"]) == ([first], True)
+    path.write_text(path.read_text() + json.dumps(second) + "\n")
+    more = await client.call(
+        "task.log",
+        project=project,
+        task="PRE-2",
+        started_at=log["started_at"],
+        offset=log["offset"],
+    )
+    assert (more["events"], more["restart"]) == ([second], False)
+
+    # What was read belongs to another run: this one is read from the start.
+    other = await client.call(
+        "task.log",
+        project=project,
+        task="PRE-2",
+        started_at=log["started_at"] + 1,
+        offset=more["offset"],
+    )
+    assert (other["events"], other["restart"]) == ([first, second], True)
+
+    assert await client.call("task.log", project=project, task="PRE-3") is None
+    error = await refused(
+        client.call("task.log", project=project, task="PRE-2", offset=-1)
+    )
+    assert (error.code, error.message) == (
+        INVALID_PARAMS,
+        "offset must be a whole number, 0 or more",
+    )
 
 
 async def test_a_chat_on_a_task_with_no_stage_chat_is_refused(

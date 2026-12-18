@@ -150,6 +150,17 @@ def read_events(
     return events, offset
 
 
+def read_log(
+    root: Path, identifier: str, offset: int
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """The events after `offset`, the offset to read from next, and whether the
+    log started over: a file smaller than `offset` is a new run's."""
+    stamp = events_stamp(root, identifier)
+    restart = offset == 0 or (stamp is not None and stamp[0] < offset)
+    events, offset = read_events(root, identifier, 0 if restart else offset)
+    return events, offset, restart
+
+
 def _read_lines(path: Path, offset: int) -> tuple[list[bytes], int]:
     # A line still being written waits for the next read.
     try:

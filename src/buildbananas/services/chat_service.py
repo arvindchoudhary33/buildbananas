@@ -128,6 +128,8 @@ class ChatService:
         # The checked final reply, ready to post until anything else is sent.
         self.final: str | None = None
         self.questions: deque[Question] = deque()
+        # What the open chat showed so far, for a front end that joins it later.
+        self.transcript: list[Line] = []
         self._reply: list[str] = []
         # The `s` step waiting for the final the running turn writes.
         self._final_waiter: asyncio.Future[str | None] | None = None
@@ -141,8 +143,21 @@ class ChatService:
         return lambda: self._listeners.remove(listener)
 
     def _emit(self, line: Line, generation: int | None = None) -> None:
+        if generation in (None, self.generation):
+            self._transcribe(line)
         for listener in list(self._listeners):
             listener(self.generation if generation is None else generation, line)
+
+    def _transcribe(self, line: Line) -> None:
+        transcript = self.transcript
+        if isinstance(line, Cleared | Closed):
+            transcript.clear()
+        elif isinstance(line, ChatEvent | Said):
+            last = transcript[-1] if transcript else None
+            if isinstance(line, TextChunk) and isinstance(last, TextChunk):
+                transcript[-1] = TextChunk(last.text + line.text)
+            else:
+                transcript.append(line)
 
     @property
     def busy(self) -> bool:
@@ -238,6 +253,7 @@ class ChatService:
         """Forget the open chat; returns its session for the caller to close."""
         session = self.session
         self.generation += 1
+        self.transcript.clear()
         self.identifier = None
         self.console = False
         self.steering = False

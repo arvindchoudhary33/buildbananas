@@ -188,6 +188,30 @@ async def test_a_chat_streams_replies_and_stays_open_when_you_leave(
     assert next(iter(running.daemon.projects.values())).chats.identifier == "PRE-2"
 
 
+async def test_joining_an_open_chat_shows_what_it_said_so_far(
+    monkeypatch: pytest.MonkeyPatch, running: Running
+) -> None:
+    session = fake_session(monkeypatch, "open_task_chat")
+    first = Terminal()
+    chatting = asyncio.create_task(bb(running, first, "chat", "PRE-2"))
+    await first.screen.shows("Talking to the design chat on PRE-2.")
+    await wait_until_open(running)
+    first.type("Why a cache?")
+    await asyncio.wait_for(session.got.wait(), WAIT)
+    reply(running, "Because the board is slow.")
+    await first.screen.shows("Because the board is slow.\n")
+    first.type(None)
+    assert await chatting == 0
+
+    second = Terminal()
+    joining = asyncio.create_task(bb(running, second, "chat", "PRE-2"))
+    await second.screen.shows("Because the board is slow.\n")
+    second.type(None)
+    assert await joining == 0
+    shown = second.screen.getvalue()
+    assert shown.index("Talking to the design chat") < shown.index("> Why a cache?")
+
+
 async def wait_until_open(running: Running) -> None:
     project = next(iter(running.daemon.projects.values()))
     opened = asyncio.Event()

@@ -245,6 +245,7 @@ class Daemon:
             "subscribe": self.subscribe,
             "unsubscribe": self.unsubscribe,
             "task.comments": self.task_comments,
+            "task.log": self.task_log,
             "action.check": self.action_check,
             "action.run": self.action_run,
             "chat.open": self.chat_open,
@@ -436,6 +437,28 @@ class Daemon:
                 raise RpcError(REFUSED, str(failure)) from failure
         return [wire.comment_json(comment) for comment in comments]
 
+    async def task_log(self, _: Connection, params: Mapping[str, Any]) -> Any:
+        """What the task's job wrote after `offset` in the run that started at
+        `started_at`; another run, or a log that started over, is read from 0."""
+        project = self.project(params)
+        issue = self.issue(project, params)
+        job = project.service.store.jobs.get(issue.identifier)
+        if job is None:
+            return None
+        started_at = job.state.started_at
+        offset = count(params, "offset")
+        if params.get("started_at") != started_at:
+            offset = 0
+        events, offset, restart = await asyncio.to_thread(
+            job_files.read_log, project.tasks.jobs_root, issue.identifier, offset
+        )
+        return {
+            "started_at": started_at,
+            "events": events,
+            "offset": offset,
+            "restart": restart,
+        }
+
     def checked(
         self, project: Project, params: Mapping[str, Any], allowed: tuple[str, ...]
     ) -> tuple[str, Issue | None, str | None, str | None]:
@@ -567,6 +590,13 @@ def flag(params: Mapping[str, Any], name: str) -> bool:
     value = params.get(name, False)
     if not isinstance(value, bool):
         raise RpcError(INVALID_PARAMS, f"{name} must be true or false")
+    return value
+
+
+def count(params: Mapping[str, Any], name: str) -> int:
+    value = params.get(name, 0)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise RpcError(INVALID_PARAMS, f"{name} must be a whole number, 0 or more")
     return value
 
 

@@ -284,26 +284,28 @@ class Chat:
         # A question waiting for the next line typed, and what to do with the answer.
         self.asked: Callable[[bool], Awaitable[None]] | None = None
         self.interrupting: asyncio.Task[Any] | None = None
+        # What the chat said before this front end joined it.
+        self.earlier: list[dict[str, Any]] = []
 
     async def task(self, identifier: str) -> int:
-        snapshot = await loaded(self.io, self.client, self.project)
-        await self.client.call("subscribe", project=self.project)
-        already = snapshot["chat"]["identifier"] == identifier
-        self.chat = await self.call("chat.open", task=identifier)
-        if already and self.chat["state"] == "open":
-            self.io.say(
-                f"Joined the open chat on {identifier}; earlier messages are not shown."
-            )
-        return await self.talk()
+        await loaded(self.io, self.client, self.project)
+        return await self.open("chat.open", task=identifier)
 
     async def console(self, fresh: bool) -> int:
-        await self.client.call("subscribe", project=self.project)
-        self.chat = await self.call("chat.console", fresh=fresh)
-        return await self.talk()
+        return await self.open("chat.console", fresh=fresh)
 
     async def clarify(self, idea: str) -> int:
-        await self.client.call("subscribe", project=self.project)
-        self.chat = await self.call("chat.clarify", idea=idea)
+        return await self.open("chat.clarify", idea=idea)
+
+    async def open(self, method: str, **params: Any) -> int:
+        snapshot = await self.client.call("subscribe", project=self.project)
+        # The events heard before the snapshot are in it.
+        while not self.client.events.empty():
+            self.client.events.get_nowait()
+        self.chat = await self.call(method, **params)
+        # The same chat it was: joined, not opened, so show what it said so far.
+        if self.chat["generation"] == snapshot["chat"]["generation"]:
+            self.earlier = snapshot["transcript"]
         return await self.talk()
 
     async def call(self, method: str, **params: Any) -> Any:
@@ -313,6 +315,11 @@ class Chat:
         if not self.io.interactive:
             raise Refused("A chat needs a terminal to type in")
         self.title()
+        for line in self.earlier:
+            self.show(line)
+        self.end_stream()
+        # A question may have waited since before this front end joined.
+        self.answer()
         loop = asyncio.get_running_loop()
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(signal.SIGINT, self.stop)
@@ -432,7 +439,10 @@ class Chat:
         if event["type"] != "chat":
             return False
         self.chat = event["chat"]
-        line = event["line"]
+        return self.show(event["line"])
+
+    def show(self, line: dict[str, Any]) -> bool:
+        """Show one line of the chat; True when the chat is done with."""
         kind = line["kind"]
         if kind == "text_chunk":
             self.streaming = True

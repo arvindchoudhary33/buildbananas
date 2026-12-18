@@ -54,6 +54,7 @@ def snapshot(project: ProjectService, key: str) -> Json:
         "agents": store.agents,
         "sync": asdict(store.sync),
         "chat": chat_state(project.chats),
+        "transcript": [chat_line(line) for line in project.chats.transcript],
     }
 
 
