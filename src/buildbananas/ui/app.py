@@ -1,9 +1,8 @@
-import asyncio
 import os
 import shlex
 import subprocess
 import tempfile
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -18,6 +17,8 @@ from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Input
 
+from buildbananas.bananad.client import Client
+from buildbananas.bananad.remote import Connect, RemoteError, RemoteProject
 from buildbananas.core.build_report import branch_of, commands_of
 from buildbananas.core.commands import (
     BOARD,
@@ -40,10 +41,9 @@ from buildbananas.core.models import (
     latest_handoff,
     role_of,
 )
-from buildbananas.core.settings import DEFAULT_STALL_MINUTES
 from buildbananas.core.workflow import Workflow
 from buildbananas.services.chat_service import (
-    ChatService,
+    Cleared,
     Closed,
     FinalReady,
     Line,
@@ -53,30 +53,16 @@ from buildbananas.services.chat_service import (
 from buildbananas.services.console import (
     SETUP_REQUEST,
 )
-from buildbananas.services.jobs import (
-    JobControlError,
-)
-from buildbananas.services.linear import (
-    LinearError,
-    close_client,
-)
-from buildbananas.services.project import ProjectService
-from buildbananas.services.tasks import StepError, TaskService, Work
-from buildbananas.services.worktree import (
-    WorktreeError,
-)
-from buildbananas.state import cache as cache_files
-from buildbananas.state import job_files
+from buildbananas.services.tasks import Work
 from buildbananas.state import view as view_files
-from buildbananas.state.cache import Cache
-from buildbananas.state.files import project_folder
+from buildbananas.state.files import WriteError, project_folder
 from buildbananas.state.store import (
     Event,
     Filter,
+    JobChanged,
     JobEnded,
     Notice,
     SelectionChanged,
-    Store,
     TaskCreated,
 )
 from buildbananas.state.view import View, load_view, save_view
@@ -166,44 +152,27 @@ class BuildBananasApp(App):
 
     def __init__(
         self,
-        api_key: str,
-        workflow: Workflow,
-        repo: str | None,
+        path: str,
+        connect: Connect = Client.connect,
         keymap_path: Path | None = None,
-        cache_root: Path | None = None,
         state_root: Path | None = None,
-        stall_minutes: int = DEFAULT_STALL_MINUTES,
-        chat_budget_usd: float | None = None,
         folder: str = TITLE,
     ) -> None:
+        """`path`: a folder in the repo whose project bananad shows."""
         super().__init__()
         self.register_theme(ROSE_PINE)
         self.theme = ROSE_PINE.name
-        self.api_key = api_key
-        self.workflow = workflow
-        project = workflow.project
         # The board is titled after the folder you work in, not the Linear project.
         self.folder = folder
-        self.store = Store(workflow)
-        self.view_folder = project_folder(
-            state_root or view_files.default_root(), project
-        )
-        self.saved_view: View | None = None
-        # Jobs share the state root with the view, outside any project folder.
-        self.jobs_root = state_root or job_files.default_root()
-        self.tasks = TaskService(
-            api_key,
-            workflow,
-            repo,
-            self.store,
-            Cache(project_folder(cache_root or cache_files.default_root(), project)),
-            self.jobs_root,
-            stall_minutes,
-            self.spawn,
-        )
-        self.chats = ChatService(self.tasks, chat_budget_usd)
+        self.project = RemoteProject(path, connect, self.spawn)
+        self.store = self.project.store
+        self.chats = self.project.chats
         self.chat_dock = ChatDock(self.chats, id=CHAT)
-        self.project = ProjectService(self.tasks, self.chats)
+        self.view_root = state_root or view_files.default_root()
+        self.saved_view: View | None = None
+        self.write_warned = False
+        # Console text to put in the message box once the console has opened.
+        self._prefill: str | None = None
         self.keymap_path = keymap_path or default_path()
         bindings, self.keymap_errors = load_keymap(
             default_bindings(COMMANDS), self.keymap_path
@@ -326,7 +295,7 @@ class BuildBananasApp(App):
         with Horizontal(id="panes"):
             yield Board(self.store, id=BOARD)
             with Vertical(id="right"):
-                yield Detail(self.store, self.workflow.project, self.key_for, id=DETAIL)
+                yield Detail(self.store, self.key_for, id=DETAIL)
                 yield self.chat_dock
         yield WhichKey()
         yield ToastBar()
@@ -352,7 +321,15 @@ class BuildBananasApp(App):
 
     @property
     def repo(self) -> str | None:
-        return self.tasks.repo
+        return self.project.repo
+
+    @property
+    def workflow(self) -> Workflow:
+        return self.store.workflow
+
+    @property
+    def view_folder(self) -> Path:
+        return project_folder(self.view_root, self.workflow.project)
 
     @property
     def board(self) -> Board:
@@ -367,8 +344,8 @@ class BuildBananasApp(App):
         return self.chat_dock.input
 
     async def on_unmount(self) -> None:
-        await self.chats.shut_down()
-        await close_client()
+        # The chat stays open in bananad, for this or any other front end.
+        await self.project.close()
 
     def on_mount(self) -> None:
         self.board.border_title = self.folder
@@ -377,14 +354,25 @@ class BuildBananasApp(App):
         for error in self.keymap_errors:
             self.notify(error, severity="warning")
         self.narrow = self.size.width < NARROW_WIDTH
-        self.restore_view()
         self.apply_zoom()
-        self.tasks.load_cache()
+        self.run_worker(self.connect(), group="bananad-start")
+
+    async def connect(self) -> None:
+        try:
+            await self.project.open()
+            # The view is the project's, and its rows come with the snapshot.
+            self.restore_view()
+            await self.project.follow()
+        except RemoteError as error:
+            self.exit(return_code=1, message=str(error))
+            return
         self.action_refresh()
         # On a widget, not the app: an app timer outlives the widgets at shutdown.
         self.board.set_interval(VIEW_SAVE_INTERVAL, self.save_view)
-        self.tasks.poll_jobs()
-        self.board.set_interval(JOB_POLL_INTERVAL, self.tasks.poll_jobs)
+        self.board.set_interval(JOB_POLL_INTERVAL, self.follow_log)
+
+    def follow_log(self) -> None:
+        self.spawn(self.project.follow_log, "log", exclusive=True, fatal=False)
 
     def exit(self, *args, **kwargs) -> None:
         self.save_view()
@@ -427,7 +415,13 @@ class BuildBananasApp(App):
         view = self.current_view()
         if view != self.saved_view:
             self.saved_view = view
-            self.tasks.write_file(lambda: save_view(self.view_folder, view))
+            try:
+                save_view(self.view_folder, view)
+            except WriteError as error:
+                # Saves are a convenience, so a failed one warns once and goes on.
+                if not self.write_warned:
+                    self.write_warned = True
+                    self.notify(str(error), severity="warning")
 
     def on_resize(self, event: events.Resize) -> None:
         narrow = event.size.width < NARROW_WIDTH
@@ -850,70 +844,84 @@ class BuildBananasApp(App):
         self.move(direction * max(1, height // 2))
 
     def action_refresh(self) -> None:
-        self.tasks.refresh()
+        self.project.refresh()
         issue = self.highlighted_issue()
         if issue:
-            self.tasks.reload_comments(issue, "discussion")
+            self.project.reload_comments(issue, "discussion")
 
     def action_approve(self) -> None:
         issue = self.highlighted_issue()
         if issue:
-            self.run_worker(self.approve_issue(issue), exclusive=True)
+            self.act("approve", issue, decided=True)
 
     def action_reject(self, note: str) -> None:
         issue = self.highlighted_issue()
         if issue and note:
-            self.run_worker(self.reject_issue(issue, note), exclusive=True)
+            self.act("reject", issue, note, decided=True)
 
     def action_comment(self, text: str) -> None:
         issue = self.highlighted_issue()
         if issue and text:
-            self.run_worker(self.comment_issue(issue, text), exclusive=True)
+            self.act("comment", issue, text)
 
     def action_new_task(self, title: str) -> None:
         if title:
-            self.run_worker(
-                self.linear_action(self.tasks.create(title)), exclusive=True
-            )
+            self.act("new_task", None, title)
 
     def action_close_task(self) -> None:
         issue = self.highlighted_issue()
         if issue:
             # Its own group: closing may wait for an agent to stop.
-            self.run_worker(
-                self.linear_action(self.project.close_task(issue)),
-                group=f"close-{issue.identifier}",
-                exclusive=True,
-            )
+            self.act("close_task", issue, group=f"close-{issue.identifier}")
 
     def action_run(self) -> None:
         issue = self.highlighted_issue()
         if issue:
-            self.run_worker(
-                self.run_agent(issue),
-                group=f"agent-{issue.identifier}",
-                exit_on_error=False,
-            )
-
-    async def run_agent(self, issue: Issue) -> None:
-        try:
-            done, warning = await self.project.run(issue)
-        except (StepError, JobControlError) as error:
-            self.notify(str(error), severity="error")
-            return
-        if warning:
-            self.notify(f"{done}. {warning}", severity="warning")
-        else:
-            self.notify(done)
+            self.act("run", issue, group=f"agent-{issue.identifier}")
 
     def action_cancel(self) -> None:
         issue = self.highlighted_issue()
         if issue:
-            self.run_worker(
-                self.tasks.stop_and_tell(issue.identifier, "cancelled"),
-                group=f"agent-{issue.identifier}",
-                exit_on_error=False,
-            )
+            self.act("cancel", issue, group=f"agent-{issue.identifier}")
+
+    def act(
+        self,
+        command: str,
+        issue: Issue | None,
+        arg: str | None = None,
+        *,
+        decided: bool = False,
+        group: str = "action",
+    ) -> None:
+        """Have bananad run `command`, which was asked about here.
+
+        `decided` moves you on to the next task that needs you once it worked.
+        """
+        # Not exclusive: bananad runs each one, so each tells how it went.
+        self.run_worker(
+            self.acted(command, issue, arg, decided),
+            group=group,
+            exit_on_error=False,
+        )
+
+    async def acted(
+        self, command: str, issue: Issue | None, arg: str | None, decided: bool
+    ) -> None:
+        try:
+            done = await self.project.perform(command, issue, arg)
+        except RemoteError as error:
+            self.notify(str(error), severity="error")
+            return
+        if done.warning:
+            self.notify(f"{done.text}. {done.warning}", severity="warning")
+            return
+        if command == "new_task" and done.task:
+            created = self.store.issues.get(done.task)
+            if created and not self.store.filter.shows(created):
+                self.notify(f"{done.text} (hidden by the filter)")
+                return
+        moved = self.after_decision(issue) if decided and issue else ""
+        self.notify(done.text + moved)
 
     def notify_ended(self, job: Job) -> None:
         state = job.state
@@ -949,8 +957,7 @@ class BuildBananasApp(App):
                 severity="warning",
             )
             return
-        self.close_chat()
-        chats.open_task(issue, steering)
+        self.project.open_chat(issue)
         self.focus_pane(CHAT)
         self.enter_insert()
 
@@ -963,39 +970,57 @@ class BuildBananasApp(App):
 
         A message you already started there is kept.
         """
-        self.open_console(None)
+        opened = self.open_console(None)
+        if opened is None:
+            return
+        if opened:
+            self.prefill(text)
+        else:
+            # A new console's first line clears the message box.
+            self._prefill = text
+
+    def prefill(self, text: str) -> None:
         field = self.chat_input
-        if not self.chats.console or field.text.strip():
+        if field.text.strip():
             return
         field.text = text
         field.go(len(field.text))
         self.enter_insert()
 
-    def open_console(self, arg: str | None) -> None:
+    def open_console(self, arg: str | None) -> bool | None:
+        """True when the console was open already, False when it opens now, None
+        when it cannot."""
         if arg not in (None, "new"):
             self.notify(
                 f"Not a console option: {arg} (try :console new)", severity="warning"
             )
-            return
+            return None
         fresh = arg == "new"
         chats = self.chats
         if chats.console and not fresh:
             self.focus_pane(CHAT)
-            return
+            return True
         if chats.busy:
             self.notify(
                 f"{chats.name.capitalize()} is still answering: "
                 "stop it with Esc in the chat, or wait",
                 severity="warning",
             )
-            return
-        self.close_chat()
+            return None
         self.project.open_console(fresh)
         self.focus_pane(CHAT)
         self.enter_insert()
+        return False
 
     def on_chat(self, generation: int, line: Line) -> None:
-        if isinstance(line, Closed):
+        if isinstance(line, Cleared):
+            # The chat asked for is open: the status line names it now.
+            self.refresh_status_line()
+            text, self._prefill = self._prefill, None
+            if text is not None and self.chats.console:
+                # After the dock cleared the box for the new chat.
+                self.call_later(self.prefill, text)
+        elif isinstance(line, Closed) and not self.chats.opening:
             self.chat_closed()
         elif isinstance(line, QuestionAsked):
             if not self.show_console_question():
@@ -1024,19 +1049,20 @@ class BuildBananasApp(App):
             or isinstance(self.screen, ModalScreen)
         ):
             return False
-        question = questions.popleft()
+        question = questions[0]
+        # Answered once shown: no other dialog may show it while this one waits.
+        self.chats.answered.add(question["id"])
         self.open_question(
-            question.title,
-            question.text,
+            question["title"],
+            question["text"],
             False,
-            partial(self.console_answered, question.answer),
+            partial(self.console_answered, question["id"]),
         )
         return True
 
-    def console_answered(self, answer: asyncio.Future[bool], reply: str | None) -> None:
+    def console_answered(self, question: int, reply: str | None) -> None:
         self.close_question()
-        if not answer.done():
-            answer.set_result(reply is not None)
+        self.chats.answer(question, reply is not None)
         if reply is None:
             self.notify(CANCELLED)
         self.show_console_question()
@@ -1080,19 +1106,24 @@ class BuildBananasApp(App):
             self.escape()
 
     def finalize_chat(self) -> None:
-        if self.chats.final:
+        if self.chats.final_ready:
             # Checked already and nothing sent since: no need to pay for it again.
             self.dispatch(self.commands["post"])
             return
-        problem = self.chats.ask_for_final()
-        if problem is not None:
-            self.notify(problem, severity="warning")
+        self.chats.ask_for_final()
 
     def post_final(self) -> None:
         self.chats.post()
 
     def yank_reply(self) -> None:
-        reply = self.chats.last_reply
+        self.run_worker(self.yank_last_reply(), group="yank", exclusive=True)
+
+    async def yank_last_reply(self) -> None:
+        try:
+            reply = await self.project.last_reply()
+        except RemoteError as error:
+            self.notify(str(error), severity="error")
+            return
         if not reply:
             self.notify("No reply to yank yet")
             return
@@ -1125,8 +1156,8 @@ class BuildBananasApp(App):
         self, issue: Issue, what: str, part: Callable[[str], str | None]
     ) -> None:
         try:
-            comments = await self.tasks.fetch_comments(issue)
-        except LinearError as error:
+            comments = await self.project.fetch_comments(issue)
+        except RemoteError as error:
             self.notify(str(error), severity="error")
             return
         self.copy_from_handoff(issue, comments, what, part)
@@ -1189,26 +1220,6 @@ class BuildBananasApp(App):
     def highlighted_issue(self) -> Issue | None:
         return self.store.selected_issue
 
-    async def approve_issue(self, issue: Issue) -> None:
-        await self.linear_action(self.tasks.approve(issue), decided=issue)
-
-    async def reject_issue(self, issue: Issue, comment: str) -> None:
-        await self.linear_action(self.tasks.reject(issue, comment), decided=issue)
-
-    async def comment_issue(self, issue: Issue, body: str) -> None:
-        await self.linear_action(self.tasks.comment(issue, body))
-
-    async def linear_action(
-        self, action: Awaitable[str], decided: Issue | None = None
-    ) -> None:
-        """`decided` moves you on to the next task that needs you once it worked."""
-        try:
-            done = await action
-        except (LinearError, WorktreeError, JobControlError) as error:
-            self.notify(str(error), severity="error")
-            return
-        self.notify(done + (self.after_decision(decided) if decided else ""))
-
     def after_decision(self, issue: Issue) -> str:
         """Move on to the next task that needs you, unless you already moved."""
         if self.store.selected != issue.identifier:
@@ -1229,9 +1240,11 @@ class BuildBananasApp(App):
             self.board.reveal(event.identifier)
         elif isinstance(event, JobEnded):
             self.notify_ended(event.job)
+        elif isinstance(event, JobChanged) and event.identifier == self.store.selected:
+            self.follow_log()
         elif isinstance(event, SelectionChanged):
             self.refresh_status_line()
             issue = self.highlighted_issue()
             if issue:
-                self.tasks.reload_comments(issue, "discussion")
-                self.run_worker(self.tasks.follow_log, group="log", exclusive=True)
+                self.project.reload_comments(issue, "discussion")
+                self.follow_log()

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import itertools
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from buildbananas.bananad.protocol import (
     request,
     socket_path,
 )
+
+NOT_RUNNING = "bananad is not running: install it once with `bananad install`"
 
 
 class BananadError(Exception):
@@ -38,6 +41,10 @@ class Client:
         self.events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._ids = itertools.count(1)
         self._waiting: dict[int, asyncio.Future[Any]] = {}
+        # Set once bananad closed the connection: no reply or event comes after.
+        self.ended = asyncio.Event()
+        # When set, takes each event as it is read, before any reply read after it.
+        self.on_event: Callable[[dict[str, Any]], None] | None = None
         self._reading = asyncio.create_task(self._read())
 
     @classmethod
@@ -68,13 +75,17 @@ class Client:
         except (ConnectionError, ValueError):
             pass
         finally:
+            self.ended.set()
             for reply in self._waiting.values():
                 if not reply.done():
                     reply.set_exception(Disconnected("bananad closed the connection"))
 
     def _take(self, message: dict[str, Any]) -> None:
         if message.get("method") == "event":
-            self.events.put_nowait(message["params"])
+            if self.on_event:
+                self.on_event(message["params"])
+            else:
+                self.events.put_nowait(message["params"])
             return
         reply = self._waiting.get(message.get("id"))
         if reply is None or reply.done():

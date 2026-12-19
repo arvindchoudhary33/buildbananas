@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from bananad_harness import served, state_root
 from claude_agent_sdk import (
     PermissionResultAllow,
     PermissionResultDeny,
@@ -76,11 +77,9 @@ def chats(monkeypatch: pytest.MonkeyPatch) -> Chats:
 
 
 @pytest.fixture
-def chat_app(make_app, tmp_path: Path):
-    def make() -> BuildBananasApp:
-        app = make_app()
-        app.tasks.repo = str(tmp_path)
-        return app
+def chat_app(make_app):
+    def make(settings: dict[str, str] | None = None) -> BuildBananasApp:
+        return make_app(settings=settings)
 
     return make
 
@@ -190,7 +189,9 @@ async def test_a_turn_streams_into_the_transcript(chat_app, chats: Chats) -> Non
             "chat--tool:Read src/chat.py",
             "md:Checked.",
         ]
-        assert dock.chat.last_reply == "Because **one** is the engine.\n\nChecked."
+        assert (
+            served(app).chats.last_reply == "Because **one** is the engine.\n\nChecked."
+        )
 
 
 async def test_enter_and_shift_enter_add_lines_in_insert(
@@ -413,7 +414,7 @@ async def test_yy_yanks_the_last_reply(chat_app, chats: Chats) -> None:
         await pilot.press("i")
         await send(pilot, "hi")
         chats.client.push(text("Hello."), result(0.01))
-        await wait_for(pilot, lambda: dock.chat.last_reply == "Hello.")
+        await wait_for(pilot, lambda: served(app).chats.last_reply == "Hello.")
         await pilot.press("y", "y", "p")
         assert notes[-1] == "Yanked the last reply"
         assert dock.input.text == "Hello."
@@ -511,8 +512,7 @@ async def test_a_chat_that_cannot_open_says_why(
 async def test_the_chat_budget_setting_reaches_the_session(
     chat_app, chats: Chats
 ) -> None:
-    app = chat_app()
-    app.chats.chat_budget_usd = 0.75
+    app = chat_app({"BUILDBANANAS_CHAT_BUDGET_USD": "0.75"})
     async with app.run_test(size=(120, 36)) as pilot:
         await opened(app, pilot)
         assert chats.client.options.max_budget_usd == 0.75
@@ -643,7 +643,7 @@ async def test_word_objects_act_on_the_word_under_the_cursor(
 
 
 async def test_a_reopened_chat_shows_its_history_and_total_cost(
-    chat_app, chats: Chats, monkeypatch: pytest.MonkeyPatch
+    chat_app, chats: Chats, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     def get_session_messages(session_id: str, directory: str) -> list[SessionMessage]:
         user = {"role": "user", "content": "why two files?"}
@@ -658,13 +658,15 @@ async def test_a_reopened_chat_shows_its_history_and_total_cost(
 
     monkeypatch.setattr(chat_module, "get_session_messages", get_session_messages)
     app = chat_app()
-    save_chat(app.jobs_root, "PRE-336", "design", ChatRecord("chat-1", None, 0.3, 0.3))
+    save_chat(
+        state_root(tmp_path), "PRE-336", "design", ChatRecord("chat-1", None, 0.3, 0.3)
+    )
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
         await wait_for(pilot, lambda: len(dock.log.children) == 2)
         assert transcript(dock) == ["chat--user:why two files?", "md:One **engine**."]
         assert dock.border_subtitle == "ready · $0.30"
-        assert dock.chat.last_reply == "One **engine**."
+        assert served(app).chats.last_reply == "One **engine**."
         await send(pilot, "and now?")
         chats.client.push(text("Now this."), result(0.5))
         await wait_for(pilot, lambda: dock.border_subtitle == "ready · $0.50")
@@ -741,7 +743,7 @@ async def test_ctrl_s_posts_the_final_design(
             f"md:{FINAL}",
             "chat--notice:Posted as the designer handoff. PRE-336 is In Review.",
         ]
-        assert dock.chat.final is None
+        assert served(app).chats.final is None
 
 
 async def test_a_reply_missing_sections_is_not_posted(
@@ -759,7 +761,7 @@ async def test_a_reply_missing_sections_is_not_posted(
             "Ask for it, then press Ctrl-s again."
         )
         assert app.question is None
-        assert dock.chat.final is None
+        assert served(app).chats.final is None
         assert posts.posted == []
 
 
@@ -793,7 +795,7 @@ async def test_a_message_after_the_final_asks_again(
         await pilot.press("i")
         await send(pilot, "one more thing")
         await wait_for(pilot, lambda: len(chats.client.sent) == 2)
-        assert dock.chat.final is None
+        assert served(app).chats.final is None
         chats.client.push(text("Done."), result(0.4))
         await wait_for(pilot, lambda: not dock.chat.busy)
         await pilot.press("ctrl+s")
@@ -836,7 +838,7 @@ async def test_a_stopped_final_turn_is_not_checked(
         await wait_for(pilot, lambda: transcript(dock)[-1] == "chat--notice:Stopped.")
         await pilot.pause()
         assert app.question is None
-        assert dock.chat.final is None
+        assert served(app).chats.final is None
 
 
 BUILD_FINAL = "Renamed it.\n\n## Changes from chat\n- renamed\n\nCOMMIT: fix(x): rename"
@@ -1029,7 +1031,7 @@ async def test_a_task_that_moved_stage_posts_nothing(
         moved = dataclasses.replace(
             app.store.issues["PRE-336"], labels=("stage: build", "Feature")
         )
-        app.store.issues["PRE-336"] = moved
+        served(app).service.store.issues["PRE-336"] = moved
         await pilot.press("y")
         await wait_for(pilot, lambda: bool(notes) and "Nothing" in notes[-1])
         assert notes[-1] == (
@@ -1048,7 +1050,7 @@ async def test_a_final_that_arrives_while_typing_waits_for_ctrl_s(
         await wait_for(pilot, lambda: len(chats.client.sent) == 1)
         await pilot.press("i", "h", "i")
         chats.client.push(text(FINAL), result(0.3))
-        await wait_for(pilot, lambda: dock.chat.final == FINAL)
+        await wait_for(pilot, lambda: served(app).chats.final == FINAL)
         await wait_for(
             pilot, lambda: transcript(dock)[-1].startswith("chat--notice:Ready")
         )
@@ -1192,9 +1194,12 @@ def app_console_tools(app: BuildBananasApp, chats: Chats):
     from buildbananas.services.console import console_tools
     from buildbananas.services.project import ConsoleHost
 
-    assert app.repo is not None
+    project = served(app)
     return console_tools(
-        ConsoleHost(app.project), app.commands, app.repo, app.api_key
+        ConsoleHost(project.service),
+        project.service.commands,
+        project.key,
+        project.tasks.api_key,
     ).tools
 
 
@@ -1301,11 +1306,11 @@ async def test_the_comment_command_posts_untagged(
 
 
 async def test_capital_c_continues_and_console_new_starts_over(
-    chat_app, chats: Chats
+    chat_app, chats: Chats, tmp_path: Path
 ) -> None:
     app = chat_app()
-    path = console_path(app.jobs_root, app.workflow.project)
-    save_record(app.jobs_root, path, ChatRecord("console-1", None, 0.2, 0.2))
+    path = console_path(state_root(tmp_path), app.workflow.project)
+    save_record(state_root(tmp_path), path, ChatRecord("console-1", None, 0.2, 0.2))
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await console_opened(app, pilot)
         assert chats.client.options.resume == "console-1"
@@ -1362,8 +1367,8 @@ async def test_console_tool_lines_drop_the_server_prefix(
         assert "chat--tool:show_task PRE-336" in transcript(dock)
 
 
-def add_events(app: BuildBananasApp, identifier: str, *events: dict) -> None:
-    folder = job_folder(app.jobs_root, identifier)
+def add_events(root: Path, identifier: str, *events: dict) -> None:
+    folder = job_folder(state_root(root), identifier)
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / EVENTS_FILE, "a", encoding="utf-8") as file:
         for event in events:
@@ -1375,7 +1380,7 @@ def said(text: str) -> dict:
 
 
 async def test_c_on_a_running_task_steers_its_agent(
-    chat_app, monkeypatch: pytest.MonkeyPatch
+    chat_app, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     jobs = {"PRE-364": job("PRE-364", "running")}
 
@@ -1385,7 +1390,7 @@ async def test_c_on_a_running_task_steers_its_agent(
     monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = chat_app()
     add_events(
-        app,
+        tmp_path,
         "PRE-364",
         said("Reading the runner first."),
         {
@@ -1409,11 +1414,13 @@ async def test_c_on_a_running_task_steers_its_agent(
         ]
         await press_text(pilot, "use the cache too")
         await pilot.press("escape", "enter")
-        await wait_for(pilot, lambda: read_steers(app.jobs_root, "PRE-364", 0)[0] != [])
-        (steer,), _ = read_steers(app.jobs_root, "PRE-364", 0)
+        await wait_for(
+            pilot, lambda: read_steers(state_root(tmp_path), "PRE-364", 0)[0] != []
+        )
+        (steer,), _ = read_steers(state_root(tmp_path), "PRE-364", 0)
         assert steer.text == "use the cache too"
         add_events(
-            app,
+            tmp_path,
             "PRE-364",
             {"type": "steer", "id": steer.id, "text": steer.text},
             {"type": "replay", "uuid": steer.id},
@@ -1439,11 +1446,11 @@ async def test_c_on_a_running_task_steers_its_agent(
         await press_text(pilot, "one more thing")
         await pilot.press("escape", "enter")
         await wait_for(
-            pilot, lambda: len(read_steers(app.jobs_root, "PRE-364", 0)[0]) == 2
+            pilot, lambda: len(read_steers(state_root(tmp_path), "PRE-364", 0)[0]) == 2
         )
-        add_events(app, "PRE-364", {"type": "result", "total_cost_usd": 0.42})
+        add_events(tmp_path, "PRE-364", {"type": "result", "total_cost_usd": 0.42})
         jobs["PRE-364"] = job("PRE-364", "done")
-        app.tasks.poll_jobs()
+        served(app).tasks.poll_jobs()
         await wait_for(pilot, lambda: dock.chat.status() == "finished")
         await wait_for(pilot, lambda: len(transcript(dock)) == 9)
         assert transcript(dock)[7:] == [
@@ -1504,9 +1511,7 @@ def steps(monkeypatch: pytest.MonkeyPatch, posts: Posts) -> Steps:
 
 
 def steps_app(make_app, steps: Steps, tmp_path: Path) -> BuildBananasApp:
-    app = make_app(issues=steps.issues)
-    app.tasks.repo = str(tmp_path)
-    return app
+    return make_app(issues=steps.issues)
 
 
 async def press_s(app: BuildBananasApp, pilot) -> str:
@@ -1593,7 +1598,7 @@ async def test_s_stops_when_the_final_misses_a_section(
             "## Risks: ask the chat for it, then press s again"
         )
         assert dock.chat.is_open
-        assert dock.chat.final is None
+        assert served(app).chats.final is None
         assert posts.posted == steps.approved == steps.started == []
         assert app.context().finishing == frozenset()
 

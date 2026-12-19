@@ -15,6 +15,7 @@ from buildbananas.state.store import (
     CommentsChanged,
     CommentsFailed,
     Event,
+    FinishingChanged,
     IssuesChanged,
     JobChanged,
     JobEnded,
@@ -64,6 +65,7 @@ def snapshot(project: ProjectService, key: str) -> Json:
         # The status of each job the board shows, by task.
         "agents": store.agents,
         "sync": asdict(store.sync),
+        "finishing": sorted(store.finishing),
         "chat": chat_state(project.chats),
         "transcript": [chat_line(line) for line in project.chats.transcript],
     }
@@ -102,6 +104,8 @@ def store_event(event: Event, store: Store) -> Json | None:
             return {"type": "task_created", "identifier": identifier}
         case SyncChanged():
             return {"type": "sync", **asdict(store.sync)}
+        case FinishingChanged():
+            return {"type": "finishing", "tasks": sorted(store.finishing)}
     return None
 
 
@@ -119,7 +123,6 @@ def history_item(item: HistoryItem) -> Json:
 
 def chat_state(chats: ChatService) -> Json:
     """The open chat, as its header and keys need it."""
-    session = chats.session
     return {
         "open": chats.is_open,
         "generation": chats.generation,
@@ -130,12 +133,13 @@ def chat_state(chats: ChatService) -> Json:
         "steering": chats.steering,
         "state": chats.state,
         "status": chats.status(),
+        "busy": chats.busy,
         "problem": chats.problem() if chats.is_open else None,
         "cost_usd": chats.cost_usd,
-        "context_tokens": session.context_tokens if session else 0,
+        "context_tokens": chats.context_tokens,
         "final_ready": chats.final is not None,
         "questions": [
-            {"title": question.title, "text": question.text}
+            {"id": question.id, "title": question.title, "text": question.text}
             for question in chats.questions
         ],
     }
@@ -182,7 +186,8 @@ def workflow_from(data: Json) -> Workflow:
 
 
 def sync_from(data: Json) -> Sync:
-    return built(Sync, {k: v for k, v in data.items() if k != "type"})
+    """From a snapshot's `sync`, or a `sync` event."""
+    return built(Sync, {k: v for k, v in data.items() if k not in ("type", "project")})
 
 
 def line_from(data: Json) -> Line:

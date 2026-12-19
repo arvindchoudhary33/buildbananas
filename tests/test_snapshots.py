@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from bananad_harness import state_root
 from conftest import NOW, SAMPLE, job, wait_for
 from sdk_fakes import FakeClient, result, text, tool
 from textual.widgets import Markdown
@@ -112,13 +113,14 @@ def test_a_question_with_steps(
     make_app, snap_compare, tmp_path: Path, size: tuple[int, int]
 ) -> None:
     app = make_app()
-    app.tasks.repo = str(tmp_path)
     assert snap_compare(app, terminal_size=size, run_before=settled(app, "s"))
 
 
 def test_a_warning_toast(make_app, snap_compare) -> None:
     app = make_app()
-    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "s"))
+    assert snap_compare(
+        app, terminal_size=WIDE, run_before=settled(app, "j", "j", "j", "x")
+    )
 
 
 def test_handoff_tab_in_detail(make_app, snap_compare) -> None:
@@ -253,7 +255,6 @@ def test_chat_dock(
     size: tuple[int, int],
 ) -> None:
     app = make_app()
-    app.tasks.repo = str(tmp_path)
     assert snap_compare(
         app, terminal_size=size, run_before=chat_with_a_reply(app, monkeypatch)
     )
@@ -267,8 +268,7 @@ def test_steer_a_running_agent(
 
     monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
-    app.tasks.repo = str(tmp_path)
-    folder = job_folder(app.jobs_root, "PRE-364")
+    folder = job_folder(state_root(tmp_path), "PRE-364")
     folder.mkdir(parents=True)
     steer = "Keep the guard in the runner, not in job.py"
     events = [
@@ -301,7 +301,7 @@ def test_the_log_of_a_build_that_ran_on_into_its_verification(
 
     monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
-    folder = job_folder(app.jobs_root, "PRE-336")
+    folder = job_folder(state_root(tmp_path), "PRE-336")
     folder.mkdir(parents=True)
 
     def ran(command: str) -> dict:

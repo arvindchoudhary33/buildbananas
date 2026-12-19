@@ -16,13 +16,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, TextIO
 
-from buildbananas.bananad.client import BananadError, Client
+from buildbananas.bananad.client import NOT_RUNNING, BananadError, Client
 from buildbananas.bananad.protocol import RpcError
 from buildbananas.core.models import Comment, split_discussion
 
 # Linear answers a first load within seconds; past this, bb shows what it has.
 LOAD_SECONDS = 30.0
-NOT_RUNNING = "bananad is not running: install it once with `bananad install`"
 CHAT_HELP = """Type a message and press Enter; end a line with \\ to go on to the next.
   /final  ask for the final version, checked before it can be posted
   /post   post the checked final as the stage's handoff
@@ -205,7 +204,12 @@ async def act(
             io.say("Cancelled.")
             return 1
     done = await client.call("action.run", **params)
-    io.say(json.dumps(done) if as_json else done["done"])
+    if as_json:
+        io.say(json.dumps(done))
+        return 0
+    io.say(done["done"])
+    if done["warning"]:
+        io.warn(done["warning"])
     return 0
 
 
@@ -503,7 +507,9 @@ class Chat:
 
         async def answered(yes: bool) -> None:
             try:
-                self.chat = await self.call("chat.answer", yes=yes)
+                self.chat = await self.call(
+                    "chat.answer", question=question["id"], yes=yes
+                )
             except BananadError as error:
                 # Another front end answered it first.
                 self.io.warn(error.message)

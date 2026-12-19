@@ -62,7 +62,7 @@ async def test_s_starts_the_stage_agent(
     assert await project.run(TODO) == ("Started the design agent on PRE-2", None)
     assert started == ["PRE-2"]
     assert ("jobs", False) in opened.spawned.groups
-    assert not project.tasks.finishing
+    assert not project.store.finishing
 
 
 async def test_a_step_that_fails_says_where_it_stopped(

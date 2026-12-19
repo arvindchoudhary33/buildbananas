@@ -8,9 +8,9 @@ from textual.widgets import Markdown
 
 from buildbananas.core.models import Comment, Issue
 from buildbananas.services import tasks as tasks_module
+from buildbananas.services.linear import LinearError
 from buildbananas.state.cache import Cache
 from buildbananas.state.files import project_folder
-from buildbananas.ui import app as app_module
 from buildbananas.ui.app import BuildBananasApp
 from buildbananas.ui.widgets.detail import Detail
 from buildbananas.ui.widgets.status_line import StatusLine
@@ -185,7 +185,7 @@ async def test_failed_refresh_keeps_cached_tasks(
     app = make_app()
 
     async def offline(api_key: str, project: str, team: str | None) -> list[Issue]:
-        raise app_module.LinearError("Could not reach Linear: offline")
+        raise LinearError("Could not reach Linear: offline")
 
     monkeypatch.setattr(tasks_module, "fetch_issues", offline)
     async with app.run_test(size=(120, 30)) as pilot:
@@ -204,7 +204,7 @@ async def test_comment_refresh_failure_keeps_cached_comments(
         app.notify = lambda message, **_: notes.append(message)
 
         async def offline(api_key: str, issue: Issue) -> list[Comment]:
-            raise app_module.LinearError("offline")
+            raise LinearError("offline")
 
         monkeypatch.setattr(tasks_module, "fetch_comments", offline)
         await pilot.press("R")

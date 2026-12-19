@@ -1,6 +1,6 @@
 """The chat in the workspace, shown instead of the task: transcript, header and message box.
 
-It renders the open chat that `ChatService` holds, so the chat outlives it.
+It renders the open chat that bananad holds, so the chat outlives it.
 """
 
 from rich.text import Text
@@ -11,6 +11,7 @@ from textual.widget import Widget
 from textual.widgets import Markdown, Static
 from textual.widgets.markdown import MarkdownStream
 
+from buildbananas.bananad.remote import RemoteChat
 from buildbananas.core.jobs import context_text
 from buildbananas.services.chat import (
     STOPPED,
@@ -24,7 +25,6 @@ from buildbananas.services.chat import (
 )
 from buildbananas.services.chat_service import (
     Changed,
-    ChatService,
     Cleared,
     Line,
     Said,
@@ -59,7 +59,7 @@ class ChatDock(Vertical):
             self.generation = generation
             self.line = line
 
-    def __init__(self, chat: ChatService, *, id: str | None = None) -> None:
+    def __init__(self, chat: RemoteChat, *, id: str | None = None) -> None:
         super().__init__(id=id)
         self.chat = chat
         self._stream: MarkdownStream | None = None
@@ -150,7 +150,7 @@ class ChatDock(Vertical):
         else:
             self.border_title = f"Chat · {chat.identifier} · {chat.stage}"
         parts = [chat.status()]
-        context = chat.session.context_tokens if chat.session else 0
+        context = chat.context_tokens
         if context:
             parts.append(context_text(context))
         # A job reports what it spent only when a turn ends.

@@ -6,6 +6,7 @@ subscribes to the chat's lines, in the order they happened, and reads its state.
 
 import asyncio
 import contextlib
+import itertools
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -99,6 +100,8 @@ Listener = Callable[[int, Line], None]
 
 @dataclass(frozen=True)
 class Question:
+    # Names the question to every front end, so an answer reaches the one it was for.
+    id: int
     title: str
     text: str
     answer: asyncio.Future[bool]
@@ -128,6 +131,7 @@ class ChatService:
         # The checked final reply, ready to post until anything else is sent.
         self.final: str | None = None
         self.questions: deque[Question] = deque()
+        self._question_ids = itertools.count(1)
         # What the open chat showed so far, for a front end that joins it later.
         self.transcript: list[Line] = []
         self._reply: list[str] = []
@@ -162,6 +166,10 @@ class ChatService:
     @property
     def busy(self) -> bool:
         return self.session is not None and self.session.busy
+
+    @property
+    def context_tokens(self) -> int:
+        return self.session.context_tokens if self.session else 0
 
     @property
     def is_open(self) -> bool:
@@ -642,7 +650,9 @@ class ChatService:
     async def ask(self, title: str, question: str) -> bool:
         """A console write waits here for the user's yes, like a key's confirm."""
         answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-        self.questions.append(Question(title, question, answer))
+        self.questions.append(
+            Question(next(self._question_ids), title, question, answer)
+        )
         self._emit(QuestionAsked())
         return await answer
 

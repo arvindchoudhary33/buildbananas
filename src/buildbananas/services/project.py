@@ -51,7 +51,7 @@ class ProjectService:
             final_stage=chats.stage if chats.final else None,
             console=chats.console,
             steering=chats.steering,
-            finishing=frozenset(self.tasks.finishing),
+            finishing=self.store.finishing,
         )
 
     def open_console(self, fresh: bool, first: str | None = None) -> None:
@@ -73,7 +73,7 @@ class ProjectService:
         chats = self.chats
         final = chats.final if chats.identifier == identifier else None
         warning: str | None = None
-        self.tasks.finishing.add(identifier)
+        self.store.start_finishing(identifier)
         try:
             for number, step in enumerate(steps, 1):
                 if len(steps) > 1 and chats.identifier == identifier:
@@ -103,12 +103,17 @@ class ProjectService:
                         raise
                     raise StepError(stopped_at(steps, number, error)) from error
         finally:
-            self.tasks.finishing.discard(identifier)
+            self.store.end_finishing(identifier)
         if len(steps) == 1:
             done = f"Started the {issue.stage} agent on {identifier}"
         else:
             done = f"{identifier}: {', '.join(step.done for step in steps)}"
         return done, warning
+
+    async def create_task(self, title: str, description: str = "") -> tuple[str, str]:
+        """The new task's identifier, and what was done."""
+        identifier = await self.tasks.create(title, description)
+        return identifier, f"Created {identifier}: {title}"
 
     async def close_task(self, issue: Issue) -> str:
         done = await self.tasks.close(issue)
@@ -132,7 +137,8 @@ class ProjectService:
         """
         tasks = self.tasks
         if command == "new_task":
-            return await tasks.create(arg or "", description or "")
+            _, done = await self.create_task(arg or "", description or "")
+            return done
         if issue is None:
             raise StepError(f"{command} needs a task")
         note = f"{CONSOLE_TAG} {arg}" if console else arg or ""

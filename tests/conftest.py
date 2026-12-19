@@ -1,16 +1,12 @@
 import asyncio
-from collections.abc import Callable, Iterator, Sequence
-from pathlib import Path
+from collections.abc import Callable, Iterator
 
 import httpx
 import pytest
 
 from buildbananas.core.jobs import Job, JobState, JobStatus
 from buildbananas.core.models import Comment, Issue
-from buildbananas.core.workflow import Workflow
 from buildbananas.services import linear as linear_module
-from buildbananas.services import tasks as tasks_module
-from buildbananas.ui.app import BuildBananasApp
 
 # A real bananad on a socket, for the tests of it and of its front ends.
 pytest_plugins = ["bananad_harness"]
@@ -143,36 +139,6 @@ def no_linear(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(linear_module, "_shared_client", shared_client)
     yield
     assert requests == [], "a test sent a request to the real Linear API"
-
-
-@pytest.fixture
-def make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    def make(
-        keymap: str | None = None, issues: Sequence[Issue] = SAMPLE
-    ) -> BuildBananasApp:
-        async def fetch_issues(
-            api_key: str, project: str, team: str | None
-        ) -> list[Issue]:
-            return list(issues)
-
-        async def fetch_comments(api_key: str, issue: Issue) -> list[Comment]:
-            return list(DISCUSSION.get(issue.identifier, []))
-
-        monkeypatch.setattr(tasks_module, "fetch_issues", fetch_issues)
-        monkeypatch.setattr(tasks_module, "fetch_comments", fetch_comments)
-        path = tmp_path / "keymap.toml"
-        if keymap is not None:
-            path.write_text(keymap, encoding="utf-8")
-        return BuildBananasApp(
-            "key",
-            Workflow(),
-            None,
-            keymap_path=path,
-            cache_root=tmp_path / "cache",
-            state_root=tmp_path / "state",
-        )
-
-    return make
 
 
 async def wait_for(pilot, condition: Callable[[], bool]) -> None:

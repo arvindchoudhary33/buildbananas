@@ -82,14 +82,12 @@ class Detail(Vertical):
     def __init__(
         self,
         store: Store,
-        project: str,
         key_for: Callable[[str], str | None] = lambda _: None,
         *,
         id: str | None = None,
     ) -> None:
         super().__init__(id=id)
         self.store = store
-        self.project = project
         self.key_for = key_for
         self.tab = DECIDE
         self.key: str | None = None
@@ -376,4 +374,4 @@ class Detail(Vertical):
             return "_Loading tasks..._"
         if self.store.issues and self.store.filter.active:
             return "_No tasks match the filter. Esc on the board clears it._"
-        return f"_No issues in **{self.project}**._"
+        return f"_No issues in **{self.store.workflow.project}**._"

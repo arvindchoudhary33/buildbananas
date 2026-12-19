@@ -161,9 +161,13 @@ class Board(ScrollView, can_focus=True):
         return index
 
     def place_cursor(self, line: int | None) -> None:
+        # Rows that arrive with the restore come before the layout that allows
+        # scrolling them: force it, still kept within the rows.
         if line is not None:
-            self.scroll_to(y=self.cursor - line, animate=False, immediate=True)
-        self.scroll_to_cursor()
+            self.scroll_to(
+                y=self.cursor - line, animate=False, immediate=True, force=True
+            )
+        self.scroll_to_cursor(force=True)
 
     def publish(self) -> None:
         self.store.select(self.row.key if self.row else None)
@@ -272,10 +276,10 @@ class Board(ScrollView, can_focus=True):
         else:
             self.rebuild()
 
-    def scroll_to_cursor(self) -> None:
+    def scroll_to_cursor(self, force: bool = False) -> None:
         if self.rows:
             self.scroll_to_region(
-                Region(0, self.cursor, 1, 1), animate=False, immediate=True
+                Region(0, self.cursor, 1, 1), animate=False, immediate=True, force=force
             )
 
     def on_click(self, event: events.Click) -> None:

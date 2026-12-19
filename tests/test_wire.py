@@ -78,7 +78,7 @@ def test_the_workflow_and_sync_come_back_from_a_snapshot_and_its_events() -> Non
     store = Store(workflow)
     store.sync = Sync("live", 12.5, refreshing=True, error="slow")
     event = wire.store_event(SyncChanged(), store)
-    assert wire.sync_from(sent(event)) == store.sync
+    assert wire.sync_from(sent({"project": "/repo", **event})) == store.sync
 
 
 def test_every_chat_line_comes_back_as_it_was_sent() -> None:

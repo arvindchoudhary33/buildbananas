@@ -1,16 +1,21 @@
 import json
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
+from bananad_harness import served, state_root
 from conftest import NOW, SAMPLE, issue, job, wait_for
 from textual import events
 from textual.widgets import Input, Markdown, Static
 
+from buildbananas.bananad.client import NOT_RUNNING, Client
 from buildbananas.core.commands import COMMANDS
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.workflow import Workflow
 from buildbananas.services import tasks as tasks_module
+from buildbananas.services.jobs import JobControlError
+from buildbananas.services.linear import LinearError
 from buildbananas.services.worktree import WorktreeError
 from buildbananas.state import job_files
 from buildbananas.state.store import Filter
@@ -430,13 +435,15 @@ async def test_dd_stops_a_running_agent_before_closing_the_task(
     sent: list[tuple[str, str, bool]] = []
 
     async def set_status(api_key: str, issue: Issue, status: str) -> None:
-        sent.append((issue.identifier, status, issue.identifier in app.store.busy))
+        busy = served(app).service.store.busy
+        sent.append((issue.identifier, status, issue.identifier in busy))
 
     monkeypatch.setattr(tasks_module, "set_status", set_status)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
-        await loaded(app, pilot)
+        board = await loaded(app, pilot)
         await wait_for(pilot, lambda: "PRE-336" in app.store.busy)
+        await select_task(pilot, board, "PRE-336")
         await pilot.press("d", "d")
         assert question(app) == (
             "Close PRE-336?\n\n1. Stop its agent and wait for it to end\n"
@@ -459,8 +466,9 @@ async def test_an_agent_that_does_not_stop_leaves_the_task_open(
     app = make_app()
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
-        await loaded(app, pilot)
+        board = await loaded(app, pilot)
         await wait_for(pilot, lambda: "PRE-336" in app.store.busy)
+        await select_task(pilot, board, "PRE-336")
         await pilot.press("d", "d", "y")
         await wait_for(pilot, lambda: "did not stop" in notes[-1])
         assert notes[-1] == (
@@ -499,7 +507,6 @@ async def test_s_on_a_design_at_the_gate_approves_and_starts_the_build(
     issues = list(SAMPLE)
     approved, started = gate_design_steps(monkeypatch, issues)
     app = make_app(issues=issues)
-    app.tasks.repo = str(tmp_path)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
@@ -523,11 +530,10 @@ async def test_a_failed_step_says_where_it_stopped(
     approved, _ = gate_design_steps(monkeypatch, issues)
 
     async def start_job(root, repo: str, task: Issue) -> None:
-        raise app_module.JobControlError("Could not start PRE-336: no systemd")
+        raise JobControlError("Could not start PRE-336: no systemd")
 
     monkeypatch.setattr(tasks_module, "start_job", start_job)
     app = make_app(issues=issues)
-    app.tasks.repo = str(tmp_path)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
@@ -641,26 +647,40 @@ async def test_clicks_do_not_reach_the_board_while_asking(make_app) -> None:
         assert app.question is None
 
 
-async def test_run_asks_before_starting_an_agent(make_app, tmp_path) -> None:
-    app = make_app()
+async def test_run_asks_before_starting_an_agent(
+    make_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
     started: list[str] = []
 
-    async def run_agent(issue: Issue) -> None:
-        started.append(issue.identifier)
+    async def start_job(root, repo: str, task: Issue) -> None:
+        started.append(task.identifier)
 
-    app.run_agent = run_agent
-    app.tasks.repo = str(tmp_path)
+    monkeypatch.setattr(tasks_module, "start_job", start_job)
+    app = make_app()
+    notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("j", "j", "j", "j", "j", "s")
         assert question(app) == "Run the designer on PRE-364? Sets In Progress."
         await pilot.press("n")
         await pilot.pause()
-        assert started == []
+        assert notes[-1] == CANCELLED
         assert app.store.jobs == {}
         await pilot.press("s", "y")
         await wait_for(pilot, lambda: bool(started))
         assert started == ["PRE-364"]
+
+
+async def test_without_bananad_the_tui_says_how_to_start_it(tmp_path: Path) -> None:
+    async def connect() -> Client:
+        raise FileNotFoundError("no socket")
+
+    app = BuildBananasApp(str(tmp_path), connect, state_root=tmp_path / "state")
+    exits: list[dict] = []
+    app.exit = lambda *args, **kwargs: exits.append(kwargs)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await wait_for(pilot, lambda: bool(exits))
+    assert exits == [{"return_code": 1, "message": NOT_RUNNING}]
 
 
 async def test_keymap_override_and_error(make_app) -> None:
@@ -872,8 +892,6 @@ async def test_unavailable_command_shows_why(make_app) -> None:
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        await pilot.press("s")
-        assert "BUILDBANANAS_REPO" in notes[-1]
         await pilot.press("j", "j", "j", "j", "x")
         assert notes[-1] == "PRE-391 is not waiting at a gate (In Progress)"
         assert app.screen is app.screen_stack[0]
@@ -1071,7 +1089,6 @@ def build_at_gate(
         for i in SAMPLE
     ]
     app = make_app(issues=issues)
-    app.tasks.repo = "/repo"
     return app, checked, record_approvals(monkeypatch)
 
 
@@ -1136,7 +1153,6 @@ def verify_at_gate(
     ]
     app = make_app(issues=issues)
     monkeypatch.setattr(tasks_module, "fetch_comments", fetch_comments)
-    app.tasks.repo = "/repo"
     return app, checked
 
 
@@ -1234,7 +1250,6 @@ async def test_s_on_a_build_at_the_gate_approves_and_starts_the_verifier(
     monkeypatch.setattr(tasks_module, "approve", approve)
     monkeypatch.setattr(tasks_module, "start_job", start_job)
     app = make_app(issues=issues)
-    app.tasks.repo = str(tmp_path)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await select_task(pilot, await loaded(app, pilot), "PRE-304")
@@ -1256,7 +1271,6 @@ async def test_s_on_a_verification_at_the_gate_says_approve_or_send_back(
     make_app, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     app, _ = verify_at_gate(make_app, monkeypatch)
-    app.tasks.repo = str(tmp_path)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await select_task(pilot, await loaded(app, pilot), "PRE-390")
@@ -1464,7 +1478,7 @@ async def test_load_failure_is_shown_in_the_detail(
     app = make_app()
 
     async def fetch_issues(api_key: str, project: str, team: str | None) -> list[Issue]:
-        raise app_module.LinearError("Could not reach Linear: offline")
+        raise LinearError("Could not reach Linear: offline")
 
     monkeypatch.setattr(tasks_module, "fetch_issues", fetch_issues)
     notes = capture_notes(app)
@@ -1664,8 +1678,8 @@ async def test_one_toast_at_a_time_and_a_problem_waits_for_a_key(
         assert toasts.sticky
         await pilot.press("j")
         assert not toasts.display
-        await pilot.press("s")
-        assert toasts.sticky and "BUILDBANANAS_REPO" in toasts.message
+        await pilot.press("j", "j", "j", "x")
+        assert toasts.sticky and "is not waiting at a gate" in toasts.message
 
 
 async def test_a_job_that_ends_says_how_to_open_it(make_app) -> None:
@@ -1963,7 +1977,7 @@ async def test_a_job_on_a_task_changed_outside_the_tui_keeps_running(
         issues[0] = replace(issues[0], labels=("stage: build", "Feature"))
         await wait_for(pilot, lambda: "PRE-336" in app.store.busy)
         await wait_for(pilot, lambda: app.store.issues["PRE-336"].stage == "build")
-        await app.tasks.load_jobs()
+        await served(app).tasks.load_jobs()
         assert stopped == []
 
 
@@ -1978,8 +1992,8 @@ async def test_a_job_linear_moved_past_is_stopped(
         assert stopped == ["superseded: stage is now design"]
 
 
-def append_events(app: BuildBananasApp, identifier: str, *events: dict) -> None:
-    folder = job_files.job_folder(app.jobs_root, identifier)
+def append_events(root: Path, identifier: str, *events: dict) -> None:
+    folder = job_files.job_folder(state_root(root), identifier)
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / job_files.EVENTS_FILE, "a", encoding="utf-8") as file:
         file.writelines(json.dumps(event) + "\n" for event in events)
@@ -1994,7 +2008,7 @@ def said(text: str) -> dict:
 
 
 async def test_the_log_tab_follows_the_selected_task_job(
-    make_app, monkeypatch: pytest.MonkeyPatch
+    make_app, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     jobs = {"PRE-336": job("PRE-336", "running")}
 
@@ -2003,21 +2017,21 @@ async def test_the_log_tab_follows_the_selected_task_job(
 
     monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
-    append_events(app, "PRE-336", {"type": "stage", "stage": "design"})
-    append_events(app, "PRE-336", said("Reading the repo."))
+    append_events(tmp_path, "PRE-336", {"type": "stage", "stage": "design"})
+    append_events(tmp_path, "PRE-336", said("Reading the repo."))
     async with app.run_test(size=(120, 30)) as pilot:
-        await loaded(app, pilot)
+        await select_task(pilot, await loaded(app, pilot), "PRE-336")
         await pilot.press("g", "l")
         await wait_for(pilot, lambda: "Reading the repo." in app.detail.content())
         assert app.detail.content() == (
             "# Designer\n\nReading the repo.\n\n_The designer is working…_"
         )
-        append_events(app, "PRE-336", said("Writing the design."))
-        await app.tasks.load_jobs()
+        append_events(tmp_path, "PRE-336", said("Writing the design."))
+        await served(app).tasks.load_jobs()
         await wait_for(pilot, lambda: "Writing the design." in app.detail.content())
         assert app.detail.content().count("Reading the repo.") == 1
         jobs["PRE-336"] = job("PRE-336", "done")
-        await app.tasks.load_jobs()
+        await served(app).tasks.load_jobs()
         await wait_for(pilot, lambda: "finished" in app.detail.content())
         assert app.detail.content().endswith(
             "**The designer finished and posted its handoff**"
@@ -2025,7 +2039,7 @@ async def test_the_log_tab_follows_the_selected_task_job(
 
 
 async def test_a_new_job_starts_the_log_over(
-    make_app, monkeypatch: pytest.MonkeyPatch
+    make_app, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     jobs = {"PRE-336": job("PRE-336", "failed")}
 
@@ -2034,17 +2048,17 @@ async def test_a_new_job_starts_the_log_over(
 
     monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
-    append_events(app, "PRE-336", said("First run."))
+    append_events(tmp_path, "PRE-336", said("First run."))
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("g", "l")
         await wait_for(pilot, lambda: "First run." in app.detail.content())
-        folder = job_files.job_folder(app.jobs_root, "PRE-336")
+        folder = job_files.job_folder(served(app).tasks.jobs_root, "PRE-336")
         (folder / job_files.EVENTS_FILE).write_text("")
-        append_events(app, "PRE-336", said("Second run."))
+        append_events(tmp_path, "PRE-336", said("Second run."))
         jobs["PRE-336"] = job("PRE-336", "running")
         jobs["PRE-336"].state.started_at = 5.0
-        await app.tasks.load_jobs()
+        await served(app).tasks.load_jobs()
         await wait_for(pilot, lambda: "Second run." in app.detail.content())
         assert "First run." not in app.detail.content()
 
@@ -2058,16 +2072,16 @@ async def test_the_log_tab_without_a_job(make_app) -> None:
 
 
 async def test_the_log_opens_at_the_end_and_follows_only_from_there(
-    make_app, monkeypatch: pytest.MonkeyPatch
+    make_app, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     async def read_jobs(root, stall_minutes: int) -> dict:
         return {"PRE-336": job("PRE-336", "running")}
 
     monkeypatch.setattr(tasks_module, "read_jobs", read_jobs)
     app = make_app()
-    append_events(app, "PRE-336", *(said(f"Step {n}.") for n in range(40)))
+    append_events(tmp_path, "PRE-336", *(said(f"Step {n}.") for n in range(40)))
     async with app.run_test(size=(120, 30)) as pilot:
-        await loaded(app, pilot)
+        await select_task(pilot, await loaded(app, pilot), "PRE-336")
         body = app.detail.body
         markdown = app.detail.query_one(Markdown)
 
@@ -2081,12 +2095,12 @@ async def test_the_log_opens_at_the_end_and_follows_only_from_there(
         await rendered("Step 39.")
         assert body.max_scroll_y > 0
         assert body.scroll_y == body.max_scroll_y
-        append_events(app, "PRE-336", said("Step 40."))
-        await app.tasks.load_jobs()
+        append_events(tmp_path, "PRE-336", said("Step 40."))
+        await served(app).tasks.load_jobs()
         await rendered("Step 40.")
         assert body.scroll_y == body.max_scroll_y
         body.scroll_to(y=3, animate=False, immediate=True)
-        append_events(app, "PRE-336", said("Step 41."))
-        await app.tasks.load_jobs()
+        append_events(tmp_path, "PRE-336", said("Step 41."))
+        await served(app).tasks.load_jobs()
         await rendered("Step 41.")
         assert body.scroll_y == 3

@@ -87,8 +87,6 @@ class TaskService:
         self.spawn = spawn
         # Jobs asked to stop, so a poll does not stop them again.
         self.stopping: set[str] = set()
-        # Tasks a run or a close is taking through its steps.
-        self.finishing: set[str] = set()
         self.write_warned = False
         self.polling = False
         self.poll_warned = False
@@ -207,14 +205,11 @@ class TaskService:
         return f"Commented on {issue.identifier}"
 
     async def create(self, title: str, description: str = "") -> str:
+        """Returns the new task's identifier."""
         identifier = await create_issue(self.api_key, self.workflow, title, description)
         await self.load_issues()
         self.store.task_created(identifier)
-        done = f"Created {identifier}: {title}"
-        issue = self.store.issues.get(identifier)
-        if issue and not self.store.filter.shows(issue):
-            return f"{done} (hidden by the filter)"
-        return done
+        return identifier
 
     async def approved_gate(self, identifier: str) -> Issue:
         """Approve the stage as Linear has it now; returns the task at the next one."""
@@ -241,7 +236,7 @@ class TaskService:
 
     async def close(self, issue: Issue) -> str:
         identifier = issue.identifier
-        self.finishing.add(identifier)
+        self.store.start_finishing(identifier)
         try:
             if identifier in self.store.busy:
                 self.store.notice(
@@ -251,7 +246,7 @@ class TaskService:
                 await self.until_stopped(identifier)
             await set_status(self.api_key, issue, self.workflow.canceled)
         finally:
-            self.finishing.discard(identifier)
+            self.store.end_finishing(identifier)
         await self.load_issues()
         return f"{identifier} closed ({self.workflow.canceled})"
 

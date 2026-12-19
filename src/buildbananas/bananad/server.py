@@ -256,6 +256,7 @@ class Daemon:
             "chat.final": self.chat_final,
             "chat.post": self.chat_post,
             "chat.answer": self.chat_answer,
+            "chat.reply": self.chat_reply,
             "chat.close": self.chat_close,
         }
 
@@ -427,9 +428,15 @@ class Daemon:
         return None
 
     async def task_comments(self, _: Connection, params: Mapping[str, Any]) -> Any:
+        """The task's comments: from Linear when `fresh` or none are held, and
+        only those held, or null, when `cached`."""
         project = self.project(params)
         issue = self.issue(project, params)
         comments = project.service.store.comments.get(issue.identifier)
+        if flag(params, "cached"):
+            return (
+                None if comments is None else [wire.comment_json(c) for c in comments]
+            )
         if comments is None or flag(params, "fresh"):
             try:
                 comments = tuple(await project.tasks.fetch_comments(issue))
@@ -496,13 +503,22 @@ class Daemon:
         if wanted and arg is None:
             raise RpcError(INVALID_PARAMS, f"{command_id} needs a {wanted}")
         description = optional_text(params, "description")
+        warning = None
+        task = issue.identifier if issue else None
         try:
-            done = await project.service.perform(
-                command_id, issue, arg, console=False, description=description
-            )
+            if command_id == "new_task":
+                task, done = await project.service.create_task(
+                    arg or "", description or ""
+                )
+            elif command_id == "run" and issue is not None:
+                done, warning = await project.service.run(issue)
+            else:
+                done = await project.service.perform(
+                    command_id, issue, arg, console=False, description=description
+                )
         except ACTION_ERRORS as failure:
             raise RpcError(REFUSED, str(failure)) from failure
-        return {"done": done}
+        return {"done": done, "warning": warning, "task": task}
 
     async def chat_open(self, _: Connection, params: Mapping[str, Any]) -> Any:
         project = self.project(params)
@@ -552,15 +568,27 @@ class Daemon:
         return None
 
     async def chat_answer(self, _: Connection, params: Mapping[str, Any]) -> Any:
-        """Answer the console's first waiting question."""
+        """Answer the console's waiting question `question`, by default its first."""
         chats = self.project(params).chats
         yes = flag(params, "yes")
-        if not chats.questions:
+        wanted = params.get("question")
+        if wanted is not None and (
+            not isinstance(wanted, int) or isinstance(wanted, bool)
+        ):
+            raise RpcError(INVALID_PARAMS, "question must be a question's id")
+        waiting = [q for q in chats.questions if wanted in (None, q.id)]
+        if not waiting:
             raise RpcError(REFUSED, "No question is waiting")
-        answer = chats.questions.popleft().answer
-        if not answer.done():
-            answer.set_result(yes)
+        question = waiting[0]
+        chats.questions.remove(question)
+        if not question.answer.done():
+            question.answer.set_result(yes)
         return wire.chat_state(chats)
+
+    async def chat_reply(self, _: Connection, params: Mapping[str, Any]) -> Any:
+        """The open chat's last whole reply, empty before the first."""
+        chats = self.project(params).chats
+        return chats.last_reply if chats.is_open else ""
 
     async def chat_close(self, _: Connection, params: Mapping[str, Any]) -> Any:
         self.project(params).chats.close()

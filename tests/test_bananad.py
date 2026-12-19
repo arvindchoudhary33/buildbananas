@@ -134,7 +134,7 @@ async def test_an_action_says_its_question_first_and_checks_again_when_run(
     done = await client.call(
         "action.run", project=project, command="comment", task="PRE-2", arg="Hi"
     )
-    assert done == {"done": "Commented on PRE-2"}
+    assert done == {"done": "Commented on PRE-2", "warning": None, "task": "PRE-2"}
     # Your own comment, untagged, unlike the console's.
     assert posted == [("PRE-2", "Hi")]
 
@@ -242,6 +242,26 @@ async def test_a_tasks_log_is_read_on_from_where_the_last_read_ended(
         INVALID_PARAMS,
         "offset must be a whole number, 0 or more",
     )
+
+
+async def test_an_answer_reaches_the_question_it_names(running: Running) -> None:
+    client, project = await running.opened()
+    chats = running.daemon.projects[project].chats
+    first = asyncio.create_task(chats.ask("One", "First?"))
+    second = asyncio.create_task(chats.ask("Two", "Second?"))
+    await asyncio.sleep(0)
+    one, two = (question.id for question in chats.questions)
+
+    state = await client.call("chat.answer", project=project, question=two, yes=True)
+    assert await second is True
+    assert not first.done()
+    assert [question["id"] for question in state["questions"]] == [one]
+    error = await refused(
+        client.call("chat.answer", project=project, question=two, yes=True)
+    )
+    assert error.message == "No question is waiting"
+    await client.call("chat.answer", project=project, yes=False)
+    assert await first is False
 
 
 async def test_a_chat_on_a_task_with_no_stage_chat_is_refused(

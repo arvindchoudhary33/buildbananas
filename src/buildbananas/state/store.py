@@ -91,6 +91,11 @@ class FilterChanged:
     pass
 
 
+@dataclass(frozen=True)
+class FinishingChanged:
+    pass
+
+
 Event = (
     IssuesChanged
     | JobChanged
@@ -103,6 +108,7 @@ Event = (
     | SelectionChanged
     | SyncChanged
     | FilterChanged
+    | FinishingChanged
 )
 Listener = Callable[[Event], None]
 
@@ -151,6 +157,8 @@ class Store:
         self.selected: str | None = None
         self.sync = Sync()
         self.filter = Filter()
+        # Tasks a run or a close is taking through its steps.
+        self.finishing: frozenset[str] = frozenset()
         self._listeners: list[Listener] = []
 
     def subscribe(self, listener: Listener) -> Callable[[], None]:
@@ -180,12 +188,12 @@ class Store:
         self._emit(SyncChanged())
 
     def start_refresh(self) -> None:
-        self._set_sync(replace(self.sync, refreshing=True))
+        self.set_sync(replace(self.sync, refreshing=True))
 
     def end_refresh(self, error: str | None = None) -> None:
-        self._set_sync(replace(self.sync, refreshing=False, error=error))
+        self.set_sync(replace(self.sync, refreshing=False, error=error))
 
-    def _set_sync(self, sync: Sync) -> None:
+    def set_sync(self, sync: Sync) -> None:
         if sync != self.sync:
             self.sync = sync
             self._emit(SyncChanged())
@@ -257,6 +265,17 @@ class Store:
             return
         self.log = replace(log, events=log.events + tuple(events))
         self._emit(LogChanged(identifier))
+
+    def set_finishing(self, finishing: frozenset[str]) -> None:
+        if finishing != self.finishing:
+            self.finishing = finishing
+            self._emit(FinishingChanged())
+
+    def start_finishing(self, identifier: str) -> None:
+        self.set_finishing(self.finishing | {identifier})
+
+    def end_finishing(self, identifier: str) -> None:
+        self.set_finishing(self.finishing - {identifier})
 
     def select(self, key: str | None) -> None:
         if key != self.selected:
