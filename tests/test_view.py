@@ -56,14 +56,14 @@ async def test_the_stage_filter_survives_a_restart_but_the_search_does_not(
 ) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
-        await wait_for(pilot, lambda: app.board.issue is not None)
+        await wait_for(pilot, lambda: app.project_screen.board.issue is not None)
         await pilot.press("space", "f", "b", "slash", *"setup", "enter", "q", "y")
 
     again = make_app()
     async with again.run_test(size=(120, 30)) as pilot:
-        await wait_for(pilot, lambda: again.board.issue is not None)
-        assert again.store.filter == Filter(stage="build")
-        assert again.board.row.key == "PRE-304"
+        await wait_for(pilot, lambda: again.project_screen.board.issue is not None)
+        assert again.project_screen.store.filter == Filter(stage="build")
+        assert again.project_screen.board.row.key == "PRE-304"
 
 
 @pytest.mark.parametrize(
@@ -87,35 +87,35 @@ async def test_restart_opens_the_same_view(
     app = make_app(issues=MANY)
     serve_handoff(monkeypatch)
     async with app.run_test(size=(120, 20)) as pilot:
-        await wait_for(pilot, lambda: app.board.issue is not None)
+        await wait_for(pilot, lambda: app.project_screen.board.issue is not None)
         await pilot.press("2", "6", "G", "L", "L", "l")
-        markdown = app.detail.query_one(Markdown)
+        markdown = app.project_screen.detail.query_one(Markdown)
         await wait_for(pilot, lambda: "Step 79" in markdown.source)
         await pilot.press("1", "5", "j")
-        assert app.detail.body.scroll_y == 15
-        line = app.board.cursor - app.board.scroll_y
+        assert app.project_screen.detail.body.scroll_y == 15
+        line = app.project_screen.board.cursor - app.project_screen.board.scroll_y
         await pilot.press("q", "y")
 
     again = make_app(issues=MANY)
     serve_handoff(monkeypatch)
     async with again.run_test(size=(120, 20)) as pilot:
-        board, detail = again.board, again.detail
+        board, detail = again.project_screen.board, again.project_screen.detail
         await wait_for(pilot, lambda: detail.body.scroll_y == 15)
         assert board.row.key == "PRE-25"
         assert board.cursor - board.scroll_y == line
         assert detail.tab == HANDOFF
-        assert again.focused_pane() == "detail"
+        assert again.project_screen.focused_pane() == "detail"
 
 
 async def test_a_deleted_task_falls_back_to_the_first(make_app, tmp_path: Path) -> None:
     save_view(view_folder(tmp_path), View("PRE-999", 5, (), (), HANDOFF, 30, "board"))
     app = make_app(issues=MANY)
     async with app.run_test(size=(120, 20)) as pilot:
-        await wait_for(pilot, lambda: app.board.issue is not None)
-        assert app.board.row.key == "PRE-1"
-        assert app.detail.restoring is None
+        await wait_for(pilot, lambda: app.project_screen.board.issue is not None)
+        assert app.project_screen.board.row.key == "PRE-1"
+        assert app.project_screen.detail.restoring is None
         await pilot.pause()
-        assert app.detail.scroll_position == 0
+        assert app.project_screen.detail.scroll_position == 0
 
 
 async def test_a_slow_start_keeps_the_saved_view(
@@ -132,6 +132,6 @@ async def test_a_slow_start_keeps_the_saved_view(
     monkeypatch.setattr(tasks_module, "fetch_issues", never)
     async with app.run_test(size=(120, 20)) as pilot:
         await pilot.pause()
-        app.save_view()
+        app.project_screen.save_view()
         await pilot.press("q", "y")
     assert load_view(view_folder(tmp_path)) == saved

@@ -19,14 +19,14 @@ from buildbananas.services.linear import LinearError
 from buildbananas.services.worktree import WorktreeError
 from buildbananas.state import job_files
 from buildbananas.state.store import Filter
-from buildbananas.ui import app as app_module
-from buildbananas.ui.app import (
+from buildbananas.ui import project_screen as screen_module
+from buildbananas.ui.app import BuildBananasApp
+from buildbananas.ui.board_rows import DoneRow, GroupRow, TaskRow
+from buildbananas.ui.project_screen import (
     CANCELLED,
     PENDING_TIMEOUT,
     WHICH_KEY_DELAY,
-    BuildBananasApp,
 )
-from buildbananas.ui.board_rows import DoneRow, GroupRow, TaskRow
 from buildbananas.ui.widgets import toast as toast_module
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
@@ -138,11 +138,11 @@ async def test_tab_cycles_panes_through_the_engine(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("tab")
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
         await pilot.press("tab")
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
         await pilot.press("shift+tab")
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
 
 
 async def test_pane_moves(make_app) -> None:
@@ -150,22 +150,22 @@ async def test_pane_moves(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("ctrl+w", "l")
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
         await pilot.press("ctrl+w", "h")
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
         await pilot.press("space", "w", "l")
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
         await pilot.press("h")
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
         await pilot.press("l")
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
 
 
 async def test_detail_scrolls_with_motions(make_app) -> None:
     app = make_app(issues=MANY)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        body = app.detail.body
+        body = app.project_screen.detail.body
         await pilot.press("L")
         await wait_for(pilot, lambda: body.max_scroll_y > 20)
         await pilot.press("l", "3", "j")
@@ -181,7 +181,7 @@ async def test_detail_scrolls_with_motions(make_app) -> None:
 async def test_which_key_waits_for_its_delay(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(app_module, "WHICH_KEY_DELAY", 60)
+    monkeypatch.setattr(screen_module, "WHICH_KEY_DELAY", 60)
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
@@ -215,7 +215,7 @@ async def test_escape_cancels_prefix(make_app) -> None:
         await pilot.press("escape")
         assert not app.query_one(WhichKey).display
         assert app.keys.pending == ""
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
 
 
 async def test_key_timers_end_with_the_widgets(make_app) -> None:
@@ -231,8 +231,8 @@ async def test_key_timers_end_with_the_widgets(make_app) -> None:
 async def test_saving_and_polling_end_with_the_widgets(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(app_module, "VIEW_SAVE_INTERVAL", 0.001)
-    monkeypatch.setattr(app_module, "JOB_POLL_INTERVAL", 0.001)
+    monkeypatch.setattr(screen_module, "VIEW_SAVE_INTERVAL", 0.001)
+    monkeypatch.setattr(screen_module, "JOB_POLL_INTERVAL", 0.001)
     for _ in range(3):
         app = make_app()
         async with app.run_test(size=(120, 30)) as pilot:
@@ -286,7 +286,7 @@ async def test_reject_note_is_its_own_confirm(
         await wait_for(pilot, lambda: bool(sent))
         assert sent == [("PRE-336", "needs tests")]
         assert app.question is None
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
 
 
 def record_creates(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
@@ -328,7 +328,7 @@ async def test_o_asks_for_a_title_and_creates_the_task(
         await wait_for(pilot, lambda: len(notes) == 2)
         assert sent == [("Agent Workflow Harness", "Fix the login")]
         assert notes[-1] == "Created PRE-500: Fix the login"
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
 
 
 def serve_new_task(monkeypatch: pytest.MonkeyPatch) -> list[Issue]:
@@ -356,7 +356,10 @@ async def test_a_new_task_gets_the_cursor_even_in_a_folded_group(
         await pilot.press("o", *"Fix it", "enter")
         await wait_for(pilot, lambda: selected(board) == "PRE-500")
         assert notes[-1] == "Created PRE-500: Fix it"
-        assert app.highlighted_issue() is app.store.issues["PRE-500"]
+        assert (
+            app.project_screen.highlighted_issue()
+            is app.project_screen.store.issues["PRE-500"]
+        )
 
 
 async def test_a_new_task_hidden_by_the_filter_says_so(
@@ -369,7 +372,7 @@ async def test_a_new_task_hidden_by_the_filter_says_so(
         await pilot.press("space", "f", "b")
         before = selected(board)
         await pilot.press("o", *"Fix it", "enter")
-        await wait_for(pilot, lambda: "PRE-500" in app.store.issues)
+        await wait_for(pilot, lambda: "PRE-500" in app.project_screen.store.issues)
         await wait_for(pilot, lambda: notes[-1].startswith("Created"))
         assert notes[-1] == "Created PRE-500: Fix it (hidden by the filter)"
         assert selected(board) == before
@@ -442,7 +445,7 @@ async def test_dd_stops_a_running_agent_before_closing_the_task(
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
-        await wait_for(pilot, lambda: "PRE-336" in app.store.busy)
+        await wait_for(pilot, lambda: "PRE-336" in app.project_screen.store.busy)
         await select_task(pilot, board, "PRE-336")
         await pilot.press("d", "d")
         assert question(app) == (
@@ -467,7 +470,7 @@ async def test_an_agent_that_does_not_stop_leaves_the_task_open(
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
-        await wait_for(pilot, lambda: "PRE-336" in app.store.busy)
+        await wait_for(pilot, lambda: "PRE-336" in app.project_screen.store.busy)
         await select_task(pilot, board, "PRE-336")
         await pilot.press("d", "d", "y")
         await wait_for(pilot, lambda: "did not stop" in notes[-1])
@@ -475,7 +478,7 @@ async def test_an_agent_that_does_not_stop_leaves_the_task_open(
             "The agent on PRE-336 did not stop within 0s, so PRE-336 was not closed"
         )
         assert sent == []
-        assert app.context().finishing == frozenset()
+        assert app.project_screen.context().finishing == frozenset()
 
 
 def gate_design_steps(
@@ -544,7 +547,7 @@ async def test_a_failed_step_says_where_it_stopped(
             "no systemd. Done before it: approved the design."
         )
         assert approved == ["PRE-336"]
-        assert app.context().finishing == frozenset()
+        assert app.project_screen.context().finishing == frozenset()
 
 
 async def test_approve_asks_and_only_y_allows(
@@ -567,7 +570,7 @@ async def test_approve_asks_and_only_y_allows(
             assert notes[-1] == CANCELLED
         await pilot.pause()
         assert approved == []
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
         await pilot.press("a", "y")
         await wait_for(pilot, lambda: bool(approved))
         assert approved == ["PRE-336"]
@@ -594,10 +597,12 @@ async def test_a_resize_under_the_question_still_lays_out_the_workspace(
         await loaded(app, pilot)
         await pilot.press("a")
         await pilot.resize_terminal(80, 24)
-        await wait_for(pilot, lambda: app.default_screen.maximized is app.board)
+        await wait_for(
+            pilot, lambda: app.default_screen.maximized is app.project_screen.board
+        )
         assert app.question is not None
         await pilot.press("n")
-        assert app.screen.maximized is app.board
+        assert app.screen.maximized is app.project_screen.board
 
 
 async def test_command_line_commands_ask_too(
@@ -628,7 +633,7 @@ async def test_answer_rechecks_the_task(
             replace(i, status="In Progress") if i.identifier == "PRE-336" else i
             for i in SAMPLE
         ]
-        app.store.set_issues(moved, "live", time.time())
+        app.project_screen.store.set_issues(moved, "live", time.time())
         await pilot.press("y")
         await pilot.pause()
         assert notes[-1] == "PRE-336 is not waiting at a gate (In Progress)"
@@ -665,7 +670,7 @@ async def test_run_asks_before_starting_an_agent(
         await pilot.press("n")
         await pilot.pause()
         assert notes[-1] == CANCELLED
-        assert app.store.jobs == {}
+        assert app.project_screen.store.jobs == {}
         await pilot.press("s", "y")
         await wait_for(pilot, lambda: bool(started))
         assert started == ["PRE-364"]
@@ -712,7 +717,7 @@ async def test_help_opens_and_closes(make_app, close: str) -> None:
         await pilot.press(close)
         assert help_screen(app) is None
         assert status_line(app).startswith("NORMAL")
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
         await pilot.press("j")
         assert selected(board) == "PRE-336"
 
@@ -725,7 +730,7 @@ async def test_help_from_the_command_line(make_app) -> None:
         assert help_screen(app) is not None
         await pilot.press("q")
         assert help_screen(app) is None
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
 
 
 async def test_help_scrolls(make_app) -> None:
@@ -783,12 +788,12 @@ async def test_help_search(make_app) -> None:
         assert not screen.query_one("#help-search").display
         await pilot.press("escape")
         assert help_screen(app) is None
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
 
 
 async def test_every_command_has_a_handler(make_app) -> None:
     app = make_app()
-    assert set(app.handlers) == {command.id for command in COMMANDS}
+    assert set(app.project_screen.handlers) == {command.id for command in COMMANDS}
 
 
 async def test_detail_shows_issue(make_app) -> None:
@@ -796,10 +801,10 @@ async def test_detail_shows_issue(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("j")
-        head = app.detail.query_one("#detail-head", Static)
+        head = app.project_screen.detail.query_one("#detail-head", Static)
         assert "Per-task chat in the TUI" in str(head.render())
         await pilot.press("L")
-        markdown = app.detail.query_one(Markdown)
+        markdown = app.project_screen.detail.query_one(Markdown)
         await wait_for(pilot, lambda: "PRE-371" in markdown.source)
 
 
@@ -816,7 +821,7 @@ async def test_command_line_takes_keys_and_escape_restores_focus(make_app) -> No
         assert selected(board) == "PRE-336"
         await pilot.press("escape")
         assert not command_line.is_open
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
         assert status_line(app).startswith("NORMAL")
 
 
@@ -835,7 +840,7 @@ async def test_command_line_runs_a_command_with_its_argument(
         assert sent == [("PRE-336", "needs tests")]
         assert not app.query_one(CommandLine).is_open
         assert app.screen is app.screen_stack[0]
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
 
 
 async def test_command_line_reports_unknown_names(make_app) -> None:
@@ -847,7 +852,7 @@ async def test_command_line_reports_unknown_names(make_app) -> None:
         assert notes == ["Not a command: nope"]
         await pilot.press("colon", "enter")
         assert notes == ["Not a command: nope"]
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
 
 
 async def test_quitting_asks_first(make_app) -> None:
@@ -875,7 +880,7 @@ async def test_clicking_away_closes_the_command_line(make_app) -> None:
         await pilot.press("colon")
         await pilot.click("#detail-body")
         assert not app.query_one(CommandLine).is_open
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
         assert status_line(app).startswith("NORMAL")
 
 
@@ -955,16 +960,16 @@ async def test_group_jumps_and_summary(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
-        markdown = app.detail.query_one(Markdown)
+        markdown = app.project_screen.detail.query_one(Markdown)
         await pilot.press("right_curly_bracket")
         assert selected(board) == "group:todo"
         await wait_for(pilot, lambda: markdown.source == "# Todo\n\n4 tasks")
-        assert app.detail.border_title == "Todo"
+        assert app.project_screen.detail.border_title == "Todo"
         await pilot.press("2", "right_curly_bracket")
         assert selected(board) == "done"
         await pilot.press("left_curly_bracket")
         assert selected(board) == "group:todo"
-        assert app.highlighted_issue() is None
+        assert app.project_screen.highlighted_issue() is None
 
 
 async def test_enter_folds_a_group_and_opens_done(make_app) -> None:
@@ -975,7 +980,7 @@ async def test_enter_folds_a_group_and_opens_done(make_app) -> None:
         assert selected(board) == "group:todo"
         assert isinstance(board.row, GroupRow) and board.row.folded
         assert "PRE-304" not in [row.key for row in board.rows]
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
         await pilot.press("l", "right_curly_bracket")
         assert isinstance(board.row, DoneRow)
         await pilot.press("enter")
@@ -993,14 +998,16 @@ async def test_n_and_shift_n_open_the_tasks_that_need_you(make_app) -> None:
         board = await loaded(app, pilot)
         await pilot.press("G", "n")
         assert selected(board) == "PRE-336"
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
         await pilot.press("n")
         assert selected(board) == "PRE-371"
         await pilot.press("n")
         assert selected(board) == "PRE-336"
         await pilot.press("N")
         assert selected(board) == "PRE-371"
-        app.store.set_jobs({"PRE-390": job("PRE-390", "stalled", "verify")})
+        app.project_screen.store.set_jobs(
+            {"PRE-390": job("PRE-390", "stalled", "verify")}
+        )
         await pilot.press("n")
         assert selected(board) == "PRE-390"
 
@@ -1022,8 +1029,8 @@ async def test_n_says_when_nothing_needs_you(make_app) -> None:
         board = await loaded(app, pilot)
         await pilot.press("n")
         assert notes == ["Nothing needs you right now"]
-        assert app.focused_pane() == "board"
-        app.store.set_issues(SAMPLE, "live", time.time())
+        assert app.project_screen.focused_pane() == "board"
+        app.project_screen.store.set_issues(SAMPLE, "live", time.time())
         await pilot.press("colon", *"filter setup", "enter", "n")
         assert notes[-1] == "Nothing that matches the filter needs you"
         assert selected(board) == "PRE-304"
@@ -1037,13 +1044,13 @@ async def test_rows_and_the_workspace_show_how_old_a_task_is(
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         assert board.render_line(1).text.rstrip().endswith("review  3h")
-        assert app.detail.border_subtitle == "3h"
+        assert app.project_screen.detail.border_subtitle == "3h"
         await pilot.press("L")
-        assert "· updated 02 Dec 2025 " in app.detail.content()
-        app.store.set_jobs({"PRE-336": job("PRE-336", "failed")})
-        app.store.jobs["PRE-336"].state.cost_usd = 1.2
-        app.detail.show_titles()
-        assert app.detail.border_subtitle == "3h · $1.20"
+        assert "· updated 02 Dec 2025 " in app.project_screen.detail.content()
+        app.project_screen.store.set_jobs({"PRE-336": job("PRE-336", "failed")})
+        app.project_screen.store.jobs["PRE-336"].state.cost_usd = 1.2
+        app.project_screen.detail.show_titles()
+        assert app.project_screen.detail.border_subtitle == "3h · $1.20"
 
 
 async def test_a_decision_moves_on_to_the_next_task_that_needs_you(
@@ -1298,7 +1305,7 @@ async def test_the_action_line_shows_the_keys_you_have(make_app) -> None:
     app = make_app('[keys]\napprove = ["<Space>a"]\n')
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        line = app.detail.query_one(ActionLine)
+        line = app.project_screen.detail.query_one(ActionLine)
         assert str(line.render()) == (
             "<Space>a approve → build   x send back with a note   c discuss in chat"
         )
@@ -1323,8 +1330,8 @@ async def test_detail_tabs(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        markdown = app.detail.query_one(Markdown)
-        decide = app.detail.query_one(DecideView)
+        markdown = app.project_screen.detail.query_one(Markdown)
+        decide = app.project_screen.detail.query_one(DecideView)
         assert decide.display and not markdown.display
         await pilot.press("L")
         await wait_for(pilot, lambda: markdown.source.startswith("# PRE-336"))
@@ -1348,7 +1355,7 @@ async def test_detail_tabs(make_app) -> None:
         await wait_for(
             pilot, lambda: "No agent has run on PRE-371 yet" in markdown.source
         )
-        assert app.detail.issue.identifier == "PRE-371"
+        assert app.project_screen.detail.issue.identifier == "PRE-371"
 
 
 async def test_zoom_and_escape(make_app) -> None:
@@ -1356,14 +1363,14 @@ async def test_zoom_and_escape(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("l", "ctrl+w", "o")
-        assert app.screen.maximized is app.detail
+        assert app.screen.maximized is app.project_screen.detail
         await pilot.press("escape")
         assert app.screen.maximized is None
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
         await pilot.press("escape")
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
         await pilot.press("escape")
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
 
 
 @pytest.mark.parametrize("prefix", [("ctrl+w",), ("space", "w")])
@@ -1372,7 +1379,7 @@ async def test_z_after_a_pane_prefix_toggles_zoom(make_app, prefix) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press(*prefix, "z")
-        assert app.screen.maximized is app.board
+        assert app.screen.maximized is app.project_screen.board
         await pilot.press(*prefix, "z")
         assert app.screen.maximized is None
 
@@ -1382,14 +1389,14 @@ async def test_f_toggles_zoom(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("f")
-        assert app.screen.maximized is app.board
+        assert app.screen.maximized is app.project_screen.board
         await pilot.press("l")
         assert app.screen.maximized is None
         await pilot.press("f")
-        assert app.screen.maximized is app.detail
+        assert app.screen.maximized is app.project_screen.detail
         await pilot.press("f")
         assert app.screen.maximized is None
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
 
 
 async def test_changing_pane_ends_zoom(make_app) -> None:
@@ -1397,27 +1404,27 @@ async def test_changing_pane_ends_zoom(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("space", "w", "o")
-        assert app.screen.maximized is app.board
+        assert app.screen.maximized is app.project_screen.board
         await pilot.press("tab")
         assert app.screen.maximized is None
-        assert app.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "detail"
 
 
 async def test_narrow_window_shows_one_pane(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(80, 24)) as pilot:
         await loaded(app, pilot)
-        await wait_for(pilot, lambda: app.screen.maximized is app.board)
+        await wait_for(pilot, lambda: app.screen.maximized is app.project_screen.board)
         # Focus moves on Textual's next callback, so wait for it rather than assume it.
         await pilot.press("l")
-        await wait_for(pilot, lambda: app.screen.maximized is app.detail)
+        await wait_for(pilot, lambda: app.screen.maximized is app.project_screen.detail)
         await pilot.press("escape")
-        await wait_for(pilot, lambda: app.screen.maximized is app.board)
-        assert app.focused_pane() == "board"
+        await wait_for(pilot, lambda: app.screen.maximized is app.project_screen.board)
+        assert app.project_screen.focused_pane() == "board"
         await pilot.resize_terminal(140, 30)
         await wait_for(pilot, lambda: app.screen.maximized is None)
         await pilot.resize_terminal(90, 30)
-        await wait_for(pilot, lambda: app.screen.maximized is app.board)
+        await wait_for(pilot, lambda: app.screen.maximized is app.project_screen.board)
 
 
 async def test_agent_state_reorders_and_keeps_the_cursor(make_app) -> None:
@@ -1426,7 +1433,7 @@ async def test_agent_state_reorders_and_keeps_the_cursor(make_app) -> None:
         board = await loaded(app, pilot)
         await pilot.press("j", "j", "j", "j", "j")
         assert selected(board) == "PRE-364"
-        app.store.set_jobs({"PRE-364": job("PRE-364", "running")})
+        app.project_screen.store.set_jobs({"PRE-364": job("PRE-364", "running")})
         assert selected(board) == "PRE-364"
         assert [row.key for row in board.rows][3:6] == [
             "gap:running",
@@ -1434,8 +1441,8 @@ async def test_agent_state_reorders_and_keeps_the_cursor(make_app) -> None:
             "PRE-364",
         ]
         assert "1 running" in status_line(app)
-        assert app.detail.card().verdict == "Designer running"
-        app.store.set_jobs({})
+        assert app.project_screen.detail.card().verdict == "Designer running"
+        app.project_screen.store.set_jobs({})
         assert "0 running" in status_line(app)
 
 
@@ -1454,9 +1461,9 @@ async def test_status_line_counts_what_needs_you(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        assert app.board.border_title == "buildbananas"
+        assert app.project_screen.board.border_title == "buildbananas"
         assert "● 2 need you" in status_line(app)
-        app.store.set_jobs(
+        app.project_screen.store.set_jobs(
             {"PRE-364": job("PRE-364", "stalled"), "PRE-391": job("PRE-391", "running")}
         )
         assert "● 3 need you" in status_line(app)
@@ -1466,10 +1473,10 @@ async def test_status_line_counts_what_needs_you(make_app) -> None:
 async def test_empty_project(make_app) -> None:
     app = make_app(issues=[])
     async with app.run_test(size=(120, 30)) as pilot:
-        markdown = app.detail.query_one(Markdown)
+        markdown = app.project_screen.detail.query_one(Markdown)
         await wait_for(pilot, lambda: "No issues" in markdown.source)
-        assert app.highlighted_issue() is None
-        assert app.board.rows == []
+        assert app.project_screen.highlighted_issue() is None
+        assert app.project_screen.board.rows == []
 
 
 async def test_load_failure_is_shown_in_the_detail(
@@ -1483,7 +1490,7 @@ async def test_load_failure_is_shown_in_the_detail(
     monkeypatch.setattr(tasks_module, "fetch_issues", fetch_issues)
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
-        markdown = app.detail.query_one(Markdown)
+        markdown = app.project_screen.detail.query_one(Markdown)
         await wait_for(pilot, lambda: "offline" in markdown.source)
         assert notes == ["Could not reach Linear: offline"]
 
@@ -1544,7 +1551,7 @@ async def test_search_filters_as_you_type_and_enter_keeps_it(make_app) -> None:
         assert str(command_line.query_one(Static).render()) == "/"
         assert status_line(app).startswith("SEARCH")
         await pilot.press(*"tui")
-        await wait_for(pilot, lambda: app.store.filter == Filter("tui"))
+        await wait_for(pilot, lambda: app.project_screen.store.filter == Filter("tui"))
         assert board_keys(board) == [
             "group:needs you",
             "PRE-336",
@@ -1557,9 +1564,9 @@ async def test_search_filters_as_you_type_and_enter_keeps_it(make_app) -> None:
         await wait_for(pilot, lambda: len(board.rows) == 3)
         await pilot.press("enter")
         assert not command_line.is_open
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
         assert status_line(app).startswith("NORMAL")
-        assert app.store.filter == Filter("tui in review")
+        assert app.project_screen.store.filter == Filter("tui in review")
         assert "/tui in review · 2/8" in chip(app)
 
 
@@ -1570,11 +1577,13 @@ async def test_escape_while_searching_puts_back_the_filter_before(make_app) -> N
         await pilot.press("slash", *"tui", "enter", "slash")
         assert app.query_one(CommandLine).query_one(Input).value == "tui"
         await pilot.press("backspace", "backspace", "backspace", *"verify")
-        await wait_for(pilot, lambda: app.store.filter == Filter("verify"))
+        await wait_for(
+            pilot, lambda: app.project_screen.store.filter == Filter("verify")
+        )
         await pilot.press("escape")
-        assert app.store.filter == Filter("tui")
+        assert app.project_screen.store.filter == Filter("tui")
         assert not app.query_one(CommandLine).is_open
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
 
 
 async def test_escape_on_the_board_clears_the_search_then_the_stage(make_app) -> None:
@@ -1583,12 +1592,12 @@ async def test_escape_on_the_board_clears_the_search_then_the_stage(make_app) ->
         board = await loaded(app, pilot)
         await pilot.press("space", "f", "d", "slash", *"tui", "enter", "ctrl+w", "l")
         await pilot.press("escape")
-        assert app.focused_pane() == "board"
-        assert app.store.filter == Filter("tui", "design")
+        assert app.project_screen.focused_pane() == "board"
+        assert app.project_screen.store.filter == Filter("tui", "design")
         await pilot.press("escape")
-        assert app.store.filter == Filter(stage="design")
+        assert app.project_screen.store.filter == Filter(stage="design")
         await pilot.press("escape")
-        assert app.store.filter == Filter()
+        assert app.project_screen.store.filter == Filter()
         assert "/" not in chip(app)
         assert len(board.rows) == 11
 
@@ -1603,7 +1612,7 @@ async def test_space_f_shows_one_stage(make_app) -> None:
         await pilot.press("space", "f", "b")
         assert board_keys(board) == ["group:todo", "PRE-304", "gap:done", "done"]
         await pilot.press("space", "f", "a")
-        assert app.store.filter == Filter()
+        assert app.project_screen.store.filter == Filter()
         assert len(board.rows) == 11
 
 
@@ -1618,11 +1627,11 @@ async def test_the_cursor_stays_on_a_match_or_moves_to_the_first(make_app) -> No
         await pilot.press("slash", "backspace", "backspace", "backspace")
         await pilot.press(*"setup", "enter")
         assert selected(board) == "PRE-304"
-        assert app.store.selected == "PRE-304"
+        assert app.project_screen.store.selected == "PRE-304"
         await pilot.press("slash", *"zzz", "enter")
         assert board.rows == []
-        assert app.store.selected is None
-        assert "No tasks match the filter" in app.detail.content()
+        assert app.project_screen.store.selected is None
+        assert "No tasks match the filter" in app.project_screen.detail.content()
 
 
 async def test_filter_command_sets_and_clears_the_search(make_app) -> None:
@@ -1630,10 +1639,10 @@ async def test_filter_command_sets_and_clears_the_search(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("colon", *"filter webhooks", "enter")
-        assert app.store.filter == Filter("webhooks")
-        assert selected(app.board) == "PRE-391"
+        assert app.project_screen.store.filter == Filter("webhooks")
+        assert selected(app.project_screen.board) == "PRE-391"
         await pilot.press("colon", *"filter", "enter")
-        assert app.store.filter == Filter()
+        assert app.project_screen.store.filter == Filter()
 
 
 async def test_ctrl_n_and_ctrl_p_move_between_matches_while_typing(make_app) -> None:
@@ -1641,11 +1650,11 @@ async def test_ctrl_n_and_ctrl_p_move_between_matches_while_typing(make_app) -> 
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         await pilot.press("slash", *"tui")
-        await wait_for(pilot, lambda: app.store.filter == Filter("tui"))
+        await wait_for(pilot, lambda: app.project_screen.store.filter == Filter("tui"))
         assert selected(board) == "PRE-336"
         await pilot.press("ctrl+n", "ctrl+n")
         assert selected(board) == "PRE-304"
-        assert app.store.selected == "PRE-304"
+        assert app.project_screen.store.selected == "PRE-304"
         await pilot.press("ctrl+n")
         assert selected(board) == "PRE-304"
         await pilot.press("ctrl+p")
@@ -1654,11 +1663,13 @@ async def test_ctrl_n_and_ctrl_p_move_between_matches_while_typing(make_app) -> 
         assert field.value == "tui"
         assert status_line(app).startswith("SEARCH")
         await pilot.press(*" per")
-        await wait_for(pilot, lambda: app.store.filter == Filter("tui per"))
+        await wait_for(
+            pilot, lambda: app.project_screen.store.filter == Filter("tui per")
+        )
         assert selected(board) == "PRE-371"
         await pilot.press("enter")
         assert selected(board) == "PRE-371"
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
 
 
 async def test_one_toast_at_a_time_and_a_problem_waits_for_a_key(
@@ -1689,11 +1700,13 @@ async def test_a_job_that_ends_says_how_to_open_it(make_app) -> None:
         await loaded(app, pilot)
         done = job("PRE-304", "done", "build")
         done.state.cost_usd = 1.5
-        app.notify_ended(done)
+        app.project_screen.notify_ended(done)
         assert notes[-1] == "PRE-304 build ready ($1.50) · n to open"
-        app.notify_ended(replace(job("PRE-364", "failed"), error="died"))
+        app.project_screen.notify_ended(replace(job("PRE-364", "failed"), error="died"))
         assert notes[-1] == "The designer on PRE-364 died · n to open"
-        app.notify_ended(replace(job("PRE-364", "failed"), error="cancelled"))
+        app.project_screen.notify_ended(
+            replace(job("PRE-364", "failed"), error="cancelled")
+        )
         assert notes[-1] == "The designer on PRE-364 stopped: cancelled"
 
 
@@ -1702,13 +1715,13 @@ def section_marks(app: BuildBananasApp) -> list[str]:
     return [
         f"{'>' if row.has_class('-cursor') else ' '}{'▾' if row.open else '▸'} "
         f"{row.section.name}"
-        for row in app.detail.decide.rows
+        for row in app.project_screen.detail.decide.rows
     ]
 
 
 async def open_design(app: BuildBananasApp, pilot) -> None:
     await pilot.press("j", "l")
-    await wait_for(pilot, lambda: len(app.detail.decide.rows) == 4)
+    await wait_for(pilot, lambda: len(app.project_screen.detail.decide.rows) == 4)
     await pilot.pause()
 
 
@@ -1724,15 +1737,15 @@ async def test_j_and_k_move_between_sections_in_the_workspace(make_app) -> None:
             " ▾ Open questions",
         ]
         await pilot.press("2", "j")
-        assert app.detail.decide.cursor == 2
+        assert app.project_screen.detail.decide.cursor == 2
         await pilot.press("L", "H")
         await pilot.pause()
         assert section_marks(app)[2] == ">▸ Risks"
         await pilot.press("G")
-        assert app.detail.decide.cursor == 3
+        assert app.project_screen.detail.decide.cursor == 3
         await pilot.press("g", "g", "k")
-        assert app.detail.decide.cursor == 0
-        assert app.detail.body.scroll_y == 0
+        assert app.project_screen.detail.decide.cursor == 0
+        assert app.project_screen.detail.body.scroll_y == 0
 
 
 async def test_za_and_enter_fold_the_section_under_the_cursor(make_app) -> None:
@@ -1741,7 +1754,7 @@ async def test_za_and_enter_fold_the_section_under_the_cursor(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await open_design(app, pilot)
-        approach = app.detail.decide.rows[0]
+        approach = app.project_screen.detail.decide.rows[0]
         height = approach.size.height
         await pilot.press("z", "a")
         assert approach.open
@@ -1757,9 +1770,9 @@ async def test_za_and_enter_fold_the_section_under_the_cursor(make_app) -> None:
         assert [mark[1] for mark in section_marks(app)] == ["▾", "▾", "▸", "▾"]
         # What you unfolded stays so for the task when you come back to it.
         await pilot.press("h", "k", "j", "l")
-        await wait_for(pilot, lambda: app.detail.decide.key == "PRE-371")
+        await wait_for(pilot, lambda: app.project_screen.detail.decide.key == "PRE-371")
         assert [mark[1] for mark in section_marks(app)] == ["▾", "▾", "▸", "▾"]
-        assert app.detail.decide.cursor == 0
+        assert app.project_screen.detail.decide.cursor == 0
 
 
 async def test_folds_say_why_when_there_is_nothing_to_fold(make_app) -> None:
@@ -1768,13 +1781,13 @@ async def test_folds_say_why_when_there_is_nothing_to_fold(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         await pilot.press("l", "L", "z", "a")
-        assert app.detail.tab == TASK
+        assert app.project_screen.detail.tab == TASK
         assert notes[-1] == "Nothing to fold on the Task tab: sections fold on Decide"
         await pilot.press("H", "h")
         while selected(board) != "PRE-364":
             await pilot.press("j")
         await pilot.press("l", "z", "R")
-        assert app.detail.tab == DECIDE
+        assert app.project_screen.detail.tab == DECIDE
         assert notes[-1] == "Nothing to fold: this view has no sections"
 
 
@@ -1794,9 +1807,12 @@ async def test_gl_opens_the_log_tab_from_anywhere(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        markdown = app.detail.query_one(Markdown)
+        markdown = app.project_screen.detail.query_one(Markdown)
         await pilot.press("g", "l")
-        assert (app.detail.tab, app.focused_pane()) == (LOG, "detail")
+        assert (app.project_screen.detail.tab, app.project_screen.focused_pane()) == (
+            LOG,
+            "detail",
+        )
         await wait_for(
             pilot, lambda: "No agent has run on PRE-336 yet" in markdown.source
         )
@@ -1821,7 +1837,7 @@ async def test_a_key_that_does_nothing_here_says_why(
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        app.focus_pane(pane)
+        app.project_screen.focus_pane(pane)
         await pilot.press(*keys)
         assert notes == ([note] if note else [])
         assert app.keys.pending == ""
@@ -1859,7 +1875,7 @@ async def test_which_key_for_every_prefix(
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        app.focus_pane(pane)
+        app.project_screen.focus_pane(pane)
         app.notify("done")
         which_key = app.query_one(WhichKey)
         await pilot.press(*prefix)
@@ -1873,13 +1889,13 @@ async def test_which_key_for_every_prefix(
 @pytest.mark.parametrize(
     ("line", "check"),
     [
-        ("log", lambda app: app.detail.tab == LOG),
-        ("tasks", lambda app: app.focused_pane() == "board"),
-        ("workspace", lambda app: app.focused_pane() == "detail"),
-        ("next", lambda app: app.store.selected == "PRE-371"),
-        ("tabnext", lambda app: app.detail.tab == TASK),
-        ("fold-all", lambda app: app.board.folded),
-        ("stage-build", lambda app: app.store.filter.stage == "build"),
+        ("log", lambda app: app.project_screen.detail.tab == LOG),
+        ("tasks", lambda app: app.project_screen.focused_pane() == "board"),
+        ("workspace", lambda app: app.project_screen.focused_pane() == "detail"),
+        ("next", lambda app: app.project_screen.store.selected == "PRE-371"),
+        ("tabnext", lambda app: app.project_screen.detail.tab == TASK),
+        ("fold-all", lambda app: app.project_screen.board.folded),
+        ("stage-build", lambda app: app.project_screen.store.filter.stage == "build"),
         ("copy-id", lambda app: app.clipboard == "PRE-336"),
     ],
 )
@@ -1898,7 +1914,7 @@ async def test_y_copies_the_task_and_its_build(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press(":", *"filter setup", "enter")
-        assert app.store.selected == "PRE-304"
+        assert app.project_screen.store.selected == "PRE-304"
         await pilot.press("y", "i")
         assert app.clipboard == "PRE-304"
         assert notes[-1] == "Copied the ID of PRE-304"
@@ -1907,7 +1923,7 @@ async def test_y_copies_the_task_and_its_build(make_app) -> None:
         await pilot.press("y", "b")
         assert app.clipboard == "bb/PRE-304"
         assert notes[-1] == "Copied the branch of PRE-304"
-        app.focus_pane("detail")
+        app.project_screen.focus_pane("detail")
         await pilot.press("y", "c")
         assert app.clipboard == (
             "git commit -m 'feat(setup): add a first-run project setup screen'"
@@ -1920,7 +1936,7 @@ async def test_y_on_a_task_without_a_build_warns(make_app) -> None:
     notes = capture_notes(app)
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        assert app.store.selected == "PRE-336"
+        assert app.project_screen.store.selected == "PRE-336"
         await pilot.press("y", "b")
         assert notes[-1] == "PRE-336 has no build yet"
         assert app.clipboard == ""
@@ -1931,7 +1947,7 @@ async def test_y_loads_the_comments_it_does_not_have(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press(":", *"filter setup", "enter")
-        del app.store.comments["PRE-304"]
+        del app.project_screen.store.comments["PRE-304"]
         await pilot.press("y", "b")
         await wait_for(pilot, lambda: app.clipboard == "bb/PRE-304")
 
@@ -1975,8 +1991,10 @@ async def test_a_job_on_a_task_changed_outside_the_tui_keeps_running(
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         issues[0] = replace(issues[0], labels=("stage: build", "Feature"))
-        await wait_for(pilot, lambda: "PRE-336" in app.store.busy)
-        await wait_for(pilot, lambda: app.store.issues["PRE-336"].stage == "build")
+        await wait_for(pilot, lambda: "PRE-336" in app.project_screen.store.busy)
+        await wait_for(
+            pilot, lambda: app.project_screen.store.issues["PRE-336"].stage == "build"
+        )
         await served(app).tasks.load_jobs()
         assert stopped == []
 
@@ -2022,18 +2040,22 @@ async def test_the_log_tab_follows_the_selected_task_job(
     async with app.run_test(size=(120, 30)) as pilot:
         await select_task(pilot, await loaded(app, pilot), "PRE-336")
         await pilot.press("g", "l")
-        await wait_for(pilot, lambda: "Reading the repo." in app.detail.content())
-        assert app.detail.content() == (
+        await wait_for(
+            pilot, lambda: "Reading the repo." in app.project_screen.detail.content()
+        )
+        assert app.project_screen.detail.content() == (
             "# Designer\n\nReading the repo.\n\n_The designer is working…_"
         )
         append_events(tmp_path, "PRE-336", said("Writing the design."))
         await served(app).tasks.load_jobs()
-        await wait_for(pilot, lambda: "Writing the design." in app.detail.content())
-        assert app.detail.content().count("Reading the repo.") == 1
+        await wait_for(
+            pilot, lambda: "Writing the design." in app.project_screen.detail.content()
+        )
+        assert app.project_screen.detail.content().count("Reading the repo.") == 1
         jobs["PRE-336"] = job("PRE-336", "done")
         await served(app).tasks.load_jobs()
-        await wait_for(pilot, lambda: "finished" in app.detail.content())
-        assert app.detail.content().endswith(
+        await wait_for(pilot, lambda: "finished" in app.project_screen.detail.content())
+        assert app.project_screen.detail.content().endswith(
             "**The designer finished and posted its handoff**"
         )
 
@@ -2052,15 +2074,19 @@ async def test_a_new_job_starts_the_log_over(
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("g", "l")
-        await wait_for(pilot, lambda: "First run." in app.detail.content())
+        await wait_for(
+            pilot, lambda: "First run." in app.project_screen.detail.content()
+        )
         folder = job_files.job_folder(served(app).tasks.jobs_root, "PRE-336")
         (folder / job_files.EVENTS_FILE).write_text("")
         append_events(tmp_path, "PRE-336", said("Second run."))
         jobs["PRE-336"] = job("PRE-336", "running")
         jobs["PRE-336"].state.started_at = 5.0
         await served(app).tasks.load_jobs()
-        await wait_for(pilot, lambda: "Second run." in app.detail.content())
-        assert "First run." not in app.detail.content()
+        await wait_for(
+            pilot, lambda: "Second run." in app.project_screen.detail.content()
+        )
+        assert "First run." not in app.project_screen.detail.content()
 
 
 async def test_the_log_tab_without_a_job(make_app) -> None:
@@ -2068,7 +2094,9 @@ async def test_the_log_tab_without_a_job(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("g", "l")
-        assert app.detail.content() == "_No agent has run on PRE-336 yet._"
+        assert (
+            app.project_screen.detail.content() == "_No agent has run on PRE-336 yet._"
+        )
 
 
 async def test_the_log_opens_at_the_end_and_follows_only_from_there(
@@ -2082,8 +2110,8 @@ async def test_the_log_opens_at_the_end_and_follows_only_from_there(
     append_events(tmp_path, "PRE-336", *(said(f"Step {n}.") for n in range(40)))
     async with app.run_test(size=(120, 30)) as pilot:
         await select_task(pilot, await loaded(app, pilot), "PRE-336")
-        body = app.detail.body
-        markdown = app.detail.query_one(Markdown)
+        body = app.project_screen.detail.body
+        markdown = app.project_screen.detail.query_one(Markdown)
 
         async def rendered(text: str) -> None:
             # Shown, laid out, and every scroll it asked for done.

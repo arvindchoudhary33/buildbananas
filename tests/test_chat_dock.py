@@ -34,7 +34,7 @@ from buildbananas.state.chat_files import (
     save_record,
 )
 from buildbananas.state.job_files import EVENTS_FILE, job_folder, read_steers
-from buildbananas.ui import app as app_module
+from buildbananas.ui import project_screen as screen_module
 from buildbananas.ui.app import BuildBananasApp
 from buildbananas.ui.keys.engine import Mode
 from buildbananas.ui.widgets.chat_dock import ChatDock
@@ -89,14 +89,14 @@ async def press_text(pilot, value: str) -> None:
 
 
 async def loaded(app: BuildBananasApp, pilot) -> None:
-    await wait_for(pilot, lambda: app.board.issue is not None)
+    await wait_for(pilot, lambda: app.project_screen.board.issue is not None)
     await wait_for(pilot, lambda: not any(w.is_running for w in app.workers))
 
 
 async def opened(app: BuildBananasApp, pilot) -> ChatDock:
     await loaded(app, pilot)
     await pilot.press("c")
-    dock = app.chat_dock
+    dock = app.project_screen.chat_dock
     await wait_for(pilot, lambda: dock.chat.state == "open")
     return dock
 
@@ -140,14 +140,14 @@ async def test_c_opens_the_dock_ready_to_type(chat_app, chats: Chats) -> None:
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
         assert dock.display
-        assert app.focused_pane() == "chat"
+        assert app.project_screen.focused_pane() == "chat"
         assert app.keys.mode is Mode.INSERT
         assert not dock.input.read_only
         assert dock.border_title == "Chat · PRE-336 · design"
         assert dock.border_subtitle == "ready · $0.00"
         # The stage's comments seed a chat that starts fresh.
         assert chats.opened == [("PRE-336", 2)]
-        assert chats.client.options.cwd == app.repo
+        assert chats.client.options.cwd == app.project_screen.repo
 
 
 async def test_the_header_shows_the_chats_context(chat_app, chats: Chats) -> None:
@@ -244,31 +244,31 @@ async def test_esc_in_normal_stops_a_running_reply(chat_app, chats: Chats) -> No
         await wait_for(pilot, lambda: dock.border_subtitle == "ready · $0.05")
         await pilot.pause()
         assert transcript(dock)[-1] == "chat--notice:Stopped."
-        assert app.chat_dock.display
+        assert app.project_screen.chat_dock.display
 
 
 async def test_the_workspace_shows_the_task_or_the_chat(chat_app, chats: Chats) -> None:
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
-        assert not app.detail.display
+        assert not app.project_screen.detail.display
         await pilot.press("escape", "ctrl+w", "l")
-        assert app.focused_pane() == "detail"
-        assert app.detail.display and not dock.display
+        assert app.project_screen.focused_pane() == "detail"
+        assert app.project_screen.detail.display and not dock.display
         assert dock.chat.is_open
         await pilot.press("ctrl+w", "h")
-        assert app.detail.display
+        assert app.project_screen.detail.display
         await pilot.press("c")
-        assert app.focused_pane() == "chat"
-        assert dock.display and not app.detail.display
+        assert app.project_screen.focused_pane() == "chat"
+        assert dock.display and not app.project_screen.detail.display
         await pilot.press("tab")
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
         assert dock.display
         await pilot.press("tab")
-        assert app.detail.display and not dock.display
+        assert app.project_screen.detail.display and not dock.display
         await pilot.press("tab", "q")
         await wait_for(pilot, lambda: chats.client.disconnected)
-        assert app.detail.display and not dock.display
+        assert app.project_screen.detail.display and not dock.display
 
 
 async def test_q_closes_the_chat_and_its_session(chat_app, chats: Chats) -> None:
@@ -278,8 +278,8 @@ async def test_q_closes_the_chat_and_its_session(chat_app, chats: Chats) -> None
         await pilot.press("escape", "q")
         await wait_for(pilot, lambda: chats.client.disconnected)
         assert not dock.display
-        assert app.focused_pane() == "detail"
-        assert app.context().chat is None
+        assert app.project_screen.focused_pane() == "detail"
+        assert app.project_screen.context().chat is None
 
 
 async def test_a_second_q_asks_before_quitting(chat_app, chats: Chats) -> None:
@@ -315,7 +315,7 @@ async def test_dd_closes_the_task_and_its_open_chat(
         await wait_for(pilot, lambda: chats.client.disconnected)
         assert sent == [("PRE-336", "Canceled")]
         assert not dock.display
-        assert app.context().chat is None
+        assert app.project_screen.context().chat is None
 
 
 async def test_ctrl_w_q_closes_the_chat(chat_app, chats: Chats) -> None:
@@ -333,7 +333,7 @@ async def test_s_is_refused_on_a_running_agent(chat_app, chats: Chats) -> None:
         await loaded(app, pilot)
         notes = notes_of(app)
         await pilot.press("j")
-        app.store.set_jobs({"PRE-371": job("PRE-371", "running")})
+        app.project_screen.store.set_jobs({"PRE-371": job("PRE-371", "running")})
         await pilot.press("s")
         assert notes[-1].startswith("PRE-371 already has an agent")
         assert app.question is None
@@ -369,11 +369,11 @@ async def test_tab_out_of_insert_returns_to_normal(chat_app, chats: Chats) -> No
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
         await pilot.press("tab")
-        assert app.focused_pane() != "chat"
+        assert app.project_screen.focused_pane() != "chat"
         assert app.keys.mode is Mode.NORMAL
         assert dock.input.read_only
         await pilot.press("ctrl+w", "j")
-        assert app.focused_pane() == "chat"
+        assert app.project_screen.focused_pane() == "chat"
 
 
 async def test_vim_edits_in_normal_mode(chat_app, chats: Chats) -> None:
@@ -444,7 +444,7 @@ async def test_ctrl_g_edits_the_message_in_the_editor(
         path.write_text("long\nmessage\n", encoding="utf-8")
         return subprocess.CompletedProcess(args, 0)
 
-    monkeypatch.setattr(app_module.subprocess, "run", run)
+    monkeypatch.setattr(screen_module.subprocess, "run", run)
     monkeypatch.setattr(app, "suspend", contextlib.nullcontext)
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
@@ -460,7 +460,7 @@ async def test_a_failed_editor_keeps_the_message(
 ) -> None:
     app = chat_app()
     monkeypatch.setattr(
-        app_module.subprocess,
+        screen_module.subprocess,
         "run",
         lambda args: subprocess.CompletedProcess(args, 1),
     )
@@ -500,7 +500,7 @@ async def test_a_chat_that_cannot_open_says_why(
     async with app.run_test(size=(120, 36)) as pilot:
         await loaded(app, pilot)
         await pilot.press("c")
-        dock = app.chat_dock
+        dock = app.project_screen.chat_dock
         await wait_for(pilot, lambda: dock.chat.state == "failed")
         await pilot.pause()
         assert transcript(dock) == [
@@ -531,9 +531,9 @@ async def test_comments_are_fetched_when_not_loaded_yet(
     monkeypatch.setattr(tasks_module, "fetch_comments", fetch_comments)
     async with app.run_test(size=(120, 36)) as pilot:
         await loaded(app, pilot)
-        app.store.comments.pop("PRE-336")
+        app.project_screen.store.comments.pop("PRE-336")
         await pilot.press("c")
-        await wait_for(pilot, lambda: app.chats.state == "open")
+        await wait_for(pilot, lambda: app.project_screen.chats.state == "open")
         assert chats.opened == [("PRE-336", 1)]
 
 
@@ -562,11 +562,11 @@ async def test_normal_mode_keys_leave_the_chat(
     async with app.run_test(size=(120, 36)) as pilot:
         await opened(app, pilot)
         await pilot.press("escape", *keys)
-        assert app.focused_pane() == pane
+        assert app.project_screen.focused_pane() == pane
         assert app.keys.mode is Mode.NORMAL
         assert chats.client.interrupts == 0
-        assert app.chats.is_open
-        assert app.chat_dock.display == (pane == "board")
+        assert app.project_screen.chats.is_open
+        assert app.project_screen.chat_dock.display == (pane == "board")
 
 
 async def test_esc_from_a_zoomed_chat_unzooms_first(chat_app, chats: Chats) -> None:
@@ -574,10 +574,10 @@ async def test_esc_from_a_zoomed_chat_unzooms_first(chat_app, chats: Chats) -> N
     async with app.run_test(size=(120, 36)) as pilot:
         await opened(app, pilot)
         await pilot.press("escape", "ctrl+w", "o")
-        assert app.zoomed
+        assert app.project_screen.zoomed
         await pilot.press("escape")
-        assert not app.zoomed
-        assert app.focused_pane() == "chat"
+        assert not app.project_screen.zoomed
+        assert app.project_screen.focused_pane() == "chat"
 
 
 async def test_h_and_l_move_the_cursor_in_the_chat(chat_app, chats: Chats) -> None:
@@ -593,7 +593,7 @@ async def test_h_and_l_move_the_cursor_in_the_chat(chat_app, chats: Chats) -> No
         assert dock.input.cursor_location == (0, 2)
         await pilot.press("l")
         assert dock.input.cursor_location == (0, 2)
-        assert app.focused_pane() == "chat"
+        assert app.project_screen.focused_pane() == "chat"
 
 
 async def test_ctrl_bracket_is_escape(chat_app, chats: Chats) -> None:
@@ -602,9 +602,9 @@ async def test_ctrl_bracket_is_escape(chat_app, chats: Chats) -> None:
         await opened(app, pilot)
         await pilot.press("ctrl+left_square_bracket")
         assert app.keys.mode is Mode.NORMAL
-        assert app.chat_dock.input.read_only
+        assert app.project_screen.chat_dock.input.read_only
         await pilot.press("ctrl+left_square_bracket")
-        assert app.focused_pane() == "board"
+        assert app.project_screen.focused_pane() == "board"
 
 
 async def test_capital_i_and_a_insert_at_the_line_ends(chat_app, chats: Chats) -> None:
@@ -707,7 +707,7 @@ async def finalize(app: BuildBananasApp, pilot, chats: Chats, reply: str) -> Non
     await pilot.press("escape", "ctrl+s")
     await wait_for(pilot, lambda: len(chats.client.sent) == 1)
     chats.client.push(text(reply), result(0.3))
-    await wait_for(pilot, lambda: not app.chats.busy)
+    await wait_for(pilot, lambda: not app.project_screen.chats.busy)
 
 
 async def confirm_shown(app: BuildBananasApp, pilot) -> None:
@@ -822,7 +822,7 @@ async def test_post_needs_a_checked_final(chat_app, chats: Chats, posts: Posts) 
     async with app.run_test(size=(120, 36)) as pilot:
         await opened(app, pilot)
         notes = notes_of(app)
-        app.dispatch(app.commands["post"])
+        app.project_screen.dispatch(app.project_screen.commands["post"])
         assert notes[-1] == "No final version yet: press Ctrl-s in the chat"
 
 
@@ -846,15 +846,15 @@ BUILD_FINAL = "Renamed it.\n\n## Changes from chat\n- renamed\n\nCOMMIT: fix(x):
 
 async def build_chat(app: BuildBananasApp, pilot) -> None:
     await loaded(app, pilot)
-    app.board.move_to(
+    app.project_screen.board.move_to(
         next(
             i
-            for i, r in enumerate(app.board.rows)
+            for i, r in enumerate(app.project_screen.board.rows)
             if getattr(r, "key", "") == "PRE-304"
         )
     )
     await pilot.press("c")
-    await wait_for(pilot, lambda: app.chats.state == "open")
+    await wait_for(pilot, lambda: app.project_screen.chats.state == "open")
 
 
 @pytest.fixture
@@ -922,7 +922,7 @@ def edits(monkeypatch: pytest.MonkeyPatch, worktrees: list[str]) -> Edits:
 
 async def close_build_chat(app: BuildBananasApp, pilot) -> None:
     await pilot.press("escape", "q")
-    await wait_for(pilot, lambda: not app.chats.is_open)
+    await wait_for(pilot, lambda: not app.project_screen.chats.is_open)
     await app.workers.wait_for_complete()
 
 
@@ -1029,7 +1029,8 @@ async def test_a_task_that_moved_stage_posts_nothing(
         await finalize(app, pilot, chats, FINAL)
         await confirm_shown(app, pilot)
         moved = dataclasses.replace(
-            app.store.issues["PRE-336"], labels=("stage: build", "Feature")
+            app.project_screen.store.issues["PRE-336"],
+            labels=("stage: build", "Feature"),
         )
         served(app).service.store.issues["PRE-336"] = moved
         await pilot.press("y")
@@ -1064,7 +1065,7 @@ async def test_a_final_that_arrives_while_typing_waits_for_ctrl_s(
 async def console_opened(app: BuildBananasApp, pilot) -> ChatDock:
     await loaded(app, pilot)
     await pilot.press("C")
-    dock = app.chat_dock
+    dock = app.project_screen.chat_dock
     await wait_for(pilot, lambda: dock.chat.state == "open")
     return dock
 
@@ -1084,7 +1085,7 @@ async def test_capital_c_opens_the_console(chat_app, chats: Chats) -> None:
         assert dock.border_title == "Console · all tasks"
         assert app.keys.mode is Mode.INSERT
         options = chats.client.options
-        assert options.cwd == app.repo
+        assert options.cwd == app.project_screen.repo
         assert options.tools == ["Read", "Grep", "Glob"]
         assert options.allowed_tools == []
         assert options.permission_mode == "default"
@@ -1094,10 +1095,10 @@ async def test_capital_c_opens_the_console(chat_app, chats: Chats) -> None:
 
 
 def select(app: BuildBananasApp, identifier: str) -> None:
-    app.board.move_to(
+    app.project_screen.board.move_to(
         next(
             i
-            for i, r in enumerate(app.board.rows)
+            for i, r in enumerate(app.project_screen.board.rows)
             if getattr(r, "key", "") == identifier
         )
     )
@@ -1111,7 +1112,7 @@ async def test_c_on_a_task_without_a_stage_chat_asks_the_console(
         await loaded(app, pilot)
         select(app, "PRE-390")
         await pilot.press("c")
-        dock = app.chat_dock
+        dock = app.project_screen.chat_dock
         await wait_for(pilot, lambda: dock.chat.state == "open")
         assert dock.chat.console
         assert chats.opened == []
@@ -1128,7 +1129,7 @@ async def test_setup_opens_the_console_with_the_setup_request(
     async with app.run_test(size=(120, 36)) as pilot:
         await loaded(app, pilot)
         await pilot.press("colon", *"setup", "enter")
-        dock = app.chat_dock
+        dock = app.project_screen.chat_dock
         await wait_for(pilot, lambda: dock.chat.state == "open")
         assert dock.chat.console
         assert dock.input.text == SETUP_REQUEST
@@ -1144,11 +1145,14 @@ async def test_console_from_the_command_line_is_ready_to_type(
     async with app.run_test(size=(120, 36)) as pilot:
         await loaded(app, pilot)
         await pilot.press("colon", *"console", "enter")
-        await wait_for(pilot, lambda: app.chats.state == "open")
+        await wait_for(pilot, lambda: app.project_screen.chats.state == "open")
         await pilot.pause()
-        assert (app.keys.mode, app.focused_pane()) == (Mode.INSERT, "chat")
+        assert (app.keys.mode, app.project_screen.focused_pane()) == (
+            Mode.INSERT,
+            "chat",
+        )
         await press_text(pilot, "hi")
-        assert app.chat_dock.input.text == "hi"
+        assert app.project_screen.chat_dock.input.text == "hi"
 
 
 async def test_c_keeps_a_draft_in_the_open_console(chat_app, chats: Chats) -> None:
@@ -1231,8 +1235,8 @@ async def test_closing_the_console_says_no_to_waiting_questions(
     async with app.run_test(size=(120, 36)) as pilot:
         await console_opened(app, pilot)
         verdict = ask_tool(chats, "approve", task="PRE-336")
-        await wait_for(pilot, lambda: bool(app.chats.questions))
-        app.close_chat()
+        await wait_for(pilot, lambda: bool(app.project_screen.chats.questions))
+        app.project_screen.close_chat()
         assert await verdict == PermissionResultDeny(message=DENIED)
         await pilot.pause()
 
@@ -1309,7 +1313,7 @@ async def test_capital_c_continues_and_console_new_starts_over(
     chat_app, chats: Chats, tmp_path: Path
 ) -> None:
     app = chat_app()
-    path = console_path(state_root(tmp_path), app.workflow.project)
+    path = console_path(state_root(tmp_path), app.project_screen.workflow.project)
     save_record(state_root(tmp_path), path, ChatRecord("console-1", None, 0.2, 0.2))
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await console_opened(app, pilot)
@@ -1402,7 +1406,7 @@ async def test_c_on_a_running_task_steers_its_agent(
         await loaded(app, pilot)
         notes = notes_of(app)
         await pilot.press("right_curly_bracket", "j", "c")
-        dock = app.chat_dock
+        dock = app.project_screen.chat_dock
         await wait_for(pilot, lambda: dock.chat.state == "open")
         await wait_for(pilot, lambda: len(transcript(dock)) == 3)
         assert dock.chat.steering
@@ -1538,7 +1542,7 @@ async def test_s_in_a_design_chat_finishes_it_and_starts_the_build(
         await pilot.press("y")
         await wait_for(pilot, lambda: len(chats.client.sent) == 1)
         assert chats.client.sent == [final_prompt("design")]
-        assert app.context().finishing == {"PRE-336"}
+        assert app.project_screen.context().finishing == {"PRE-336"}
         await wait_for(
             pilot,
             lambda: (
@@ -1558,7 +1562,7 @@ async def test_s_in_a_design_chat_finishes_it_and_starts_the_build(
             "PRE-336: wrote the final design, posted the designer handoff, "
             "approved the design, closed the chat, started the builder"
         )
-        assert app.context().finishing == frozenset()
+        assert app.project_screen.context().finishing == frozenset()
 
 
 async def test_s_reuses_a_final_the_chat_already_wrote(
@@ -1600,7 +1604,7 @@ async def test_s_stops_when_the_final_misses_a_section(
         assert dock.chat.is_open
         assert served(app).chats.final is None
         assert posts.posted == steps.approved == steps.started == []
-        assert app.context().finishing == frozenset()
+        assert app.project_screen.context().finishing == frozenset()
 
 
 async def test_closing_the_chat_stops_the_steps(
@@ -1662,6 +1666,6 @@ async def test_s_in_a_build_chat_hands_the_build_off_to_the_verifier(
             ("PRE-304", "builder", f"{BUILD_FINAL}\n\n(git status of bb/PRE-304)")
         ]
         await wait_for(pilot, lambda: chats.client.disconnected)
-        assert not app.chats.is_open
+        assert not app.project_screen.chats.is_open
         assert checked == steps.approved == ["PRE-304"]
         assert steps.started == [("PRE-304", "verify")]

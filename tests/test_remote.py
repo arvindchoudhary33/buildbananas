@@ -9,7 +9,7 @@ from test_chat_service import FakeSession
 from test_tasks import Spawned, serve
 
 from buildbananas.bananad.client import NOT_RUNNING, Client
-from buildbananas.bananad.remote import GONE, RemoteError, RemoteProject
+from buildbananas.bananad.remote import GONE, RemoteError, RemoteProject, Session
 from buildbananas.core.workflow import Workflow
 from buildbananas.services import chat_service as chat_service_module
 from buildbananas.services import tasks as tasks_module
@@ -22,7 +22,7 @@ def remote_of(running: Running) -> RemoteProject:
     async def connect() -> Client:
         return await running.client()
 
-    return RemoteProject(str(running.repo), connect, Spawned())
+    return RemoteProject(str(running.repo), Session(connect), Spawned())
 
 
 async def followed(remote: RemoteProject) -> RemoteProject:
@@ -108,13 +108,13 @@ async def test_no_bananad_says_how_to_start_it(running: Running) -> None:
     async def connect() -> Client:
         raise FileNotFoundError("no socket")
 
-    remote = RemoteProject(str(running.repo), connect, Spawned())
+    remote = RemoteProject(str(running.repo), Session(connect), Spawned())
     with pytest.raises(RemoteError, match=NOT_RUNNING.replace("`", ".")):
         await remote.open()
 
 
 def test_a_note_shows_only_here() -> None:
-    remote = RemoteProject("/repo", Client.connect, Spawned())
+    remote = RemoteProject("/repo", Session(Client.connect), Spawned())
     lines: list[Line] = []
     remote.chats.subscribe(lambda _, line: lines.append(line))
     remote.chats.note("Waiting for your answer")

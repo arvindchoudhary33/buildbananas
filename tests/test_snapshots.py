@@ -40,11 +40,13 @@ def settled(app: BuildBananasApp, *keys: str):
     """Press `keys` once the board is loaded, then wait until the detail has drawn."""
 
     async def run_before(pilot) -> None:
-        await wait_for(pilot, lambda: app.board.issue is not None)
+        await wait_for(pilot, lambda: app.project_screen.board.issue is not None)
         await pilot.press(*keys)
-        markdown = app.detail.query_one(Markdown)
-        await wait_for(pilot, lambda: not app.detail.loading)
-        await wait_for(pilot, lambda: markdown.source == app.detail.content())
+        markdown = app.project_screen.detail.query_one(Markdown)
+        await wait_for(pilot, lambda: not app.project_screen.detail.loading)
+        await wait_for(
+            pilot, lambda: markdown.source == app.project_screen.detail.content()
+        )
         await pilot.pause()
 
     return run_before
@@ -176,13 +178,13 @@ def test_narrow_window_shows_the_detail_alone(make_app, snap_compare) -> None:
 @pytest.mark.parametrize("size", [WIDE, NARROW], ids=["wide", "narrow"])
 def test_help_screen(make_app, snap_compare, size: tuple[int, int]) -> None:
     app = make_app()
-    app.keymap_path = Path.home() / ".config/buildbananas/keymap.toml"
+    app.project_screen.keymap_path = Path.home() / ".config/buildbananas/keymap.toml"
     assert snap_compare(app, terminal_size=size, run_before=settled(app, "?"))
 
 
 def test_help_search(make_app, snap_compare) -> None:
     app = make_app()
-    app.keymap_path = Path.home() / ".config/buildbananas/keymap.toml"
+    app.project_screen.keymap_path = Path.home() / ".config/buildbananas/keymap.toml"
     keys = ("?", "slash", *"tab")
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
 
@@ -212,7 +214,7 @@ def chat_with_a_reply(app: BuildBananasApp, monkeypatch: pytest.MonkeyPatch):
         return await chat_module.open_task_chat(*args, client_factory=factory)
 
     monkeypatch.setattr(chat_service_module, "open_task_chat", open_task_chat)
-    dock = app.chat_dock
+    dock = app.project_screen.chat_dock
 
     async def run_before(pilot) -> None:
         await settled(app)(pilot)
@@ -280,7 +282,7 @@ def test_steer_a_running_agent(
         {"type": "assistant", "content": [{"type": "text", "text": "Understood: the guard goes in `runner.py`, next to the budget check."}]},
     ]  # fmt: skip
     (folder / EVENTS_FILE).write_text("".join(json.dumps(e) + "\n" for e in events))
-    dock = app.chat_dock
+    dock = app.project_screen.chat_dock
 
     async def run_before(pilot) -> None:
         await settled(app, "right_curly_bracket", "j", "c")(pilot)
