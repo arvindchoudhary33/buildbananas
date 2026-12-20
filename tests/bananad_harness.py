@@ -232,6 +232,7 @@ def make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 def served(app: BuildBananasApp) -> Project:
     """The project the app shows, in the bananad it started."""
-    client = app.project.client
-    assert isinstance(client, InProcess) and app.project.key is not None
-    return client.daemon.projects[app.project.key]
+    client = app.session.client
+    screen = app.project_screen
+    assert isinstance(client, InProcess) and screen and screen.project.key is not None
+    return client.daemon.projects[screen.project.key]

@@ -209,12 +209,55 @@ def wire_chat_closed() -> Json:
     }
 
 
+class Session:
+    """The front end's one connection to bananad; each project it shows follows
+    its own events over it."""
+
+    def __init__(self, connect: Connect) -> None:
+        self.connect = connect
+        self.client: Client | None = None
+        self._followers: dict[str, Callable[[Json], None]] = {}
+        self._connecting = asyncio.Lock()
+
+    async def start(self) -> Client:
+        """Connect, once; raises `RemoteError` if bananad cannot be reached."""
+        async with self._connecting:
+            if self.client is None:
+                try:
+                    client = await self.connect()
+                except OSError as error:
+                    raise RemoteError(NOT_RUNNING) from error
+                # Each event lands before any reply read after it, so an answer
+                # finds the store already as bananad left it.
+                client.on_event = self.received
+                self.client = client
+        return self.client
+
+    def follow(self, key: str, listener: Callable[[Json], None]) -> Callable[[], None]:
+        self._followers[key] = listener
+        return lambda: self.unfollow(key, listener)
+
+    def unfollow(self, key: str, listener: Callable[[Json], None]) -> None:
+        if self._followers.get(key) is listener:
+            del self._followers[key]
+
+    def received(self, event: Json) -> None:
+        listener = self._followers.get(event.get("project"))
+        if listener is not None:
+            listener(event)
+
+    async def close(self) -> None:
+        if self.client is not None:
+            with contextlib.suppress(ConnectionError):
+                await self.client.close()
+
+
 class RemoteProject:
     """One project in bananad, followed from `open` until `close`."""
 
-    def __init__(self, path: str, connect: Connect, spawn: Spawn) -> None:
+    def __init__(self, path: str, session: Session, spawn: Spawn) -> None:
         self.path = path
-        self.connect = connect
+        self.session = session
         self.spawn = spawn
         # bananad says the project's workflow once it is open.
         self.store = Store(Workflow())
@@ -224,6 +267,9 @@ class RemoteProject:
         self.key: str | None = None
         # Where the selected task's log was read up to: task, job run, offset.
         self.log_read: tuple[str, float, int] | None = None
+        # Events that came before the snapshot they follow was loaded.
+        self._early: list[Json] | None = []
+        self._unfollow: Callable[[], None] | None = None
         # Lives as long as the connection, not as any front end's work.
         self._listening: asyncio.Task[None] | None = None
 
@@ -237,10 +283,7 @@ class RemoteProject:
 
     async def open(self) -> None:
         """Connect and open the project; raises `RemoteError` if bananad cannot."""
-        try:
-            self.client = await self.connect()
-        except OSError as error:
-            raise RemoteError(NOT_RUNNING) from error
+        self.client = await self.session.start()
         opened = await self.call("project.open", path=self.path)
         try:
             self.key = opened["project"]
@@ -251,18 +294,18 @@ class RemoteProject:
     async def follow(self) -> None:
         """Take the project as it is now, then every change bananad tells."""
         client = self.client
-        assert client is not None
-        # The snapshot and the events that follow it, with none between.
+        assert client is not None and self.key is not None
+        # Joined first: the reader may take the events after the snapshot before
+        # this goes on, and holds them until the snapshot is in.
+        self._unfollow = self.session.follow(self.key, self.received)
         snapshot = await self.call("subscribe")
         try:
             self.load(snapshot)
         except UNREADABLE_ERRORS as error:
             raise RemoteError(UNREADABLE.format(error=error)) from error
-        while not client.events.empty():
-            self.received(client.events.get_nowait())
-        # From here each event lands before any reply read after it, so an
-        # answer finds the store already as bananad left it.
-        client.on_event = self.received
+        early, self._early = self._early or [], None
+        for event in early:
+            self.received(event)
         self._listening = asyncio.create_task(self.watch(client))
 
     def load(self, snapshot: Json) -> None:
@@ -286,6 +329,9 @@ class RemoteProject:
 
     def received(self, event: Json) -> None:
         """Called from the client's reader, which must not fail on one event."""
+        if self._early is not None:
+            self._early.append(event)
+            return
         try:
             self.heard(event)
         except UNREADABLE_ERRORS as error:
@@ -465,10 +511,10 @@ class RemoteProject:
         self.chats.ask_to_open("chat.console", fresh=fresh)
 
     async def close(self) -> None:
+        """Stop following; the session's connection stays for other projects."""
+        if self._unfollow is not None:
+            self._unfollow()
         if self._listening is not None:
             self._listening.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._listening
-        if self.client is not None:
-            with contextlib.suppress(ConnectionError):
-                await self.client.close()
