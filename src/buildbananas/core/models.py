@@ -115,3 +115,12 @@ def gate_problem(issue: Issue, workflow: Workflow) -> str | None:
     if issue.stage not in STAGES:
         return f"{issue.identifier} has no stage label"
     return None
+
+
+def needs_you(issue: Issue, agent: str | None, workflow: Workflow) -> bool:
+    """Waiting for review, or an agent that stalled or failed and wants a decision."""
+    if issue.closed:
+        return False
+    return agent in ("stalled", "failed") or (
+        agent is None and issue.status == workflow.gate
+    )

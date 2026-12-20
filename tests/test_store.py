@@ -4,6 +4,7 @@ from buildbananas.core.models import Comment
 from buildbananas.core.workflow import Workflow
 from buildbananas.state.store import (
     CommentsChanged,
+    Counts,
     Event,
     Filter,
     FilterChanged,
@@ -102,6 +103,34 @@ def test_which_jobs_show_and_block() -> None:
     )
     assert store.agents == {"PRE-364": "stalled", "PRE-371": "failed"}
     assert store.busy == {"PRE-364": "stalled", "PRE-999": "running"}
+
+
+def test_counts_split_what_needs_you_into_waiting_and_failed() -> None:
+    store = Store(Workflow())
+    review = ("In Review", "started")
+    store.set_issues(
+        [
+            issue(1, "Idle", "design"),
+            issue(2, "Queued", "design"),
+            issue(3, "Running", "design"),
+            issue(4, "Review", "design", *review),
+            issue(5, "Stalled", "design"),
+            issue(6, "Failed", "design", *review),
+            issue(7, "Closed", "design", "Done", "completed"),
+        ],
+        "live",
+        1.0,
+    )
+    store.set_jobs(
+        {
+            "PRE-2": job("PRE-2", "queued"),
+            "PRE-3": job("PRE-3", "running"),
+            "PRE-5": job("PRE-5", "stalled"),
+            "PRE-6": job("PRE-6", "failed"),
+            "PRE-7": job("PRE-7", "failed"),
+        }
+    )
+    assert store.counts == Counts(running=2, waiting=1, failed=2)
 
 
 def test_comments_and_priming() -> None:

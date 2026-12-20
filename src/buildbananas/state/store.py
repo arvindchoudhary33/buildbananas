@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from buildbananas.core.jobs import Job, shown
-from buildbananas.core.models import Comment, Issue
+from buildbananas.core.models import Comment, Issue, needs_you
 from buildbananas.core.workflow import Workflow
 
 Source = Literal["none", "cached", "live"]
@@ -145,6 +145,17 @@ class Filter:
         return all(word in text for word in self.words)
 
 
+@dataclass(frozen=True)
+class Counts:
+    """A project at a glance: its agents at work, and what waits for you."""
+
+    running: int = 0
+    # At the gate for your review.
+    waiting: int = 0
+    # An agent that stalled or failed.
+    failed: int = 0
+
+
 class Store:
     def __init__(self, workflow: Workflow) -> None:
         # The project's statuses, which say what each issue's status means.
@@ -225,6 +236,23 @@ class Store:
     def busy(self) -> dict[str, str]:
         """Status of every job still going; a task with one cannot run again."""
         return {i: job.status for i, job in self.jobs.items() if job.active}
+
+    @property
+    def counts(self) -> Counts:
+        running = waiting = failed = 0
+        agents = self.agents
+        for issue in self.issues.values():
+            if issue.closed:
+                continue
+            agent = agents.get(issue.identifier)
+            if agent in ("queued", "running"):
+                running += 1
+            elif needs_you(issue, agent, self.workflow):
+                if agent is None:
+                    waiting += 1
+                else:
+                    failed += 1
+        return Counts(running, waiting, failed)
 
     def set_comments(self, identifier: str, comments: Sequence[Comment]) -> None:
         stored = tuple(comments)

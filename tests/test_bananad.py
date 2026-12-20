@@ -22,7 +22,13 @@ from buildbananas.bananad.protocol import (
     PARSE_ERROR,
     REFUSED,
 )
-from buildbananas.bananad.server import Connection, Spawner, listening_socket
+from buildbananas.bananad.server import (
+    PROJECTS_FILE,
+    Connection,
+    Daemon,
+    Spawner,
+    listening_socket,
+)
 from buildbananas.bananad.units import service_unit, socket_unit
 from buildbananas.core.models import Issue
 from buildbananas.services import chat_service as chat_service_module
@@ -71,6 +77,104 @@ async def test_a_project_must_be_opened_first(running: Running) -> None:
     client = await running.client()
     error = await refused(client.call("subscribe", project="/nowhere"))
     assert error.message == "/nowhere is not open: call project.open first"
+
+
+async def test_the_overview_lists_each_project_with_what_needs_you(
+    monkeypatch: pytest.MonkeyPatch, running: Running
+) -> None:
+    client = await running.client()
+    assert await client.call("projects.subscribe") == []
+    watcher, project = await running.opened()
+    event = await next_event(client, "projects")
+    while event["projects"][0]["counts"]["waiting"] != 1:
+        event = await next_event(client, "projects")
+    assert await watcher.call("projects.list") == [
+        {
+            "path": project,
+            "name": "repo",
+            "counts": {"running": 0, "waiting": 1, "failed": 0},
+            "error": None,
+        }
+    ]
+
+    serve_jobs(
+        monkeypatch,
+        {"PRE-2": job("PRE-2", "running"), "PRE-3": job("PRE-3", "stalled")},
+    )
+    running.daemon.projects[project].tasks.poll_jobs()
+    event = await next_event(client, "projects")
+    while event["projects"][0]["counts"]["failed"] != 1:
+        event = await next_event(client, "projects")
+    assert event["projects"][0]["counts"] == {"running": 1, "waiting": 0, "failed": 1}
+
+    await client.call("projects.unsubscribe")
+    await watcher.call("projects.subscribe")
+    serve_jobs(monkeypatch, {})
+    running.daemon.projects[project].tasks.poll_jobs()
+    event = await next_event(watcher, "projects")
+    while event["projects"][0]["counts"]["running"] != 0:
+        event = await next_event(watcher, "projects")
+    # Anything sent to the client then would be read before this reply.
+    await client.call("projects.list")
+    while not client.events.empty():
+        assert client.events.get_nowait()["type"] != "projects"
+
+
+async def test_a_restarted_bananad_loads_every_project_it_knew(
+    running: Running,
+) -> None:
+    _, project = await running.opened()
+    file = running.daemon.state_root / PROJECTS_FILE
+    known = json.loads(file.read_text())
+    assert known["repos"] == [project]
+    file.write_text(json.dumps({**known, "repos": [project, "/gone"]}))
+
+    restarted = Daemon(
+        {},
+        running.daemon.env_file,
+        state_root=running.daemon.state_root,
+        cache_root=running.daemon.cache_root,
+        poll_seconds=3600,
+    )
+    try:
+        await restarted.load_known()
+        listing = {entry["path"]: entry for entry in restarted.listing()}
+        assert listing["/gone"]["error"] == "/gone is not a git repo any more"
+        assert listing[project]["error"].startswith("LINEAR_API_KEY is not set.")
+        assert listing[project]["counts"] is None
+
+        # Fixed, it loads on the next open, and stays known once.
+        restarted.env = {"LINEAR_API_KEY": "key"}
+        await restarted.open(project)
+        listing = {entry["path"]: entry for entry in restarted.listing()}
+        assert listing[project]["error"] is None
+        assert json.loads(file.read_text())["repos"] == [project, "/gone"]
+    finally:
+        await restarted.close()
+
+
+async def test_a_project_that_hits_a_bug_on_load_does_not_stop_bananad(
+    monkeypatch: pytest.MonkeyPatch, running: Running
+) -> None:
+    await running.opened()
+    restarted = Daemon(
+        {"LINEAR_API_KEY": "key"},
+        running.daemon.env_file,
+        state_root=running.daemon.state_root,
+        cache_root=running.daemon.cache_root,
+        poll_seconds=3600,
+    )
+
+    def load(repo: str) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(restarted, "load", load)
+    try:
+        await restarted.load_known()
+        [entry] = restarted.listing()
+        assert entry["error"] == "bananad hit a bug loading it: boom"
+    finally:
+        await restarted.close()
 
 
 async def test_subscribers_hear_what_changes(

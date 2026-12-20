@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from buildbananas.core.jobs import DIED
-from buildbananas.core.models import Issue
+from buildbananas.core.models import Issue, needs_you
 from buildbananas.core.workflow import Workflow
 from buildbananas.state.store import Filter
 
@@ -64,15 +64,6 @@ class TaskRow:
 
 
 Row = GroupRow | DoneRow | GapRow | TaskRow
-
-
-def needs_you(issue: Issue, agent: str | None, workflow: Workflow) -> bool:
-    """Waiting for review, or an agent that stalled or failed and wants a decision."""
-    if issue.closed:
-        return False
-    return agent in ("stalled", "failed") or (
-        agent is None and issue.status == workflow.gate
-    )
 
 
 def group_of(issue: Issue, agent: str | None, workflow: Workflow) -> str:

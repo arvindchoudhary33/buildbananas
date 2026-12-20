@@ -4,8 +4,9 @@ from typing import ClassVar
 from rich.text import Text
 from textual.widgets import Static
 
+from buildbananas.core.models import needs_you
 from buildbananas.state.store import Event, Filter, JobEnded, Notice, Store, Sync
-from buildbananas.ui.board_rows import needs_you, stage_name
+from buildbananas.ui.board_rows import stage_name
 
 SYNC_TICK = 30.0
 GAP = "   "

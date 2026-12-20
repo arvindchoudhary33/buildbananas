@@ -3,6 +3,7 @@ and back: a front end rebuilds the same objects the services hold."""
 
 import re
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any, get_args
 
 from buildbananas.core.jobs import Activity, Job, JobState
@@ -68,6 +69,16 @@ def snapshot(project: ProjectService, key: str) -> Json:
         "finishing": sorted(store.finishing),
         "chat": chat_state(project.chats),
         "transcript": [chat_line(line) for line in project.chats.transcript],
+    }
+
+
+def project_entry(key: str, store: Store | None, error: str | None) -> Json:
+    """A project in the overview: its counts, or why it did not load."""
+    return {
+        "path": key,
+        "name": Path(key).name,
+        "counts": asdict(store.counts) if store else None,
+        "error": error,
     }
 
 

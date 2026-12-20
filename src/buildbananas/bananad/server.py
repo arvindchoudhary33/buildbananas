@@ -2,7 +2,8 @@
 
 systemd starts it when a front end first connects (`units.py`), and it stays up so
 an open chat outlives any front end. Each project is its repo's services, loaded
-when a front end first opens it; every front end shares its one open chat.
+when a front end first opens it and again each time bananad starts, so the
+overview shows every project; every front end shares its one open chat.
 """
 
 import asyncio
@@ -52,8 +53,13 @@ from buildbananas.services.worktree import main_worktree
 from buildbananas.state import cache as cache_files
 from buildbananas.state import job_files
 from buildbananas.state.cache import Cache
-from buildbananas.state.files import project_folder
-from buildbananas.state.store import Event, Store
+from buildbananas.state.files import (
+    WriteError,
+    project_folder,
+    read_json,
+    write_json,
+)
+from buildbananas.state.store import Counts, Event, Store
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +71,8 @@ SEND_QUEUE_LIMIT = 10_000
 LISTEN_FDS_START = 3
 LISTEN_ENV = ("LISTEN_PID", "LISTEN_PIDFDID", "LISTEN_FDS", "LISTEN_FDNAMES")
 ENV_HINT = "Put it in {path} and run: systemctl --user restart bananad"
+PROJECTS_FILE = "projects.json"
+PROJECTS_VERSION = 1
 
 
 class Spawner:
@@ -144,9 +152,11 @@ class Project:
         state_root: Path,
         cache_root: Path,
         poll_seconds: float,
+        counts_changed: Callable[[], None],
     ) -> None:
         self.key = repo
         self.poll_seconds = poll_seconds
+        self.counts_changed = counts_changed
         self.spawner = Spawner(self.failed)
         tasks = TaskService(
             settings.api_key,
@@ -162,6 +172,7 @@ class Project:
             tasks, ChatService(tasks, settings.chat_budget_usd)
         )
         self.subscribers: set[Connection] = set()
+        self.counts = Counts()
         self._poller: asyncio.Task[None] | None = None
         tasks.store.subscribe(self._on_store)
         self.chats.subscribe(self._on_chat)
@@ -196,6 +207,10 @@ class Project:
         payload = wire.store_event(event, self.service.store)
         if payload is not None:
             self.publish(payload)
+        counts = self.service.store.counts
+        if counts != self.counts:
+            self.counts = counts
+            self.counts_changed()
 
     def _on_chat(self, generation: int, line: Line) -> None:
         if generation != self.chats.generation:
@@ -236,10 +251,17 @@ class Daemon:
         self.cache_root = cache_root or cache_files.default_root()
         self.poll_seconds = poll_seconds
         self.projects: dict[str, Project] = {}
+        # Known projects that did not load, and why.
+        self.broken: dict[str, str] = {}
+        # Front ends that follow the overview of every project.
+        self.watchers: set[Connection] = set()
         self.connections: set[Connection] = set()
         self.requests: set[asyncio.Task[None]] = set()
         self._opening = asyncio.Lock()
         self.methods: dict[str, Handler] = {
+            "projects.list": self.projects_list,
+            "projects.subscribe": self.projects_subscribe,
+            "projects.unsubscribe": self.projects_unsubscribe,
             "project.open": self.project_open,
             "project.refresh": self.project_refresh,
             "subscribe": self.subscribe,
@@ -259,6 +281,34 @@ class Daemon:
             "chat.reply": self.chat_reply,
             "chat.close": self.chat_close,
         }
+
+    @property
+    def projects_file(self) -> Path:
+        return self.state_root / PROJECTS_FILE
+
+    async def load_known(self) -> None:
+        """Load every project a front end ever opened."""
+        async with self._opening:
+            for repo in known_repos(self.projects_file):
+                if repo in self.projects:
+                    continue
+                if await main_worktree(repo) != repo:
+                    self.broken[repo] = f"{repo} is not a git repo any more"
+                    continue
+                try:
+                    project = self.load(repo)
+                    project.start()
+                except RpcError as failure:
+                    self.broken[repo] = failure.message
+                    continue
+                except Exception as failure:
+                    # One project's bug must not stop bananad, or systemd restarts
+                    # it into the same bug for good.
+                    log.exception("Could not load %s", repo)
+                    self.broken[repo] = f"bananad hit a bug loading it: {failure}"
+                    continue
+                self.projects[repo] = project
+            self.projects_changed()
 
     async def close(self) -> None:
         for connection in list(self.connections):
@@ -288,6 +338,7 @@ class Daemon:
                     self.start(self.answer(connection, line))
         finally:
             self.connections.discard(connection)
+            self.watchers.discard(connection)
             for project in self.projects.values():
                 project.subscribers.discard(connection)
             connection.close()
@@ -358,6 +409,21 @@ class Daemon:
             raise RpcError(METHOD_NOT_FOUND, "Method not found")
         return await handler(connection, request.params)
 
+    async def projects_list(self, _: Connection, params: Mapping[str, Any]) -> Any:
+        return self.listing()
+
+    async def projects_subscribe(
+        self, connection: Connection, params: Mapping[str, Any]
+    ) -> Any:
+        self.watchers.add(connection)
+        return self.listing()
+
+    async def projects_unsubscribe(
+        self, connection: Connection, params: Mapping[str, Any]
+    ) -> Any:
+        self.watchers.discard(connection)
+        return None
+
     async def project_open(self, _: Connection, params: Mapping[str, Any]) -> Any:
         project = await self.open(text(params, "path"))
         return wire.snapshot(project.service, project.key)
@@ -369,11 +435,54 @@ class Daemon:
         if repo is None:
             raise RpcError(REFUSED, f"{path} is not in a git repo")
         async with self._opening:
-            project = self.projects.get(repo)
-            if project is None:
-                project = self.projects[repo] = self.load(repo)
-                project.start()
+            return self.projects.get(repo) or self.add(repo)
+
+    def add(self, repo: str) -> Project:
+        known = repo in self.broken
+        try:
+            project = self.load(repo)
+        except RpcError as failure:
+            if known:
+                self.broken[repo] = failure.message
+                self.projects_changed()
+            raise
+        self.broken.pop(repo, None)
+        self.projects[repo] = project
+        project.start()
+        if not known:
+            self.remember()
+        self.projects_changed()
         return project
+
+    def remember(self) -> None:
+        repos = sorted(self.projects.keys() | self.broken.keys())
+        try:
+            write_json(
+                self.state_root,
+                self.projects_file,
+                PROJECTS_VERSION,
+                {"repos": repos},
+            )
+        except WriteError as failure:
+            log.error(
+                "%s: the overview will not show new projects after a restart", failure
+            )
+
+    def listing(self) -> list[wire.Json]:
+        entries = [
+            wire.project_entry(key, project.service.store, None)
+            for key, project in self.projects.items()
+        ] + [wire.project_entry(key, None, error) for key, error in self.broken.items()]
+        return sorted(entries, key=lambda entry: (entry["name"], entry["path"]))
+
+    def projects_changed(self) -> None:
+        if not self.watchers:
+            return
+        message = notification(
+            "event", {"type": "projects", "projects": self.listing()}
+        )
+        for connection in list(self.watchers):
+            connection.send(message)
 
     def load(self, repo: str) -> Project:
         try:
@@ -392,6 +501,7 @@ class Daemon:
             self.state_root,
             self.cache_root,
             self.poll_seconds,
+            self.projects_changed,
         )
 
     def project(self, params: Mapping[str, Any]) -> Project:
@@ -598,6 +708,13 @@ class Daemon:
 NO_CHAT = "No chat is open"
 
 
+def known_repos(path: Path) -> list[str]:
+    repos = read_json(path, PROJECTS_VERSION).get("repos")
+    if not isinstance(repos, list):
+        return []
+    return [repo for repo in repos if isinstance(repo, str) and os.path.isabs(repo)]
+
+
 def refuse(problem: str | None) -> None:
     if problem is not None:
         raise RpcError(REFUSED, problem or "Refused")
@@ -686,6 +803,8 @@ async def run(daemon: Daemon, listener: socket.socket) -> None:
         daemon.connected, sock=listener, limit=LINE_LIMIT, **keep
     )
     try:
+        # Front ends are served meanwhile; one opening a project waits its turn.
+        await daemon.load_known()
         await server.serve_forever()
     except asyncio.CancelledError:
         log.info("Stopping")

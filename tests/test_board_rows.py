@@ -3,6 +3,7 @@ from dataclasses import replace
 from conftest import NOW, SAMPLE, issue
 
 from buildbananas.core.jobs import DIED
+from buildbananas.core.models import needs_you
 from buildbananas.core.workflow import Workflow
 from buildbananas.state.store import Filter
 from buildbananas.ui.board_rows import (
@@ -15,7 +16,6 @@ from buildbananas.ui.board_rows import (
     badge,
     build_rows,
     group_of_key,
-    needs_you,
 )
 
 WORKFLOW = Workflow()
