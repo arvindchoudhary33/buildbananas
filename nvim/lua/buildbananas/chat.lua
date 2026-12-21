@@ -1,0 +1,266 @@
+--- A task's chat in two buffers: the conversation above, read-only, and the message
+--- you write below, sent with one key. bananad holds the chat, so the lines it
+--- pushes are all that is shown here.
+
+local M = {}
+
+---@class buildbananas.Session
+---@field bananad buildbananas.Client
+---@field project string
+---@field identifier string
+---@field transcript integer
+---@field input integer
+---@field status string
+
+---@type buildbananas.Session?
+local session
+
+local function last(buf)
+  local n = vim.api.nvim_buf_line_count(buf)
+  return n, vim.api.nvim_buf_get_lines(buf, n - 1, n, false)[1]
+end
+
+local function append(buf, text)
+  local n, line = last(buf)
+  vim.api.nvim_buf_set_text(buf, n - 1, #line, n - 1, #line, vim.split(text, "\n", { plain = true }))
+end
+
+--- Whole lines, always starting on a fresh line and leaving the next one empty, where
+--- the reply streams in.
+local function block(buf, lines, spaced)
+  local n, line = last(buf)
+  local previous = line
+  if line == "" and n > 1 then
+    previous = vim.api.nvim_buf_get_lines(buf, n - 2, n - 1, false)[1]
+  end
+  local text = table.concat(lines, "\n") .. "\n"
+  if spaced and previous ~= "" then
+    text = "\n" .. text
+  end
+  if line ~= "" then
+    text = "\n" .. text
+  end
+  append(buf, text)
+end
+
+local function said(buf, text)
+  local lines = vim.split(text, "\n", { plain = true })
+  for i, line in ipairs(lines) do
+    lines[i] = "> " .. line
+  end
+  lines[#lines + 1] = ""
+  block(buf, lines, true)
+end
+
+local item = {
+  said = function(buf, i)
+    said(buf, i.text)
+  end,
+  text_chunk = function(buf, i)
+    append(buf, i.text)
+  end,
+  tool_call = function(buf, i)
+    block(buf, { ("  · %s%s"):format(i.name, i.summary and (" " .. i.summary) or "") })
+  end,
+  notice = function(buf, i)
+    block(buf, { "-- " .. i.text }, true)
+  end,
+}
+
+local function show_status(s)
+  local win = vim.fn.bufwinid(s.transcript)
+  if win ~= -1 then
+    local title = ("%s  %s"):format(s.identifier, s.status):gsub("%%", "%%%%")
+    vim.wo[win].winbar = " " .. title
+  end
+end
+
+local function take_state(s, state)
+  if state and state.status then
+    s.status = state.status
+    show_status(s)
+  end
+end
+
+local function edit(s, fn)
+  local buf = s.transcript
+  local win = vim.fn.bufwinid(buf)
+  local following = win == -1 or vim.api.nvim_win_get_cursor(win)[1] == vim.api.nvim_buf_line_count(buf)
+  vim.bo[buf].modifiable = true
+  fn(buf)
+  vim.bo[buf].modifiable = false
+  if following and win ~= -1 then
+    vim.api.nvim_win_set_cursor(win, { vim.api.nvim_buf_line_count(buf), 0 })
+  end
+end
+
+---@param s buildbananas.Session
+local function apply(s, line)
+  local kind = line.kind
+  if kind == "cleared" then
+    edit(s, function(buf)
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "" })
+    end)
+  elseif kind == "history" then
+    edit(s, function(buf)
+      for _, i in ipairs(line.items) do
+        if item[i.kind] then
+          item[i.kind](buf, i)
+        end
+      end
+    end)
+  elseif item[kind] then
+    edit(s, function(buf)
+      item[kind](buf, line)
+    end)
+  elseif kind == "turn_ended" then
+    local note = (line.error and ("error: " .. line.error)) or (line.stopped and "stopped")
+    if note then
+      edit(s, function(buf)
+        block(buf, { "-- " .. note }, true)
+      end)
+    end
+  elseif kind == "chat_closed" then
+    edit(s, function(buf)
+      block(buf, { "-- chat closed: " .. line.error }, true)
+    end)
+  elseif kind == "closed" then
+    edit(s, function(buf)
+      block(buf, { "-- chat closed" }, true)
+    end)
+  elseif kind == "unsent" and vim.api.nvim_buf_is_valid(s.input) then
+    vim.api.nvim_buf_set_lines(s.input, 0, -1, false, vim.split(line.text, "\n", { plain = true }))
+    vim.notify("Message not sent", vim.log.levels.WARN)
+  end
+end
+
+---@param params table an `event` notification
+function M.on_event(params)
+  if not session or params.type ~= "chat" or params.project ~= session.project then
+    return
+  end
+  if params.line then
+    apply(session, params.line)
+  end
+  take_state(session, params.chat)
+end
+
+local function send(s)
+  local text = table.concat(vim.api.nvim_buf_get_lines(s.input, 0, -1, false), "\n")
+  if text:match("^%s*$") then
+    return
+  end
+  vim.api.nvim_buf_set_lines(s.input, 0, -1, false, { "" })
+  s.bananad:call("chat.send", { project = s.project, text = text }, function(err)
+    if err then
+      vim.notify(err.message, vim.log.levels.ERROR)
+      if vim.api.nvim_buf_is_valid(s.input) then
+        vim.api.nvim_buf_set_lines(s.input, 0, -1, false, vim.split(text, "\n", { plain = true }))
+      end
+    end
+  end)
+end
+
+local function interrupt(s)
+  s.bananad:call("chat.interrupt", { project = s.project }, function(err)
+    if err then
+      vim.notify(err.message, vim.log.levels.ERROR)
+    end
+  end)
+end
+
+function M.close()
+  local s = session
+  if not s then
+    return
+  end
+  session = nil
+  s.bananad:call("unsubscribe", { project = s.project }, function() end)
+  for _, buf in ipairs({ s.transcript, s.input }) do
+    if vim.api.nvim_buf_is_valid(buf) then
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end
+  end
+end
+
+local function scratch(name)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(buf, name)
+  vim.bo[buf].filetype = "markdown"
+  vim.bo[buf].bufhidden = "wipe"
+  return buf
+end
+
+--- Opens the task's chat, or joins it when it is already the open one.
+---@param bananad buildbananas.Client
+---@param project string
+---@param issue table
+function M.open(bananad, project, issue)
+  M.close()
+  local s = {
+    bananad = bananad,
+    project = project,
+    identifier = issue.identifier,
+    transcript = scratch("buildbananas://chat/" .. issue.identifier),
+    input = scratch("buildbananas://message/" .. issue.identifier),
+    status = "opening",
+  }
+  session = s
+  vim.bo[s.transcript].modifiable = false
+
+  vim.api.nvim_win_set_buf(0, s.transcript)
+  vim.wo[0].wrap = true
+  vim.wo[0].linebreak = true
+  show_status(s)
+  vim.cmd("belowright 6split")
+  vim.api.nvim_win_set_buf(0, s.input)
+  vim.wo[0].wrap = true
+  vim.wo[0].winfixheight = true
+
+  local function map(mode, lhs, fn, buf, desc)
+    vim.keymap.set(mode, lhs, fn, { buffer = buf, desc = desc })
+  end
+  map("n", "<CR>", function() send(s) end, s.input, "Send message")
+  map({ "n", "i" }, "<C-s>", function() send(s) end, s.input, "Send message")
+  map("n", "<C-c>", function() interrupt(s) end, s.input, "Interrupt the reply")
+  map("n", "q", M.close, s.transcript, "Close chat")
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    buffer = s.transcript,
+    once = true,
+    callback = function()
+      if session == s then
+        vim.schedule(M.close)
+      end
+    end,
+  })
+
+  local function failed(err)
+    vim.notify(err.message, vim.log.levels.ERROR)
+    if session == s then
+      M.close()
+    end
+  end
+
+  bananad:call("subscribe", { project = project }, function(err, snapshot)
+    if err then
+      return failed(err)
+    end
+    if session ~= s then
+      return
+    end
+    if snapshot.chat.open and snapshot.chat.identifier == issue.identifier then
+      for _, line in ipairs(snapshot.transcript) do
+        apply(s, line)
+      end
+      take_state(s, snapshot.chat)
+    end
+    bananad:call("chat.open", { project = project, task = issue.identifier }, function(open_err, state)
+      if open_err then
+        return failed(open_err)
+      end
+      take_state(s, state)
+    end)
+  end)
+end
+
+return M
