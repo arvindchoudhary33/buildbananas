@@ -49,7 +49,7 @@ from buildbananas.services.config import read_workflow
 from buildbananas.services.linear import LinearError
 from buildbananas.services.project import ACTION_ERRORS, ACTIONS, ProjectService
 from buildbananas.services.tasks import TaskService, Work
-from buildbananas.services.worktree import main_worktree
+from buildbananas.services.worktree import WorktreeError, main_worktree, task_diff
 from buildbananas.state import cache as cache_files
 from buildbananas.state import job_files
 from buildbananas.state.cache import Cache
@@ -269,6 +269,7 @@ class Daemon:
             "unsubscribe": self.unsubscribe,
             "task.comments": self.task_comments,
             "task.log": self.task_log,
+            "task.diff": self.task_diff,
             "action.check": self.action_check,
             "action.run": self.action_run,
             "chat.open": self.chat_open,
@@ -603,6 +604,17 @@ class Daemon:
             "offset": offset,
             "restart": restart,
         }
+
+    async def task_diff(self, _: Connection, params: Mapping[str, Any]) -> Any:
+        """What the task's worktree changed, as a unified diff; null while it has none."""
+        project = self.project(params)
+        issue = self.issue(project, params)
+        if not project.tasks.repo:
+            raise RpcError(REFUSED, "No repo is set, so there is no worktree to diff")
+        try:
+            return await task_diff(project.tasks.repo, issue.identifier)
+        except WorktreeError as failure:
+            raise RpcError(REFUSED, str(failure)) from failure
 
     def checked(
         self, project: Project, params: Mapping[str, Any], allowed: tuple[str, ...]

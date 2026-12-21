@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from bananad_harness import AT_GATE, Running, next_event, next_line
 from conftest import issue, job
+from test_build_data import git
 from test_chat_service import FakeSession
 from test_tasks import serve, serve_jobs
 
@@ -34,6 +35,7 @@ from buildbananas.core.models import Issue
 from buildbananas.services import chat_service as chat_service_module
 from buildbananas.services import tasks as tasks_module
 from buildbananas.services.chat import TextChunk
+from buildbananas.services.worktree import ensure_worktree
 from buildbananas.state.job_files import EVENTS_FILE, job_folder
 
 
@@ -371,6 +373,27 @@ async def test_a_tasks_log_is_read_on_from_where_the_last_read_ended(
         INVALID_PARAMS,
         "offset must be a whole number, 0 or more",
     )
+
+
+async def test_a_tasks_diff_is_what_its_worktree_changed(running: Running) -> None:
+    client, project = await running.opened()
+    git(running.repo, "init", "-q")
+    (running.repo / "kept.py").write_text("a\nb\n")
+    git(running.repo, "add", ".")
+    git(running.repo, "commit", "-q", "-m", "start")
+
+    assert await client.call("task.diff", project=project, task="PRE-2") is None
+
+    worktree = await ensure_worktree(str(running.repo), "PRE-2")
+    assert await client.call("task.diff", project=project, task="PRE-2") == ""
+    (worktree.path / "kept.py").write_text("a\nc\n")
+    (worktree.path / "new.py").write_text("x\n")
+    diff = await client.call("task.diff", project=project, task="PRE-2")
+    assert "-b\n+c\n" in diff
+    assert "+++ b/new.py\n" in diff
+
+    error = await refused(client.call("task.diff", project=project, task="PRE-99"))
+    assert error.message == "PRE-99 is not on the board"
 
 
 async def test_an_answer_reaches_the_question_it_names(running: Running) -> None:

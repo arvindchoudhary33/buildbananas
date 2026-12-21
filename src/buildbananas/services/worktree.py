@@ -230,6 +230,16 @@ async def worktree_tree(path: Path) -> str:
         return (await _git(path, "write-tree", env=env)).strip()
 
 
+async def task_diff(repo: str, identifier: str) -> str | None:
+    """What committing all of the task's worktree would change, as a unified diff
+    from its HEAD; None while the task has no worktree."""
+    path = await asyncio.to_thread(_worktree_path, repo, identifier)
+    if not await asyncio.to_thread(_worktree_exists, path):
+        return None
+    tree = await worktree_tree(path)
+    return await _git(path, "diff", "--no-renames", "HEAD", tree)
+
+
 async def changes_between(path: Path, base: str | None, tree: str) -> list[str]:
     """`M app.py`-style lines from `base` (HEAD when unknown or gone) to `tree`."""
     args = ("diff", "--no-renames", "--name-status", "-z")
