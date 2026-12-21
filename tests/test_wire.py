@@ -30,7 +30,7 @@ from buildbananas.services.chat_service import (
     Said,
     Unsent,
 )
-from buildbananas.state.store import Store, Sync, SyncChanged
+from buildbananas.state.store import Counts, ProjectEntry, Store, Sync, SyncChanged
 
 LINES: list[Line] = [
     Cleared(),
@@ -79,6 +79,13 @@ def test_the_workflow_and_sync_come_back_from_a_snapshot_and_its_events() -> Non
     store.sync = Sync("live", 12.5, refreshing=True, error="slow")
     event = wire.store_event(SyncChanged(), store)
     assert wire.sync_from(sent({"project": "/repo", **event})) == store.sync
+
+
+def test_a_project_entry_comes_back_with_its_counts_or_its_error() -> None:
+    loaded = ProjectEntry("/repo", "repo", Counts(1, 2, 0), None)
+    broken = ProjectEntry("/gone", "gone", None, "/gone is not a git repo any more")
+    for entry in (loaded, broken):
+        assert wire.project_entry_from(sent(wire.project_entry(entry))) == entry
 
 
 def test_every_chat_line_comes_back_as_it_was_sent() -> None:

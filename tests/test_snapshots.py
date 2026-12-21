@@ -57,6 +57,19 @@ def test_wide_layout(make_app, snap_compare) -> None:
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app))
 
 
+def test_every_project(make_app, snap_compare) -> None:
+    app = make_app()
+
+    async def run_before(pilot) -> None:
+        await wait_for(pilot, lambda: app.project_screen.board.issue is not None)
+        await pilot.press("P")
+        projects = app.overview.projects
+        await wait_for(pilot, lambda: bool(projects.entries))
+        await pilot.pause()
+
+    assert snap_compare(app, terminal_size=WIDE, run_before=run_before)
+
+
 def test_decide_a_second_design_round(make_app, snap_compare) -> None:
     app = make_app()
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, "j"))

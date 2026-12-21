@@ -204,7 +204,10 @@ def make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         keymap: str | None = None,
         issues: Sequence[Issue] = SAMPLE,
         settings: dict[str, str] | None = None,
+        start: bool = True,
     ) -> BuildBananasApp:
+        """`start`: on the repo's board, or else on the list of every project."""
+
         async def fetch_issues(
             api_key: str, project: str, team: str | None
         ) -> list[Issue]:
@@ -221,7 +224,7 @@ def make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         if keymap is not None:
             path.write_text(keymap, encoding="utf-8")
         return BuildBananasApp(
-            str(repo),
+            str(repo) if start else None,
             connect,
             keymap_path=path,
             state_root=state_root(tmp_path),

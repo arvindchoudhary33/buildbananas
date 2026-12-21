@@ -34,12 +34,12 @@ def serve(monkeypatch: pytest.MonkeyPatch, issues: list[Issue]) -> None:
 
 
 def status_line(app: BuildBananasApp) -> str:
-    return str(app.query_one(StatusLine).render())
+    return str(app.project_screen.query_one(StatusLine).render())
 
 
 def count_renders(app: BuildBananasApp) -> list[str]:
     sources: list[str] = []
-    detail = app.query_one(Detail)
+    detail = app.project_screen.query_one(Detail)
     write = detail.write
 
     async def counted(source: str) -> None:

@@ -135,6 +135,7 @@ def test_writes_ask_first() -> None:
         "comment",
         "new_task",
         "close_task",
+        "forget_project",
         "quit",
     }
 

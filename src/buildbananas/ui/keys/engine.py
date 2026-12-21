@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import NamedTuple
 
-from buildbananas.core.commands import GLOBAL, PANES, SEARCH
+from buildbananas.core.commands import GLOBAL, PANES, SEARCH, STANDALONE
 from buildbananas.ui.keys.tokens import display
 
 COUNT_START = frozenset("123456789")
@@ -180,7 +180,7 @@ def _tables(
     for scope in scopes:
         table: dict[tuple[str, ...], KeyBinding] = {}
         # Global first so a pane binding for the same keys wins in that pane.
-        for layer in (GLOBAL, scope) if scope != GLOBAL else (GLOBAL,):
+        for layer in (scope,) if scope in STANDALONE else (GLOBAL, scope):
             seen: dict[tuple[str, ...], KeyBinding] = {}
             for binding in bindings:
                 if layer not in binding.scopes:

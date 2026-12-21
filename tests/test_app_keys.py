@@ -19,10 +19,11 @@ from buildbananas.services.linear import LinearError
 from buildbananas.services.worktree import WorktreeError
 from buildbananas.state import job_files
 from buildbananas.state.store import Filter
+from buildbananas.ui import keyed_screen as keyed_module
 from buildbananas.ui import project_screen as screen_module
 from buildbananas.ui.app import BuildBananasApp
 from buildbananas.ui.board_rows import DoneRow, GroupRow, TaskRow
-from buildbananas.ui.project_screen import (
+from buildbananas.ui.keyed_screen import (
     CANCELLED,
     PENDING_TIMEOUT,
     WHICH_KEY_DELAY,
@@ -51,14 +52,14 @@ LAST_ROW = len(MANY) + 2
 
 
 async def loaded(app: BuildBananasApp, pilot) -> Board:
-    board = app.query_one(Board)
+    board = app.project_screen.query_one(Board)
     await wait_for(pilot, lambda: board.issue is not None)
     await wait_for(pilot, lambda: not any(w.is_running for w in app.workers))
     return board
 
 
 def status_line(app: BuildBananasApp) -> str:
-    return str(app.query_one(StatusLine).render()).strip()
+    return str(app.project_screen.query_one(StatusLine).render()).strip()
 
 
 def selected(board: Board) -> str:
@@ -181,12 +182,12 @@ async def test_detail_scrolls_with_motions(make_app) -> None:
 async def test_which_key_waits_for_its_delay(
     make_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(screen_module, "WHICH_KEY_DELAY", 60)
+    monkeypatch.setattr(keyed_module, "WHICH_KEY_DELAY", 60)
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("ctrl+w")
-        assert not app.query_one(WhichKey).display
+        assert not app.project_screen.query_one(WhichKey).display
         assert "<C-w>" in status_line(app)
 
 
@@ -194,7 +195,7 @@ async def test_which_key_shows_then_pending_times_out(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        which_key = app.query_one(WhichKey)
+        which_key = app.project_screen.query_one(WhichKey)
         started = time.monotonic()
         await pilot.press("ctrl+w")
         await wait_for(pilot, lambda: which_key.display)
@@ -211,9 +212,9 @@ async def test_escape_cancels_prefix(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("ctrl+w", "l", "ctrl+w")
-        await wait_for(pilot, lambda: app.query_one(WhichKey).display)
+        await wait_for(pilot, lambda: app.project_screen.query_one(WhichKey).display)
         await pilot.press("escape")
-        assert not app.query_one(WhichKey).display
+        assert not app.project_screen.query_one(WhichKey).display
         assert app.keys.pending == ""
         assert app.project_screen.focused_pane() == "detail"
 
@@ -224,7 +225,7 @@ async def test_key_timers_end_with_the_widgets(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("space")
-        await app.query_one(WhichKey).remove()
+        await app.project_screen.query_one(WhichKey).remove()
         await pilot.pause(WHICH_KEY_DELAY + 0.2)
 
 
@@ -598,7 +599,7 @@ async def test_a_resize_under_the_question_still_lays_out_the_workspace(
         await pilot.press("a")
         await pilot.resize_terminal(80, 24)
         await wait_for(
-            pilot, lambda: app.default_screen.maximized is app.project_screen.board
+            pilot, lambda: app.project_screen.maximized is app.project_screen.board
         )
         assert app.question is not None
         await pilot.press("n")
@@ -793,7 +794,8 @@ async def test_help_search(make_app) -> None:
 
 async def test_every_command_has_a_handler(make_app) -> None:
     app = make_app()
-    assert set(app.project_screen.handlers) == {command.id for command in COMMANDS}
+    handled = set(app.project_screen.handlers) | set(app.overview.handlers)
+    assert handled == {command.id for command in COMMANDS}
 
 
 async def test_detail_shows_issue(make_app) -> None:
@@ -813,7 +815,7 @@ async def test_command_line_takes_keys_and_escape_restores_focus(make_app) -> No
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         await pilot.press("ctrl+w", "l", "colon")
-        command_line = app.query_one(CommandLine)
+        command_line = app.project_screen.query_one(CommandLine)
         assert command_line.is_open
         assert status_line(app).startswith("COMMAND")
         await pilot.press("j", "k", "G")
@@ -838,8 +840,8 @@ async def test_command_line_runs_a_command_with_its_argument(
         await pilot.press("y")
         await wait_for(pilot, lambda: bool(sent))
         assert sent == [("PRE-336", "needs tests")]
-        assert not app.query_one(CommandLine).is_open
-        assert app.screen is app.screen_stack[0]
+        assert not app.project_screen.query_one(CommandLine).is_open
+        assert app.screen is app.project_screen
         assert app.project_screen.focused_pane() == "board"
 
 
@@ -879,7 +881,7 @@ async def test_clicking_away_closes_the_command_line(make_app) -> None:
         await loaded(app, pilot)
         await pilot.press("colon")
         await pilot.click("#detail-body")
-        assert not app.query_one(CommandLine).is_open
+        assert not app.project_screen.query_one(CommandLine).is_open
         assert app.project_screen.focused_pane() == "detail"
         assert status_line(app).startswith("NORMAL")
 
@@ -899,14 +901,14 @@ async def test_unavailable_command_shows_why(make_app) -> None:
         await loaded(app, pilot)
         await pilot.press("j", "j", "j", "j", "x")
         assert notes[-1] == "PRE-391 is not waiting at a gate (In Progress)"
-        assert app.screen is app.screen_stack[0]
+        assert app.screen is app.project_screen
 
 
 async def test_which_key_dims_unavailable_commands(make_app) -> None:
     app = make_app('[keys]\napprove = ["<Space>a"]\n')
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        which_key = app.query_one(WhichKey)
+        which_key = app.project_screen.query_one(WhichKey)
 
         def approve_style() -> str:
             text = which_key.content
@@ -1546,7 +1548,7 @@ async def test_search_filters_as_you_type_and_enter_keeps_it(make_app) -> None:
     async with app.run_test(size=(120, 30)) as pilot:
         board = await loaded(app, pilot)
         await pilot.press("ctrl+w", "l", "slash")
-        command_line = app.query_one(CommandLine)
+        command_line = app.project_screen.query_one(CommandLine)
         assert command_line.is_open
         assert str(command_line.query_one(Static).render()) == "/"
         assert status_line(app).startswith("SEARCH")
@@ -1575,14 +1577,14 @@ async def test_escape_while_searching_puts_back_the_filter_before(make_app) -> N
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
         await pilot.press("slash", *"tui", "enter", "slash")
-        assert app.query_one(CommandLine).query_one(Input).value == "tui"
+        assert app.project_screen.query_one(CommandLine).query_one(Input).value == "tui"
         await pilot.press("backspace", "backspace", "backspace", *"verify")
         await wait_for(
             pilot, lambda: app.project_screen.store.filter == Filter("verify")
         )
         await pilot.press("escape")
         assert app.project_screen.store.filter == Filter("tui")
-        assert not app.query_one(CommandLine).is_open
+        assert not app.project_screen.query_one(CommandLine).is_open
         assert app.project_screen.focused_pane() == "board"
 
 
@@ -1659,7 +1661,7 @@ async def test_ctrl_n_and_ctrl_p_move_between_matches_while_typing(make_app) -> 
         assert selected(board) == "PRE-304"
         await pilot.press("ctrl+p")
         assert selected(board) == "PRE-371"
-        field = app.query_one(CommandLine).query_one(Input)
+        field = app.project_screen.query_one(CommandLine).query_one(Input)
         assert field.value == "tui"
         assert status_line(app).startswith("SEARCH")
         await pilot.press(*" per")
@@ -1679,7 +1681,7 @@ async def test_one_toast_at_a_time_and_a_problem_waits_for_a_key(
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        toasts = app.query_one(ToastBar)
+        toasts = app.project_screen.query_one(ToastBar)
         app.notify("first")
         app.notify("second")
         assert (toasts.display, toasts.message) == (True, "second")
@@ -1847,7 +1849,7 @@ async def test_the_warning_shows_as_a_toast(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
         await loaded(app, pilot)
-        toasts = app.query_one(ToastBar)
+        toasts = app.project_screen.query_one(ToastBar)
         await pilot.press("Q")
         assert toasts.sticky
         assert toasts.message == "Q does nothing: ? lists every key"
@@ -1877,13 +1879,13 @@ async def test_which_key_for_every_prefix(
         await loaded(app, pilot)
         app.project_screen.focus_pane(pane)
         app.notify("done")
-        which_key = app.query_one(WhichKey)
+        which_key = app.project_screen.query_one(WhichKey)
         await pilot.press(*prefix)
         await wait_for(pilot, lambda: which_key.display)
         lines = str(which_key.render()).splitlines()
         for line in shown:
             assert any(text.startswith(line) for text in lines), line
-        assert not app.query_one(ToastBar).display
+        assert not app.project_screen.query_one(ToastBar).display
 
 
 @pytest.mark.parametrize(

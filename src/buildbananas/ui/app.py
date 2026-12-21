@@ -9,8 +9,10 @@ from textual.screen import ModalScreen, Screen
 from buildbananas.bananad.client import Client
 from buildbananas.bananad.remote import Connect, Session
 from buildbananas.core.commands import COMMANDS
+from buildbananas.ui.keyed_screen import KeyedScreen
 from buildbananas.ui.keys.engine import KeyEngine
 from buildbananas.ui.keys.keymap import default_bindings, default_path, load_keymap
+from buildbananas.ui.overview_screen import OverviewScreen
 from buildbananas.ui.project_screen import ProjectScreen
 from buildbananas.ui.theme import ROSE_PINE
 from buildbananas.ui.widgets.question_dialog import QuestionDialog
@@ -28,12 +30,12 @@ class BuildBananasApp(App):
     #board { width: 36%; }
     #right { width: 1fr; }
     #chat { display: none; }
-    #board, #detail, #chat {
+    #board, #detail, #chat, #overview {
         border: round $border-blurred;
         border-title-color: $text-muted;
         border-subtitle-color: $text-muted;
     }
-    #board:focus, #detail:focus-within, #chat:focus-within {
+    #board:focus, #detail:focus-within, #chat:focus-within, #overview:focus {
         border: round $border;
         border-title-color: $border;
     }
@@ -46,13 +48,14 @@ class BuildBananasApp(App):
 
     def __init__(
         self,
-        path: str,
+        path: str | None,
         connect: Connect = Client.connect,
         keymap_path: Path | None = None,
         state_root: Path | None = None,
         folder: str = TITLE,
     ) -> None:
-        """`path`: a folder in the repo whose project bananad shows."""
+        """`path`: a folder in the repo to show first, over the list of every
+        project; None starts on that list."""
         super().__init__()
         self.register_theme(ROSE_PINE)
         self.theme = ROSE_PINE.name
@@ -60,19 +63,52 @@ class BuildBananasApp(App):
         keymap_path = keymap_path or default_path()
         bindings, keymap_errors = load_keymap(default_bindings(COMMANDS), keymap_path)
         self.keys = KeyEngine(bindings)
-        # The project shown, even under a dialog or help.
-        self.project_screen = ProjectScreen(
-            path,
-            folder,
+        # Told on the screen you see first.
+        self.start_screen = (
+            ProjectScreen(
+                path,
+                folder,
+                self.session,
+                self.keys,
+                keymap_path,
+                keymap_errors,
+                state_root,
+            )
+            if path
+            else None
+        )
+        self.overview = OverviewScreen(
             self.session,
             self.keys,
             keymap_path,
-            keymap_errors,
+            () if self.start_screen else keymap_errors,
             state_root,
         )
 
     def get_default_screen(self) -> Screen:
-        return self.project_screen
+        return self.overview
+
+    async def on_mount(self) -> None:
+        if self.start_screen is not None:
+            await self.overview.open(self.start_screen)
+
+    @property
+    def keyed_screen(self) -> KeyedScreen:
+        """The screen your keys go to, even under a dialog or help."""
+        for screen in reversed(self.screen_stack):
+            # One pushed but not composed yet has no keys or toasts of its own.
+            if isinstance(screen, KeyedScreen) and screen.is_mounted:
+                return screen
+        return self.overview
+
+    @property
+    def project_screen(self) -> ProjectScreen | None:
+        """The project shown, or the one the app starts on until it shows."""
+        for screen in reversed(self.screen_stack):
+            if isinstance(screen, ProjectScreen):
+                return screen
+        start = self.start_screen
+        return start if start and not start.is_mounted else None
 
     @property
     def question(self) -> QuestionDialog | None:
@@ -88,10 +124,12 @@ class BuildBananasApp(App):
         markup: bool = True,
     ) -> None:
         """One toast at a time, timed by its kind; a message says it all, without a title."""
-        self.project_screen.query_one(ToastBar).show(message, severity)
+        self.keyed_screen.query_one(ToastBar).show(message, severity)
 
     def exit(self, *args, **kwargs) -> None:
-        self.project_screen.save_view()
+        for screen in self.screen_stack:
+            if isinstance(screen, ProjectScreen):
+                screen.save_view()
         super().exit(*args, **kwargs)
 
     async def on_unmount(self) -> None:
@@ -102,8 +140,8 @@ class BuildBananasApp(App):
         if isinstance(event, events.Key) and event.key == CTRL_BRACKET:
             event = events.Key("escape", "\x1b")
         # Sees every key before bindings and the focused widget; other modal screens keep their own keys.
+        screen = self.keyed_screen
         if isinstance(event, events.Key) and not event.is_forwarded:
-            screen = self.project_screen
             question = self.question
             if question or not isinstance(self.screen, ModalScreen):
                 toasts = screen.query_one(ToastBar)

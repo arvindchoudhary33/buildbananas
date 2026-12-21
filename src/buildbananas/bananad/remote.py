@@ -14,6 +14,7 @@ from typing import Any
 
 from buildbananas.bananad import wire
 from buildbananas.bananad.client import NOT_RUNNING, BananadError, Client, Disconnected
+from buildbananas.bananad.protocol import METHOD_NOT_FOUND
 from buildbananas.core.commands import COMMANDS, Context
 from buildbananas.core.models import Comment, Issue, role_of
 from buildbananas.core.workflow import Workflow
@@ -25,10 +26,16 @@ from buildbananas.state.store import Severity, Store
 Json = dict[str, Any]
 Connect = Callable[[], Awaitable[Client]]
 GONE = "bananad closed the connection: restart buildbananas to reconnect"
+OLDER = (
+    "bananad is older than this buildbananas: run "
+    "`systemctl --user restart bananad` and restart buildbananas"
+)
 UNREADABLE = (
     "bananad sent what this buildbananas cannot read ({error}): after an upgrade, "
     "run `systemctl --user restart bananad` and restart buildbananas"
 )
+# Followers of the list of every project, rather than of one project.
+PROJECTS = "projects"
 # What reading JSON another version of bananad sent can raise.
 UNREADABLE_ERRORS = (wire.WireError, LookupError, TypeError)
 
@@ -242,9 +249,23 @@ class Session:
             del self._followers[key]
 
     def received(self, event: Json) -> None:
-        listener = self._followers.get(event.get("project"))
+        key = PROJECTS if event.get("type") == PROJECTS else event.get("project")
+        listener = self._followers.get(key)
         if listener is not None:
             listener(event)
+
+    async def call(self, method: str, **params: Any) -> Any:
+        """Raises `RemoteError` with bananad's reason, or that it went away."""
+        if self.client is None:
+            raise RemoteError(NOT_RUNNING)
+        try:
+            return await self.client.call(method, **params)
+        except BananadError as error:
+            if error.code == METHOD_NOT_FOUND:
+                raise RemoteError(OLDER) from error
+            raise RemoteError(error.message) from error
+        except (Disconnected, ConnectionError) as error:
+            raise RemoteError(GONE) from error
 
     async def close(self) -> None:
         if self.client is not None:
@@ -383,16 +404,9 @@ class RemoteProject:
 
     async def call(self, method: str, **params: Any) -> Any:
         """Raises `RemoteError` with bananad's reason, or that it went away."""
-        if self.client is None:
-            raise RemoteError(NOT_RUNNING)
         if self.key is not None:
             params = {"project": self.key, **params}
-        try:
-            return await self.client.call(method, **params)
-        except BananadError as error:
-            raise RemoteError(error.message) from error
-        except (Disconnected, ConnectionError) as error:
-            raise RemoteError(GONE) from error
+        return await self.session.call(method, **params)
 
     def call_later(
         self,
@@ -514,6 +528,9 @@ class RemoteProject:
         """Stop following; the session's connection stays for other projects."""
         if self._unfollow is not None:
             self._unfollow()
+            # bananad lets a project no front end follows be forgotten.
+            with contextlib.suppress(RemoteError):
+                await self.call("unsubscribe")
         if self._listening is not None:
             self._listening.cancel()
             with contextlib.suppress(asyncio.CancelledError):

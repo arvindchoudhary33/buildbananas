@@ -59,7 +59,7 @@ from buildbananas.state.files import (
     read_json,
     write_json,
 )
-from buildbananas.state.store import Counts, Event, Store
+from buildbananas.state.store import Counts, Event, ProjectEntry, Store
 
 log = logging.getLogger(__name__)
 
@@ -262,6 +262,7 @@ class Daemon:
             "projects.list": self.projects_list,
             "projects.subscribe": self.projects_subscribe,
             "projects.unsubscribe": self.projects_unsubscribe,
+            "projects.forget": self.projects_forget,
             "project.open": self.project_open,
             "project.refresh": self.project_refresh,
             "subscribe": self.subscribe,
@@ -424,6 +425,29 @@ class Daemon:
         self.watchers.discard(connection)
         return None
 
+    async def projects_forget(
+        self, connection: Connection, params: Mapping[str, Any]
+    ) -> Any:
+        """Stop loading a project; its agents keep running, and opening it again
+        brings it back."""
+        key = text(params, "project")
+        async with self._opening:
+            project = self.projects.get(key)
+            if project is None and key not in self.broken:
+                raise RpcError(REFUSED, f"{key} is not a known project")
+            # Its own front end may not have heard it left the project yet.
+            if project is not None and project.subscribers - {connection}:
+                raise RpcError(
+                    REFUSED, f"{key} is open in a front end: close it there first"
+                )
+            self.broken.pop(key, None)
+            if project is not None:
+                del self.projects[key]
+                await project.close()
+            self.remember()
+        self.projects_changed()
+        return None
+
     async def project_open(self, _: Connection, params: Mapping[str, Any]) -> Any:
         project = await self.open(text(params, "path"))
         return wire.snapshot(project.service, project.key)
@@ -470,10 +494,14 @@ class Daemon:
 
     def listing(self) -> list[wire.Json]:
         entries = [
-            wire.project_entry(key, project.service.store, None)
+            ProjectEntry(key, Path(key).name, project.service.store.counts, None)
             for key, project in self.projects.items()
-        ] + [wire.project_entry(key, None, error) for key, error in self.broken.items()]
-        return sorted(entries, key=lambda entry: (entry["name"], entry["path"]))
+        ] + [
+            ProjectEntry(key, Path(key).name, None, error)
+            for key, error in self.broken.items()
+        ]
+        entries.sort(key=lambda entry: (entry.name, entry.path))
+        return [wire.project_entry(entry) for entry in entries]
 
     def projects_changed(self) -> None:
         if not self.watchers:

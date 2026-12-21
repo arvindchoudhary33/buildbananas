@@ -153,6 +153,31 @@ async def test_a_restarted_bananad_loads_every_project_it_knew(
         await restarted.close()
 
 
+async def test_a_forgotten_project_leaves_the_overview_until_opened_again(
+    running: Running,
+) -> None:
+    client, project = await running.opened()
+    other = await running.client()
+    await other.call("subscribe", project=project)
+    error = await refused(client.call("projects.forget", project=project))
+    assert error.message == f"{project} is open in a front end: close it there first"
+
+    await other.call("unsubscribe", project=project)
+    # Its own subscription does not stand in the way.
+    await client.call("subscribe", project=project)
+    await client.call("projects.subscribe")
+    assert await client.call("projects.forget", project=project) is None
+    assert (await next_event(client, "projects"))["projects"] == []
+    file = running.daemon.state_root / PROJECTS_FILE
+    assert json.loads(file.read_text())["repos"] == []
+    error = await refused(client.call("projects.forget", project=project))
+    assert error.message == f"{project} is not a known project"
+
+    await client.call("project.open", path=project)
+    [entry] = (await next_event(client, "projects"))["projects"]
+    assert entry["path"] == project
+
+
 async def test_a_project_that_hits_a_bug_on_load_does_not_stop_bananad(
     monkeypatch: pytest.MonkeyPatch, running: Running
 ) -> None:

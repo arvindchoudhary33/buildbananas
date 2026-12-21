@@ -9,15 +9,14 @@ import shlex
 import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
 from textual import events, on
 from textual.app import ComposeResult, SuspendNotSupported
 from textual.containers import Horizontal, Vertical
-from textual.screen import ModalScreen, Screen
-from textual.timer import Timer
+from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Input
 
@@ -28,14 +27,15 @@ from buildbananas.core.commands import (
     CHAT,
     COMMANDS,
     DETAIL,
+    GLOBAL,
     PANE_NAMES,
     PANES,
-    Command,
+    SEARCH,
     CommandLineError,
     Context,
     has_stage_chat,
-    registry_problems,
     resolve,
+    scoped,
 )
 from buildbananas.core.jobs import STOPPED, Job
 from buildbananas.core.models import (
@@ -71,62 +71,35 @@ from buildbananas.state.store import (
 from buildbananas.state.view import View, load_view, save_view
 from buildbananas.ui import vim
 from buildbananas.ui.board_rows import DONE, TaskRow
+from buildbananas.ui.keyed_screen import CANCELLED, KeyedScreen, check_handlers
 from buildbananas.ui.keys.engine import (
     KeyEngine,
     Mode,
-    Option,
-    PassThrough,
-    Pending,
-    Run,
     Unbound,
 )
-from buildbananas.ui.keys.tokens import display, from_key
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.chat_dock import ChatDock
 from buildbananas.ui.widgets.chat_input import ChatInput
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.detail import LOG, Detail
-from buildbananas.ui.widgets.help_screen import HelpScreen, footer, help_sections
-from buildbananas.ui.widgets.question_dialog import QuestionDialog
 from buildbananas.ui.widgets.status_line import StatusLine
 from buildbananas.ui.widgets.toast import ToastBar
 from buildbananas.ui.widgets.which_key import WhichKey
 
-WHICH_KEY_DELAY = 0.35
-PENDING_TIMEOUT = 2.5
 NARROW_WIDTH = 100
 VIEW_SAVE_INTERVAL = 2.0
 JOB_POLL_INTERVAL = 2.0
 PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body", CHAT: "#chat-input"}
 
-Handler = Callable[[int | None, str | None], None]
-CANCELLED = "Nothing changed"
 NO_FOLDS = "Nothing to fold in the chat"
+# Commands a project screen runs: those of its panes, and those that work anywhere.
+PROJECT_COMMANDS = scoped(COMMANDS, (GLOBAL, *PANES, SEARCH))
 
 
-@dataclass(frozen=True)
-class Question:
-    """A write waiting for its answer, tied to the task it was asked about."""
-
-    command: Command
-    identifier: str | None
-    count: int | None
-    arg: str | None
-
-
-def check_handlers(commands: tuple[Command, ...], handlers: dict[str, Handler]) -> None:
-    problems = registry_problems(commands)
-    ids = {command.id for command in commands}
-    problems += [f"{i}: no handler" for i in sorted(ids - handlers.keys())]
-    problems += [
-        f"{i}: handler without a command" for i in sorted(handlers.keys() - ids)
-    ]
-    if problems:
-        raise RuntimeError("; ".join(problems))
-
-
-class ProjectScreen(Screen):
+class ProjectScreen(KeyedScreen):
     """One project: its tasks, the selected one, and its open chat."""
+
+    SELECTION_CHANGED = "The selected task changed"
 
     def __init__(
         self,
@@ -139,7 +112,7 @@ class ProjectScreen(Screen):
         view_root: Path | None = None,
     ) -> None:
         """`path`: a folder in the repo whose project bananad shows."""
-        super().__init__()
+        super().__init__(keys, keymap_path, PROJECT_COMMANDS, keymap_errors)
         # The board is titled after the folder you work in, not the Linear project.
         self.folder = folder
         self.project = RemoteProject(path, session, self.spawn)
@@ -151,11 +124,7 @@ class ProjectScreen(Screen):
         self.write_warned = False
         # Console text to put in the message box once the console has opened.
         self._prefill: str | None = None
-        self.keys = keys
-        self.keymap_path = keymap_path
-        self.keymap_errors = tuple(keymap_errors)
-        self.commands = {command.id: command for command in COMMANDS}
-        self.handlers: dict[str, Handler] = {
+        self.handlers = {
             "down": lambda count, _: self.move(count or 1),
             "up": lambda count, _: self.move(-(count or 1)),
             "top": lambda count, _: self.jump(count, end=False),
@@ -255,12 +224,11 @@ class ProjectScreen(Screen):
             "refresh": lambda *_: self.action_refresh(),
             "command_line": lambda *_: self.open_command_line(),
             "help": lambda *_: self.open_help(),
+            "projects": lambda *_: self.show_projects(),
             # Queued after the question's deferred focus, so the view saves your pane.
             "quit": lambda *_: self.app.call_later(self.app.exit),
         }
-        check_handlers(COMMANDS, self.handlers)
-        self._key_timers: list[Timer] = []
-        self._which_key_options: tuple[Option, ...] = ()
+        check_handlers(PROJECT_COMMANDS, self.handlers)
         self._return_pane = BOARD
         self._filter_before = Filter()
         self._pane: str | None = None
@@ -311,8 +279,7 @@ class ProjectScreen(Screen):
         self.board.border_title = self.folder
         self.store.subscribe(self.on_store)
         self.chats.subscribe(self.on_chat)
-        for error in self.keymap_errors:
-            self.notify(error, severity="warning")
+        self.show_keymap_errors()
         self.narrow = self.app.size.width < NARROW_WIDTH
         self.apply_zoom()
         self.run_worker(self.connect(), group="bananad-start")
@@ -324,7 +291,10 @@ class ProjectScreen(Screen):
             self.restore_view()
             await self.project.follow()
         except RemoteError as error:
-            self.app.exit(return_code=1, message=str(error))
+            # Back to the list of projects, which tells why; a question or help
+            # opened meanwhile goes with this screen.
+            self.pop_until_active()
+            self.dismiss(str(error))
             return
         self.action_refresh()
         # On a widget, not the app: an app timer outlives the widgets at shutdown.
@@ -364,6 +334,10 @@ class ProjectScreen(Screen):
             stage_filter=self.store.filter.stage,
         )
 
+    def show_projects(self) -> None:
+        self.save_view()
+        self.dismiss(None)
+
     def save_view(self) -> None:
         # Nothing to save until the board has rows, or a slow start would forget the saved view.
         if self.board.restoring or self.store.selected is None:
@@ -385,156 +359,39 @@ class ProjectScreen(Screen):
             self.narrow = narrow
             self.apply_zoom()
 
-    def feed_key(self, event: events.Key) -> bool:
-        was_line = self.keys.mode in (Mode.COMMAND, Mode.SEARCH)
-        was_search = self.keys.mode is Mode.SEARCH
-        was_insert = self.keys.mode is Mode.INSERT
-        result = self.keys.feed(
-            from_key(event.key, event.character), self.focused_pane()
-        )
-        if was_line and self.keys.mode is Mode.NORMAL:
-            if was_search:
-                self.store.set_filter(self._filter_before)
+    def scope(self) -> str | None:
+        return self.focused_pane()
+
+    def subject(self) -> str | None:
+        issue = self.highlighted_issue()
+        return issue.identifier if issue else None
+
+    def mode_left(self, mode: Mode) -> None:
+        if mode is Mode.SEARCH:
+            self.store.set_filter(self._filter_before)
+        if mode in (Mode.COMMAND, Mode.SEARCH):
             self.close_command_line()
-        if was_insert and self.keys.mode is Mode.NORMAL:
+        if mode is Mode.INSERT:
             self.chat_input.set_insert(False)
-        self.stop_key_timers()
-        which_key = self.query_one(WhichKey)
-        if isinstance(result, Pending):
-            self._which_key_options = result.options
-            if which_key.display:
-                self.show_which_key()
-            else:
-                # On the widget, not the app: an app timer outlives the widgets at shutdown.
-                self._key_timers.append(
-                    which_key.set_timer(WHICH_KEY_DELAY, self.show_which_key)
-                )
-        else:
-            which_key.hide()
-        if self.keys.pending:
-            self._key_timers.append(
-                which_key.set_timer(PENDING_TIMEOUT, self.cancel_pending_keys)
-            )
-        if isinstance(result, Run):
-            self.dispatch(self.commands[result.command], result.count)
-        elif isinstance(result, Unbound):
-            self.notify(self.unbound_reason(result), severity="warning")
+
+    def after_key(self) -> None:
         self.refresh_status_line()
         self.show_console_question()
-        return not isinstance(result, PassThrough)
+
+    def dialog_closed(self) -> None:
+        self.show_console_question()
 
     def unbound_reason(self, unbound: Unbound) -> str:
         if unbound.panes:
             where = " and the ".join(PANE_NAMES[pane] for pane in unbound.panes)
             return f"{unbound.keys} works in the {where}"
-        help_key = self.key_for("help")
-        hint = f": {help_key} lists every key" if help_key else ""
-        return f"{unbound.keys} does nothing{hint}"
-
-    def key_for(self, command: str) -> str | None:
-        """The first key bound to `command`, as help shows it."""
-        for binding in self.keys.bindings:
-            if binding.command == command and binding.sequences:
-                return display(binding.sequences[0])
-        return None
+        return super().unbound_reason(unbound)
 
     def context(self) -> Context:
         return self.context_for(self.highlighted_issue())
 
     def context_for(self, issue: Issue | None) -> Context:
         return self.project.context_for(issue)
-
-    def dispatch(
-        self,
-        command: Command,
-        count: int | None = None,
-        arg: str | None = None,
-        answered: bool = False,
-    ) -> None:
-        context = self.context()
-        problem = command.available(context)
-        if problem:
-            self.notify(problem, severity="warning")
-            return
-        if command.confirm and not answered:
-            self.ask(command, context, count, arg)
-            return
-        self.handlers[command.id](count, arg)
-
-    def ask(
-        self, command: Command, context: Context, count: int | None, arg: str | None
-    ) -> None:
-        assert command.confirm is not None
-        issue = context.issue
-        question = Question(command, issue.identifier if issue else None, count, arg)
-        wants_note = bool(command.arg) and arg is None
-        self.open_question(
-            command.description.capitalize(),
-            command.confirm(context, None if wants_note else arg),
-            wants_note,
-            partial(self.answered, question),
-        )
-
-    def open_question(
-        self,
-        title: str,
-        text: str,
-        wants_note: bool,
-        on_answer: Callable[[str | None], None],
-    ) -> None:
-        self.keys.enter(Mode.CONFIRM)
-        self.app.push_screen(QuestionDialog(title, text, wants_note), on_answer)
-        self.refresh_status_line()
-
-    def close_question(self) -> None:
-        self.keys.enter(Mode.NORMAL)
-        self.refresh_status_line()
-
-    def answered(self, question: Question, reply: str | None) -> None:
-        self.close_question()
-        self.app.call_later(self.show_console_question)
-        if reply is None:
-            self.notify(CANCELLED)
-            return
-        issue = self.highlighted_issue()
-        if (issue.identifier if issue else None) != question.identifier:
-            self.notify(
-                f"The selected task changed. {CANCELLED}",
-                severity="warning",
-            )
-            return
-        self.dispatch(
-            question.command, question.count, reply or question.arg, answered=True
-        )
-
-    def open_help(self) -> None:
-        self.keys.enter(Mode.HELP)
-        self.refresh_status_line()
-        bindings = self.keys.bindings
-        screen = HelpScreen(
-            help_sections(COMMANDS, bindings), footer(bindings, self.keymap_path)
-        )
-        self.app.push_screen(screen, lambda _: self.closed_help())
-
-    def closed_help(self) -> None:
-        self.keys.enter(Mode.NORMAL)
-        self.refresh_status_line()
-        self.app.call_later(self.show_console_question)
-
-    def show_which_key(self) -> None:
-        if not self.keys.has_prefix:
-            return
-        # Both sit at the bottom: the keys you are typing come first.
-        self.query_one(ToastBar).hide()
-        context = self.context()
-        unavailable = {
-            option.command
-            for option in self._which_key_options
-            if option.command and self.commands[option.command].available(context)
-        }
-        self.query_one(WhichKey).show_options(
-            self.keys.pending, self._which_key_options, unavailable
-        )
 
     def open_command_line(self) -> None:
         self._return_pane = self.focused_pane() or BOARD
@@ -583,23 +440,12 @@ class ProjectScreen(Screen):
         if not event.value.strip():
             return
         try:
-            command, arg = resolve(COMMANDS, event.value)
+            command, arg = resolve(PROJECT_COMMANDS, event.value)
         except CommandLineError as error:
             self.notify(str(error), severity="error")
             return
         # After the focus is back where it was, as what a command does depends on the pane.
         self.app.call_later(self.dispatch, command, None, arg)
-
-    def cancel_pending_keys(self) -> None:
-        self.stop_key_timers()
-        self.keys.reset()
-        self.query_one(WhichKey).hide()
-        self.refresh_status_line()
-
-    def stop_key_timers(self) -> None:
-        for timer in self._key_timers:
-            timer.stop()
-        self._key_timers.clear()
 
     def refresh_status_line(self) -> None:
         chats = self.chats

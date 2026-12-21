@@ -144,3 +144,10 @@ async def test_an_event_this_side_cannot_read_is_told_and_the_rest_go_on(
     )
     assert notices[-1] == "Still here"
     await remote.close()
+
+
+async def test_an_older_bananad_says_to_restart_it(running: Running) -> None:
+    remote = await followed(remote_of(running))
+    with pytest.raises(RemoteError, match="bananad is older than this buildbananas"):
+        await remote.call("no.such.method")
+    await remote.close()

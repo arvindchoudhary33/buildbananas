@@ -24,7 +24,17 @@ PANES = (BOARD, DETAIL, CHAT)
 # Keys that act while the `/` line has the keyboard; every other key is typed.
 SEARCH = "search"
 
-PANE_NAMES = {BOARD: "task list", DETAIL: "workspace", CHAT: "chat"}
+# The list of every project: its own keys only, none of a project's.
+OVERVIEW = "overview"
+# Scopes whose keys are not layered over the global ones.
+STANDALONE = (GLOBAL, OVERVIEW)
+
+PANE_NAMES = {
+    BOARD: "task list",
+    DETAIL: "workspace",
+    CHAT: "chat",
+    OVERVIEW: "project list",
+}
 
 MOVE = "move"
 WINDOWS = "panes"
@@ -328,6 +338,17 @@ def _confirm_quit(_: Context, __: str | None) -> str:
     return "Quit buildbananas? Agents keep running."
 
 
+def _project_selected(ctx: Context) -> str | None:
+    return None if ctx.repo else "No project selected"
+
+
+def _confirm_forget(ctx: Context, _: str | None) -> str:
+    return (
+        f"Forget {ctx.repo}? It leaves this list until you open it again, "
+        "and its agents keep running."
+    )
+
+
 def _selected(ctx: Context) -> Issue:
     # Questions are only written after `available` passed, which needs a task.
     assert ctx.issue is not None
@@ -335,10 +356,10 @@ def _selected(ctx: Context) -> Issue:
 
 
 COMMANDS = (
-    Command("down", MOVE, PANES, ("j", "<Down>"), "down"),
-    Command("up", MOVE, PANES, ("k", "<Up>"), "up"),
-    Command("top", MOVE, PANES, ("gg",), "top, or line [count]"),
-    Command("bottom", MOVE, PANES, ("G",), "bottom, or line [count]"),
+    Command("down", MOVE, (*PANES, OVERVIEW), ("j", "<Down>"), "down"),
+    Command("up", MOVE, (*PANES, OVERVIEW), ("k", "<Up>"), "up"),
+    Command("top", MOVE, (*PANES, OVERVIEW), ("gg",), "top, or line [count]"),
+    Command("bottom", MOVE, (*PANES, OVERVIEW), ("G",), "bottom, or line [count]"),
     Command("half_page_down", MOVE, PANES, ("<C-d>",), "half page down"),
     Command("half_page_up", MOVE, PANES, ("<C-u>",), "half page up"),
     Command("prev_group", MOVE, (BOARD,), ("{",), "previous group"),
@@ -360,6 +381,7 @@ COMMANDS = (
         ("prev",),
     ),
     Command("open", MOVE, (BOARD,), ("l", "<CR>"), "open task, or fold", ("open",)),
+    Command("open_project", MOVE, (OVERVIEW,), ("l", "<CR>"), "open the project"),
     Command(
         "focus_board",
         WINDOWS,
@@ -396,7 +418,17 @@ COMMANDS = (
         "zoom pane, or unzoom",
         ("zoom",),
     ),
-    Command("escape", WINDOWS, (GLOBAL,), ("<Esc>",), "unzoom, back, clear filter"),
+    Command(
+        "escape", WINDOWS, (GLOBAL, OVERVIEW), ("<Esc>",), "unzoom, back, clear filter"
+    ),
+    Command(
+        "projects",
+        WINDOWS,
+        (GLOBAL,),
+        ("P",),
+        "every project",
+        ("projects",),
+    ),
     Command(
         "prev_tab",
         WORKSPACE,
@@ -687,11 +719,21 @@ COMMANDS = (
     ),
     Command("refresh", FILTER, (GLOBAL,), ("R",), "refresh from Linear", ("refresh",)),
     Command("command_line", APP, (GLOBAL,), (":",), "command line"),
-    Command("help", APP, (GLOBAL,), ("?",), "help: every command", ("help",)),
+    Command(
+        "forget_project",
+        APP,
+        (OVERVIEW,),
+        ("x",),
+        "forget the project",
+        ("forget",),
+        available=_project_selected,
+        confirm=_confirm_forget,
+    ),
+    Command("help", APP, (GLOBAL, OVERVIEW), ("?",), "help: every command", ("help",)),
     Command(
         "quit",
         APP,
-        (GLOBAL,),
+        (GLOBAL, OVERVIEW),
         ("q",),
         "quit",
         ("quit", "q"),
@@ -710,6 +752,7 @@ KEY_ONLY = frozenset(
         "prev_group",
         "next_group",
         "back",
+        "open_project",
         "next_pane",
         "prev_pane",
         "escape",
@@ -784,3 +827,10 @@ def resolve(commands: tuple[Command, ...], text: str) -> tuple[Command, str | No
     if arg and not command.arg:
         raise CommandLineError(f"{command.names[0]} takes no argument")
     return command, arg
+
+
+def scoped(
+    commands: tuple[Command, ...], scopes: tuple[str, ...]
+) -> tuple[Command, ...]:
+    """The commands that work somewhere in `scopes`."""
+    return tuple(c for c in commands if set(c.scopes) & set(scopes))

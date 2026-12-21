@@ -156,6 +156,16 @@ class Counts:
     failed: int = 0
 
 
+@dataclass(frozen=True)
+class ProjectEntry:
+    """A project in the list of every project: its counts, or why it did not load."""
+
+    path: str
+    name: str
+    counts: Counts | None
+    error: str | None
+
+
 class Store:
     def __init__(self, workflow: Workflow) -> None:
         # The project's statuses, which say what each issue's status means.
