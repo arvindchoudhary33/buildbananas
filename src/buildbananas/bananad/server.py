@@ -43,6 +43,7 @@ from buildbananas.bananad.protocol import (
 )
 from buildbananas.core.models import Issue
 from buildbananas.core.settings import Settings, SettingsError, read_settings
+from buildbananas.core.transcript import transcript
 from buildbananas.core.workflow import ConfigError, Workflow
 from buildbananas.services.chat_service import ChatService, Line
 from buildbananas.services.config import read_workflow
@@ -269,6 +270,7 @@ class Daemon:
             "unsubscribe": self.unsubscribe,
             "task.comments": self.task_comments,
             "task.log": self.task_log,
+            "task.transcript": self.task_transcript,
             "task.diff": self.task_diff,
             "action.check": self.action_check,
             "action.run": self.action_run,
@@ -604,6 +606,19 @@ class Daemon:
             "offset": offset,
             "restart": restart,
         }
+
+    async def task_transcript(self, _: Connection, params: Mapping[str, Any]) -> Any:
+        """The task's job run as markdown, whole, as the TUI's Log tab shows it;
+        null when the task has no job."""
+        project = self.project(params)
+        issue = self.issue(project, params)
+        job = project.service.store.jobs.get(issue.identifier)
+        if job is None:
+            return None
+        events, _, _ = await asyncio.to_thread(
+            job_files.read_log, project.tasks.jobs_root, issue.identifier, 0
+        )
+        return {"text": transcript(events, job), "active": job.active}
 
     async def task_diff(self, _: Connection, params: Mapping[str, Any]) -> Any:
         """What the task's worktree changed, as a unified diff; null while it has none."""

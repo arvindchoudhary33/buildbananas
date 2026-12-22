@@ -375,6 +375,26 @@ async def test_a_tasks_log_is_read_on_from_where_the_last_read_ended(
     )
 
 
+async def test_a_tasks_transcript_is_its_run_as_markdown(
+    monkeypatch: pytest.MonkeyPatch, running: Running
+) -> None:
+    building = job("PRE-2", "running")
+    serve_jobs(monkeypatch, {"PRE-2": building})
+    client, project = await running.opened()
+    tasks = running.daemon.projects[project].tasks
+    await tasks.load_jobs()
+    folder = job_folder(tasks.jobs_root, "PRE-2")
+    folder.mkdir(parents=True, exist_ok=True)
+    said = {"type": "assistant", "content": [{"type": "text", "text": "Looking."}]}
+    (folder / EVENTS_FILE).write_text(json.dumps(said) + "\n")
+
+    run = await client.call("task.transcript", project=project, task="PRE-2")
+    assert "Looking." in run["text"]
+    assert run["active"] is True
+
+    assert await client.call("task.transcript", project=project, task="PRE-3") is None
+
+
 async def test_a_tasks_diff_is_what_its_worktree_changed(running: Running) -> None:
     client, project = await running.opened()
     git(running.repo, "init", "-q")
