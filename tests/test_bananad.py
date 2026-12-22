@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from bananad_harness import AT_GATE, WAIT, Running, next_event, next_line
+from bananad_harness import AT_GATE, TODO, WAIT, Running, next_event, next_line
 from conftest import issue, job
 from test_build_data import git
 from test_chat_service import FakeSession
@@ -375,7 +375,9 @@ async def test_a_tasks_log_is_read_on_from_where_the_last_read_ended(
     )
 
 
-async def test_a_task_reaching_the_gate_is_notified_once(running: Running) -> None:
+async def test_a_task_reaching_the_gate_is_notified_once(
+    monkeypatch: pytest.MonkeyPatch, running: Running
+) -> None:
     said: list[tuple[str, str]] = []
     first = asyncio.Event()
 
@@ -384,11 +386,18 @@ async def test_a_task_reaching_the_gate_is_notified_once(running: Running) -> No
         first.set()
 
     running.daemon.notify = notify
-    await running.opened()
+    client, project = await running.opened()
+    await asyncio.sleep(0.05)
+    assert said == []
+
+    serve(
+        monkeypatch, [TODO, AT_GATE, issue(4, "Four", "design", "In Review", "started")]
+    )
+    await client.call("project.refresh", project=project)
     async with asyncio.timeout(WAIT):
         await first.wait()
     await asyncio.sleep(0.05)
-    assert said == [("repo", "1 task waiting for you")]
+    assert said == [("repo", "2 tasks waiting for you")]
 
 
 async def test_a_tasks_transcript_is_its_run_as_markdown(

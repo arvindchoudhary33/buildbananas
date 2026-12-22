@@ -175,6 +175,7 @@ class Project:
         )
         self.subscribers: set[Connection] = set()
         self.counts = Counts()
+        self.live = False
         self._poller: asyncio.Task[None] | None = None
         tasks.store.subscribe(self._on_store)
         self.chats.subscribe(self._on_chat)
@@ -209,9 +210,11 @@ class Project:
         payload = wire.store_event(event, self.service.store)
         if payload is not None:
             self.publish(payload)
-        counts = self.service.store.counts
-        if counts != self.counts:
-            self.counts = counts
+        store = self.service.store
+        first_live = not self.live and store.sync.source == "live"
+        self.live = self.live or first_live
+        if store.counts != self.counts or first_live:
+            self.counts = store.counts
             self.counts_changed()
 
     def _on_chat(self, generation: int, line: Line) -> None:
@@ -515,8 +518,11 @@ class Daemon:
     def counts_changed(self) -> None:
         if self.notify:
             for key, project in self.projects.items():
+                if not project.live:
+                    continue
+                # What waited when the project first loaded from Linear is not news.
                 now = project.service.store.counts
-                said = needs_you(self.announced.get(key, Counts()), now)
+                said = needs_you(self.announced.get(key, now), now)
                 self.announced[key] = now
                 if said:
                     self.start(self.notify(Path(key).name, said))
