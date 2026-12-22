@@ -139,10 +139,25 @@ function M.on_event(params)
   if not session or params.type ~= "chat" or params.project ~= session.project then
     return
   end
+  -- Lines of whatever chat bananad has open: not this task's when its chat was refused.
+  if params.chat and params.chat.identifier ~= session.identifier then
+    return
+  end
   if params.line then
     apply(session, params.line)
   end
   take_state(session, params.chat)
+end
+
+--- bananad refused the task's chat: only some tasks have one. Its design, log and
+--- diff still open from here, so the buffers stay.
+local function no_chat(s, err)
+  s.status = "no chat"
+  show_status(s)
+  edit(s, function(buf)
+    block(buf, { "-- " .. err.message }, true)
+  end)
+  vim.notify(err.message, vim.log.levels.WARN)
 end
 
 local function send(s)
@@ -191,6 +206,22 @@ local function scratch(name)
   return buf
 end
 
+--- The current window, unless it holds a tool (the file tree, a picker) that would
+--- push the chat's buffers out and wipe them: then the first window on a file, or a
+--- new one.
+local function editing_window()
+  local current = vim.api.nvim_get_current_win()
+  for _, win in ipairs({ current, unpack(vim.api.nvim_tabpage_list_wins(0)) }) do
+    local ordinary = vim.api.nvim_win_get_config(win).relative == ""
+      and vim.bo[vim.api.nvim_win_get_buf(win)].buftype == ""
+    if ordinary then
+      return win
+    end
+  end
+  vim.cmd("botright new")
+  return vim.api.nvim_get_current_win()
+end
+
 --- Opens the task's chat, or joins it when it is already the open one.
 ---@param bananad buildbananas.Client
 ---@param project string
@@ -208,6 +239,7 @@ function M.open(bananad, project, issue)
   session = s
   vim.bo[s.transcript].modifiable = false
 
+  vim.api.nvim_set_current_win(editing_window())
   vim.api.nvim_win_set_buf(0, s.transcript)
   vim.wo[0].wrap = true
   vim.wo[0].linebreak = true
@@ -264,7 +296,7 @@ function M.open(bananad, project, issue)
     end
     bananad:call("chat.open", { project = project, task = issue.identifier }, function(open_err, state)
       if open_err then
-        return failed(open_err)
+        return session == s and no_chat(s, open_err)
       end
       take_state(s, state)
     end)
