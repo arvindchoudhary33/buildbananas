@@ -224,6 +224,14 @@ function M.open(bananad, project, issue)
   map({ "n", "i" }, "<C-s>", function() send(s) end, s.input, "Send message")
   map("n", "<C-c>", function() interrupt(s) end, s.input, "Interrupt the reply")
   map("n", "q", M.close, s.transcript, "Close chat")
+  local views = require("buildbananas.view")
+  for _, buf in ipairs({ s.transcript, s.input }) do
+    for lhs, view in pairs({ ["<localleader>d"] = "design", ["<localleader>l"] = "log", ["<localleader>g"] = "diff" }) do
+      map("n", lhs, function()
+        views[view](bananad, project, issue)
+      end, buf, "Task " .. view)
+    end
+  end
   vim.api.nvim_create_autocmd("BufWipeout", {
     buffer = s.transcript,
     once = true,

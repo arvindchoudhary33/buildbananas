@@ -25,10 +25,9 @@ local function label(issue)
   return ("%s  %-6s  %-11s  %s"):format(issue.identifier, issue.stage, issue.status, issue.title)
 end
 
---- A picker over the open tasks of the project in the current directory.
----@param on_choose fun(bananad: buildbananas.Client, project: string, issue: table)? what to do with the pick; by default, open its chat
-function M.board(on_choose)
-  on_choose = on_choose or require("buildbananas.chat").open
+--- A picker over the open tasks of the project in the current directory; a pick opens
+--- its chat.
+function M.board()
   connected(function(bananad)
     if not bananad then
       return
@@ -45,7 +44,7 @@ function M.board(on_choose)
       end
       vim.ui.select(open, { prompt = snapshot.project, format_item = label }, function(issue)
         if issue then
-          on_choose(bananad, snapshot.project, issue)
+          require("buildbananas.chat").open(bananad, snapshot.project, issue)
         end
       end)
     end)
