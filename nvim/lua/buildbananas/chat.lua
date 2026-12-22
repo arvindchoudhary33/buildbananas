@@ -70,7 +70,7 @@ local item = {
 local function show_status(s)
   local win = vim.fn.bufwinid(s.transcript)
   if win ~= -1 then
-    local title = ("%s  %s"):format(s.identifier, s.status):gsub("%%", "%%%%")
+    local title = ("%s  %s"):format(s.console and "console" or s.identifier, s.status):gsub("%%", "%%%%")
     vim.wo[win].winbar = " " .. title
   end
 end
@@ -134,13 +134,21 @@ local function apply(s, line)
   end
 end
 
+--- Whether `chat`, a chat state from bananad, is the one this session shows.
+local function shown(s, chat)
+  if s.console then
+    return chat.console
+  end
+  return chat.identifier == s.identifier
+end
+
 ---@param params table an `event` notification
 function M.on_event(params)
   if not session or params.type ~= "chat" or params.project ~= session.project then
     return
   end
-  -- Lines of whatever chat bananad has open: not this task's when its chat was refused.
-  if params.chat and params.chat.identifier ~= session.identifier then
+  -- Lines of whatever chat bananad has open: not this one's when its chat was refused.
+  if params.chat and not shown(session, params.chat) then
     return
   end
   if params.line then
@@ -158,6 +166,41 @@ local function no_chat(s, err)
     block(buf, { "-- " .. err.message }, true)
   end)
   vim.notify(err.message, vim.log.levels.WARN)
+end
+
+-- How bananad refuses a task whose stage has no chat; the console talks about any task.
+local NO_STAGE_CHAT = "no stage chat"
+
+--- Opens the console and starts a message about the task, to finish and send, as the
+--- terminal UI does.
+---@param snapshot table what `subscribe` returned, for a console that is open already
+local function ask_console(s, snapshot)
+  s.console = true
+  show_status(s)
+  if snapshot.chat.open and snapshot.chat.console then
+    for _, line in ipairs(snapshot.transcript) do
+      apply(s, line)
+    end
+    take_state(s, snapshot.chat)
+  end
+  s.bananad:call("chat.console", { project = s.project }, function(err, state)
+    if session ~= s then
+      return
+    end
+    if err then
+      return no_chat(s, err)
+    end
+    take_state(s, state)
+    local win = vim.fn.bufwinid(s.input)
+    local empty = table.concat(vim.api.nvim_buf_get_lines(s.input, 0, -1, false), ""):match("^%s*$")
+    if win ~= -1 and empty then
+      local text = ("About %s: "):format(s.identifier)
+      vim.api.nvim_buf_set_lines(s.input, 0, -1, false, { text })
+      vim.api.nvim_set_current_win(win)
+      vim.api.nvim_win_set_cursor(win, { 1, #text })
+      vim.cmd("startinsert!")
+    end
+  end)
 end
 
 local function send(s)
@@ -296,7 +339,13 @@ function M.open(bananad, project, issue)
     end
     bananad:call("chat.open", { project = project, task = issue.identifier }, function(open_err, state)
       if open_err then
-        return session == s and no_chat(s, open_err)
+        if session ~= s then
+          return
+        end
+        if open_err.message:find(NO_STAGE_CHAT, 1, true) then
+          return ask_console(s, snapshot)
+        end
+        return no_chat(s, open_err)
       end
       take_state(s, state)
     end)
