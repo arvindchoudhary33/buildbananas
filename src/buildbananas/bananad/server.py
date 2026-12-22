@@ -22,6 +22,7 @@ from typing import Any
 from dotenv import load_dotenv
 
 from buildbananas.bananad import wire
+from buildbananas.bananad.notify import Notify, needs_you, notify_send
 from buildbananas.bananad.protocol import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -245,12 +246,16 @@ class Daemon:
         state_root: Path | None = None,
         cache_root: Path | None = None,
         poll_seconds: float = JOB_POLL_SECONDS,
+        notify: Notify | None = None,
     ) -> None:
         self.env = env
         self.env_file = env_file
         self.state_root = state_root or job_files.default_root()
         self.cache_root = cache_root or cache_files.default_root()
         self.poll_seconds = poll_seconds
+        self.notify = notify
+        # What each project had waiting when it last changed, to tell what is new.
+        self.announced: dict[str, Counts] = {}
         self.projects: dict[str, Project] = {}
         # Known projects that did not load, and why.
         self.broken: dict[str, str] = {}
@@ -446,6 +451,7 @@ class Daemon:
             self.broken.pop(key, None)
             if project is not None:
                 del self.projects[key]
+                self.announced.pop(key, None)
                 await project.close()
             self.remember()
         self.projects_changed()
@@ -506,6 +512,16 @@ class Daemon:
         entries.sort(key=lambda entry: (entry.name, entry.path))
         return [wire.project_entry(entry) for entry in entries]
 
+    def counts_changed(self) -> None:
+        if self.notify:
+            for key, project in self.projects.items():
+                now = project.service.store.counts
+                said = needs_you(self.announced.get(key, Counts()), now)
+                self.announced[key] = now
+                if said:
+                    self.start(self.notify(Path(key).name, said))
+        self.projects_changed()
+
     def projects_changed(self) -> None:
         if not self.watchers:
             return
@@ -532,7 +548,7 @@ class Daemon:
             self.state_root,
             self.cache_root,
             self.poll_seconds,
-            self.projects_changed,
+            self.counts_changed,
         )
 
     def project(self, params: Mapping[str, Any]) -> Project:
@@ -894,7 +910,7 @@ def main() -> None:
     for name in LISTEN_ENV:
         os.environ.pop(name, None)
     try:
-        asyncio.run(run(Daemon(os.environ, env_file), listener))
+        asyncio.run(run(Daemon(os.environ, env_file, notify=notify_send), listener))
     finally:
         if bound:
             bound.unlink(missing_ok=True)

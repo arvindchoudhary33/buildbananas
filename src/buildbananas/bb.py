@@ -113,6 +113,11 @@ def parser() -> argparse.ArgumentParser:
     chat.add_argument("task")
     console = commands.add_parser("console", help="chat across all tasks")
     console.add_argument("--new", action="store_true", help="start a fresh console")
+    commands.add_parser(
+        "waybar",
+        help="for a waybar custom module: a JSON line each time what waits for you "
+        "changes, across every project",
+    )
     return bb
 
 
@@ -127,6 +132,8 @@ ACTIONS = {
 
 
 async def run(args: argparse.Namespace, io: Io, client: Client) -> int:
+    if args.command == "waybar":
+        return await waybar(io, client)
     snapshot = await client.call("project.open", path=args.path)
     project = snapshot["project"]
     if args.command == "chat":
@@ -155,6 +162,42 @@ async def run(args: argparse.Namespace, io: Io, client: Client) -> int:
         if args.command in ("reject", "comment"):
             params["arg"] = " ".join(args.words)
     return await act(io, client, project, params, args.yes, args.json)
+
+
+def waybar_line(projects: list[dict[str, Any]]) -> str:
+    """The module's text is how many tasks wait for you, and empty (so waybar hides
+    it) when none do."""
+    waiting = failed = 0
+    lines = []
+    for project in projects:
+        counts = project["counts"]
+        if not counts or not (counts["waiting"] or counts["failed"]):
+            continue
+        waiting += counts["waiting"]
+        failed += counts["failed"]
+        said = [
+            f"{counts[name]} {name}" for name in ("waiting", "failed") if counts[name]
+        ]
+        lines.append(f"{project['name']}: {', '.join(said)}")
+    needing = waiting + failed
+    return json.dumps(
+        {
+            "text": str(needing) if needing else "",
+            "class": "failed" if failed else "waiting" if waiting else "idle",
+            # Waybar breaks a tooltip's lines at a carriage return.
+            "tooltip": "\r".join(lines),
+        }
+    )
+
+
+async def waybar(io: Io, client: Client) -> int:
+    """One line now, then one each time any project's counts change; bananad closing
+    ends it, for waybar to start it again."""
+    io.say(waybar_line(await client.call("projects.subscribe")))
+    while True:
+        event = await client.events.get()
+        if event["type"] == "projects":
+            io.say(waybar_line(event["projects"]))
 
 
 def task_id(text: str) -> str:

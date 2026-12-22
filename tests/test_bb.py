@@ -1,7 +1,9 @@
 """bb against a real bananad: what it prints, asks and does."""
 
 import asyncio
+import contextlib
 import io
+import json
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +11,15 @@ import pytest
 from bananad_harness import WAIT, Running
 from test_chat_service import FakeSession
 
-from buildbananas.bb import NOT_RUNNING, Io, Refused, connect_and_run, parser, run
+from buildbananas.bb import (
+    NOT_RUNNING,
+    Io,
+    Refused,
+    connect_and_run,
+    parser,
+    run,
+    waybar_line,
+)
 from buildbananas.core.models import Comment, Issue
 from buildbananas.core.workflow import Workflow
 from buildbananas.services import chat_service as chat_service_module
@@ -66,6 +76,47 @@ async def test_status_shows_what_waits_for_you_first(running: Running) -> None:
         "Todo (1)",
         "  PRE-2     design  Two",
     ]
+
+
+def test_the_waybar_line_counts_what_waits_for_you_across_projects() -> None:
+    def project(name: str, waiting: int, failed: int) -> dict[str, Any]:
+        return {"name": name, "counts": {"waiting": waiting, "failed": failed}}
+
+    line = json.loads(
+        waybar_line(
+            [
+                project("a", 2, 0),
+                project("b", 0, 1),
+                project("quiet", 0, 0),
+                {"name": "broken", "counts": None},
+            ]
+        )
+    )
+    assert line == {
+        "text": "3",
+        "class": "failed",
+        "tooltip": "a: 2 waiting\rb: 1 failed",
+    }
+    assert json.loads(waybar_line([project("quiet", 0, 0)])) == {
+        "text": "",
+        "class": "idle",
+        "tooltip": "",
+    }
+
+
+async def test_waybar_prints_a_line_when_what_waits_for_you_changes(
+    running: Running,
+) -> None:
+    await running.opened()
+    terminal = Terminal()
+    following = asyncio.create_task(bb(running, terminal, "waybar"))
+    await terminal.screen.shows('"class": "waiting"')
+    assert json.loads(terminal.screen.getvalue().splitlines()[-1])["tooltip"] == (
+        "repo: 1 waiting"
+    )
+    following.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await following
 
 
 async def test_status_of_a_task_shows_its_handoff_and_what_came_after(

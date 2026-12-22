@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from bananad_harness import AT_GATE, Running, next_event, next_line
+from bananad_harness import AT_GATE, WAIT, Running, next_event, next_line
 from conftest import issue, job
 from test_build_data import git
 from test_chat_service import FakeSession
@@ -373,6 +373,22 @@ async def test_a_tasks_log_is_read_on_from_where_the_last_read_ended(
         INVALID_PARAMS,
         "offset must be a whole number, 0 or more",
     )
+
+
+async def test_a_task_reaching_the_gate_is_notified_once(running: Running) -> None:
+    said: list[tuple[str, str]] = []
+    first = asyncio.Event()
+
+    async def notify(project: str, text: str) -> None:
+        said.append((project, text))
+        first.set()
+
+    running.daemon.notify = notify
+    await running.opened()
+    async with asyncio.timeout(WAIT):
+        await first.wait()
+    await asyncio.sleep(0.05)
+    assert said == [("repo", "1 task waiting for you")]
 
 
 async def test_a_tasks_transcript_is_its_run_as_markdown(
