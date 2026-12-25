@@ -80,6 +80,7 @@ from buildbananas.ui.keys.engine import (
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.chat_dock import ChatDock
 from buildbananas.ui.widgets.chat_input import ChatInput
+from buildbananas.ui.widgets.chat_list import ChatListScreen
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.detail import LOG, Detail
 from buildbananas.ui.widgets.status_line import StatusLine
@@ -156,6 +157,7 @@ class ProjectScreen(KeyedScreen):
             "approve": lambda *_: self.action_approve(),
             "reject": lambda _, note: self.action_reject(note or ""),
             "chat": lambda *_: self.open_chat(),
+            "chats": lambda *_: self.open_chat_list(),
             "console": lambda _, arg: self.open_console(arg),
             "setup": lambda *_: self.prefill_console(SETUP_REQUEST),
             "comment": lambda _, text: self.action_comment(text or ""),
@@ -711,10 +713,41 @@ class ProjectScreen(KeyedScreen):
                 severity="error",
             )
 
+    def open_chat_list(self) -> None:
+        """Every chat the project can open, to pick one from."""
+
+        async def show() -> None:
+            try:
+                entries = await self.project.call("chats.list")
+            except RemoteError as error:
+                self.notify(str(error), severity="warning")
+                return
+            self.keys.enter(Mode.CHATS)
+            self.refresh_status_line()
+            self.app.push_screen(ChatListScreen(entries), self.chat_chosen)
+
+        self.spawn(show, "chats", fatal=False)
+
+    def chat_chosen(self, entry: dict | None) -> None:
+        self.keys.enter(Mode.NORMAL)
+        self.refresh_status_line()
+        self.app.call_later(self.dialog_closed)
+        if entry is None:
+            return
+        if entry["console"]:
+            self.open_console(None)
+            return
+        issue = self.store.issues.get(entry["identifier"])
+        if issue is not None:
+            self.board.reveal(issue.identifier)
+            self.open_chat_on(issue)
+
     def open_chat(self) -> None:
         issue = self.highlighted_issue()
-        if issue is None:
-            return
+        if issue is not None:
+            self.open_chat_on(issue)
+
+    def open_chat_on(self, issue: Issue) -> None:
         steering = issue.identifier in self.store.busy
         if not steering and not has_stage_chat(issue):
             self.ask_console_about(issue)

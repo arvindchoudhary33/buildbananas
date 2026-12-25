@@ -16,6 +16,7 @@ class Mode(Enum):
     SEARCH = "SEARCH"
     CONFIRM = "CONFIRM"
     HELP = "HELP"
+    CHATS = "CHATS"
 
 
 @dataclass(frozen=True)

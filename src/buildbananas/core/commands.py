@@ -462,6 +462,14 @@ COMMANDS = (
         available=_can_chat,
     ),
     Command(
+        "chats",
+        WORKSPACE,
+        (BOARD, DETAIL),
+        ("gc",),
+        "list every chat, to open one",
+        ("chats",),
+    ),
+    Command(
         "console",
         WORKSPACE,
         (BOARD, DETAIL),
