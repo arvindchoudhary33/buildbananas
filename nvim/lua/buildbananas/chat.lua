@@ -249,22 +249,6 @@ local function scratch(name)
   return buf
 end
 
---- The current window, unless it holds a tool (the file tree, a picker) that would
---- push the chat's buffers out and wipe them: then the first window on a file, or a
---- new one.
-local function editing_window()
-  local current = vim.api.nvim_get_current_win()
-  for _, win in ipairs({ current, unpack(vim.api.nvim_tabpage_list_wins(0)) }) do
-    local ordinary = vim.api.nvim_win_get_config(win).relative == ""
-      and vim.bo[vim.api.nvim_win_get_buf(win)].buftype == ""
-    if ordinary then
-      return win
-    end
-  end
-  vim.cmd("botright new")
-  return vim.api.nvim_get_current_win()
-end
-
 --- Opens the task's chat, or joins it when it is already the open one.
 ---@param bananad buildbananas.Client
 ---@param project string
@@ -282,7 +266,10 @@ function M.open(bananad, project, issue)
   session = s
   vim.bo[s.transcript].modifiable = false
 
-  vim.api.nvim_set_current_win(editing_window())
+  -- A split of its own on the right, so closing the chat leaves your windows as they
+  -- were. A split of the file tree would keep its fixed buffer.
+  vim.cmd("botright vsplit")
+  vim.wo[0].winfixbuf = false
   vim.api.nvim_win_set_buf(0, s.transcript)
   vim.wo[0].wrap = true
   vim.wo[0].linebreak = true
@@ -291,11 +278,12 @@ function M.open(bananad, project, issue)
   vim.api.nvim_win_set_buf(0, s.input)
   vim.wo[0].wrap = true
   vim.wo[0].winfixheight = true
+  vim.wo[0].winbar = " Enter send · Ctrl-j new line · Ctrl-c (normal mode) stop the reply"
 
   local function map(mode, lhs, fn, buf, desc)
     vim.keymap.set(mode, lhs, fn, { buffer = buf, desc = desc })
   end
-  map("n", "<CR>", function() send(s) end, s.input, "Send message")
+  map({ "n", "i" }, "<CR>", function() send(s) end, s.input, "Send message")
   map({ "n", "i" }, "<C-s>", function() send(s) end, s.input, "Send message")
   map("n", "<C-c>", function() interrupt(s) end, s.input, "Interrupt the reply")
   map("n", "q", M.close, s.transcript, "Close chat")
