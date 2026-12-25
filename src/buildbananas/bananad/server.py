@@ -55,6 +55,7 @@ from buildbananas.services.worktree import WorktreeError, main_worktree, task_di
 from buildbananas.state import cache as cache_files
 from buildbananas.state import job_files
 from buildbananas.state.cache import Cache
+from buildbananas.state.chat_files import console_saved_at, saved_chats
 from buildbananas.state.files import (
     WriteError,
     project_folder,
@@ -282,6 +283,7 @@ class Daemon:
             "task.diff": self.task_diff,
             "action.check": self.action_check,
             "action.run": self.action_run,
+            "chats.list": self.chats_list,
             "chat.open": self.chat_open,
             "chat.console": self.chat_console,
             "chat.clarify": self.chat_clarify,
@@ -706,6 +708,16 @@ class Daemon:
         except ACTION_ERRORS as failure:
             raise RpcError(REFUSED, str(failure)) from failure
         return {"done": done, "warning": warning, "task": task}
+
+    async def chats_list(self, _: Connection, params: Mapping[str, Any]) -> Any:
+        """Every chat the project has: running agents first, then the most recently
+        used, and the console."""
+        project = self.project(params)
+        saved = await asyncio.to_thread(saved_chats, self.state_root)
+        console_at = await asyncio.to_thread(
+            console_saved_at, self.state_root, project.tasks.workflow.project
+        )
+        return wire.chat_list(project.service.store, project.chats, saved, console_at)
 
     async def chat_open(self, _: Connection, params: Mapping[str, Any]) -> Any:
         project = self.project(params)

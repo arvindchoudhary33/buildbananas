@@ -36,6 +36,7 @@ from buildbananas.services import chat_service as chat_service_module
 from buildbananas.services import tasks as tasks_module
 from buildbananas.services.chat import TextChunk
 from buildbananas.services.worktree import ensure_worktree
+from buildbananas.state.chat_files import ChatRecord, chat_path, save_chat
 from buildbananas.state.job_files import EVENTS_FILE, job_folder
 
 
@@ -595,3 +596,30 @@ def test_the_units_quote_what_systemd_would_expand() -> None:
     assert "Type=exec" in unit
     assert "ListenStream=%t/buildbananas/bananad.sock" in socket_unit()
     assert "SocketMode=0600" in socket_unit()
+
+
+async def test_the_chats_list_has_running_agents_then_saved_chats_then_the_console(
+    monkeypatch: pytest.MonkeyPatch, running: Running
+) -> None:
+    serve_jobs(monkeypatch, {"PRE-2": job("PRE-2", "running")})
+    client, project = await running.opened()
+    await running.daemon.projects[project].tasks.load_jobs()
+    root = running.daemon.state_root
+    save_chat(root, "PRE-3", "design", ChatRecord("older", None, 1.5, 0.5))
+    save_chat(root, "PRE-3", "build", ChatRecord("newer", None, 2.0, 0.75))
+    later = chat_path(root, "PRE-3", "build").stat().st_mtime + 10
+    os.utime(chat_path(root, "PRE-3", "build"), (later, later))
+    save_chat(root, "PRE-99", "design", ChatRecord("gone", None, 1.0, 1.0))
+
+    chats = await client.call("chats.list", project=project)
+
+    assert [(c["identifier"], c["live"]) for c in chats] == [
+        ("PRE-2", True),
+        ("PRE-3", False),
+        (None, False),
+    ]
+    saved = chats[1]
+    assert (saved["stage"], saved["spent_usd"], saved["open"]) == ("build", 0.75, False)
+    assert saved["title"] == "Three"
+    assert chats[2]["console"] is True
+    assert chats[2]["updated_at"] is None

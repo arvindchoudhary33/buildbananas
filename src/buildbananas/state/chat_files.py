@@ -5,11 +5,14 @@ The stage session a task chat was forked from is kept, so a newer stage run star
 a new chat instead of continuing a stale one.
 """
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from buildbananas.state.cache import SAFE_NAME
 from buildbananas.state.files import WriteError, read_json, slug, write_json
+
+CHAT_FILE = re.compile(r"(?P<identifier>[A-Za-z0-9]+-\d+)-(?P<stage>[a-z]+)\.json")
 
 VERSION = 1
 
@@ -84,6 +87,48 @@ def save_record(root: Path, path: Path, record: ChatRecord) -> None:
             "spent_usd": record.spent_usd,
         },
     )
+
+
+@dataclass(frozen=True)
+class SavedChat:
+    identifier: str
+    stage: str
+    spent_usd: float
+    # When its session was last saved: the last time the chat was used.
+    updated_at: float
+
+
+def saved_chats(root: Path) -> list[SavedChat]:
+    """Every task chat with a saved session, most recently used first."""
+    try:
+        files = list(chats_folder(root).iterdir())
+    except OSError:
+        return []
+    saved = []
+    for path in files:
+        named = CHAT_FILE.fullmatch(path.name)
+        record = load_record(path) if named else None
+        if not named or not record:
+            continue
+        try:
+            updated_at = path.stat().st_mtime
+        except OSError:
+            continue
+        saved.append(
+            SavedChat(named["identifier"], named["stage"], record.spent_usd, updated_at)
+        )
+    return sorted(saved, key=lambda chat: chat.updated_at, reverse=True)
+
+
+def console_saved_at(root: Path, project: str) -> float | None:
+    """When the project's console was last used; None if it never was."""
+    path = console_path(root, project)
+    if load_record(path) is None:
+        return None
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
 
 
 def forget_record(path: Path) -> None:

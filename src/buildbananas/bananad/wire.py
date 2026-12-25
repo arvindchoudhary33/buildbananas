@@ -11,6 +11,7 @@ from buildbananas.core.workflow import Workflow
 from buildbananas.services.chat import History, HistoryItem
 from buildbananas.services.chat_service import ChatService, Line
 from buildbananas.services.project import ProjectService
+from buildbananas.state.chat_files import SavedChat
 from buildbananas.state.store import (
     CommentsChanged,
     CommentsFailed,
@@ -149,6 +150,70 @@ def chat_state(chats: ChatService) -> Json:
             for question in chats.questions
         ],
     }
+
+
+def chat_list(
+    store: Store,
+    chats: ChatService,
+    saved: list[SavedChat],
+    console_at: float | None,
+) -> list[Json]:
+    """Every chat the project has to open: a task's with a running agent or a saved
+    session, and the console. Running agents come first, then the most recently used."""
+    entries: list[Json] = []
+    listed: set[str] = set()
+    for chat in saved:
+        issue = store.issues.get(chat.identifier)
+        if issue is None or chat.identifier in listed:
+            continue
+        listed.add(chat.identifier)
+        entries.append(
+            {
+                "console": False,
+                "identifier": chat.identifier,
+                "stage": chat.stage,
+                "title": issue.title,
+                "live": chat.identifier in store.busy,
+                "open": chats.is_open
+                and not chats.console
+                and chats.identifier == chat.identifier,
+                "spent_usd": chat.spent_usd,
+                "updated_at": chat.updated_at,
+            }
+        )
+    for identifier in store.busy:
+        issue = store.issues.get(identifier)
+        if issue is None or identifier in listed:
+            continue
+        entries.append(
+            {
+                "console": False,
+                "identifier": identifier,
+                "stage": issue.stage,
+                "title": issue.title,
+                "live": True,
+                "open": chats.is_open
+                and not chats.console
+                and chats.identifier == identifier,
+                "spent_usd": None,
+                "updated_at": None,
+            }
+        )
+    entries.append(
+        {
+            "console": True,
+            "identifier": None,
+            "stage": "console",
+            "title": "Console",
+            "live": False,
+            "open": chats.is_open and chats.console,
+            "spent_usd": None,
+            "updated_at": console_at,
+        }
+    )
+    return sorted(
+        entries, key=lambda entry: (not entry["live"], -(entry["updated_at"] or 0))
+    )
 
 
 LINES: dict[str, type] = {
