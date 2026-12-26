@@ -37,7 +37,7 @@ def test_every_command_once_in_registry_order() -> None:
 def test_row_columns() -> None:
     found = rows(help_sections(COMMANDS, default_bindings(COMMANDS)))
     assert found["down"] == HelpRow("j / <Down>", "down", "", "everywhere")
-    assert found["task list"].keys == "<C-w>h / <Space>wh"
+    assert found["task list"].keys == "<C-w>h / <Space>wh / <Space>1"
     assert found["log tab"] == HelpRow("gl", "log tab", ":log", "everywhere")
     assert found["unfold all"].where == "task list, workspace"
     assert found["next task while typing"].where == "while filtering"

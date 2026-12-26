@@ -160,6 +160,10 @@ async def test_pane_moves(make_app) -> None:
         assert app.project_screen.focused_pane() == "board"
         await pilot.press("l")
         assert app.project_screen.focused_pane() == "detail"
+        await pilot.press("space", "1")
+        assert app.project_screen.focused_pane() == "board"
+        await pilot.press("space", "2")
+        assert app.project_screen.focused_pane() == "detail"
 
 
 async def test_detail_scrolls_with_motions(make_app) -> None:
