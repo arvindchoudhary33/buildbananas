@@ -14,6 +14,7 @@ from functools import partial
 from typing import Literal
 
 from buildbananas.core.build_report import tree_of
+from buildbananas.core.commands import has_stage_chat
 from buildbananas.core.models import (
     OPERATOR_TAG,
     Issue,
@@ -200,7 +201,7 @@ class ChatService:
         if self.state == "failed":
             return "The chat did not open: close it with q and press c to try again"
         if self.steering and self.session is not None and not self.session.open:
-            return f"The {self.role} has finished: close with q, then c chats about its output"
+            return f"The {self.role} has finished"
         if self.state == "ended" or self.session is None or not self.session.open:
             return "The chat has ended: close it with q and press c to reopen it"
         return None
@@ -442,8 +443,23 @@ class ChatService:
         if isinstance(session, JobSteer) and self.identifier:
             job = self.store.jobs.get(self.identifier)
             if job is None or not job.active:
+                if session.ended:
+                    return
+                generation = self.generation
                 await session.finish(job)
                 self._emit(Changed())
+                issue = self.store.issues.get(self.identifier)
+                if (
+                    job is not None
+                    and job.status == "done"
+                    and issue is not None
+                    and has_stage_chat(issue)
+                    and generation == self.generation
+                ):
+                    self.open_task(issue, False)
+                    self.note(
+                        f"The {session.role} finished: this chat is about its output."
+                    )
 
     async def _end_session(
         self, session: DockSession, opened: tuple[str, str] | None

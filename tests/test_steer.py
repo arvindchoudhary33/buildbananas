@@ -41,9 +41,7 @@ async def test_a_refused_message_is_not_marked_read(tmp_path: Path) -> None:
     )
     await steer.finish(job("PRE-1", "done"))
     assert steer.cost_usd == 0.3
-    assert seen[-1] == Notice(
-        "The designer finished and posted its handoff. Close with q, then c chats about it."
-    )
+    assert seen[-1] == Notice("The designer finished and posted its handoff.")
 
 
 async def test_steering_follows_the_agents_context(tmp_path: Path) -> None:

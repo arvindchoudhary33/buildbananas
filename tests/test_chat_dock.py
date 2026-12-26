@@ -1455,21 +1455,12 @@ async def test_c_on_a_running_task_steers_its_agent(
         add_events(tmp_path, "PRE-364", {"type": "result", "total_cost_usd": 0.42})
         jobs["PRE-364"] = job("PRE-364", "done")
         served(app).tasks.poll_jobs()
-        await wait_for(pilot, lambda: dock.chat.status() == "finished")
-        await wait_for(pilot, lambda: len(transcript(dock)) == 9)
-        assert transcript(dock)[7:] == [
-            "chat--notice:Not delivered, the designer had already given its final answer: "
-            "one more thing",
-            "chat--notice:The designer finished and posted its handoff. "
-            "Close with q, then c chats about it.",
-        ]
-        assert dock.border_subtitle == "finished · $0.42"
-        await pilot.press("i")
-        await press_text(pilot, "hello?")
-        await pilot.press("escape", "enter")
-        assert notes[-1] == (
-            "The designer has finished: close with q, then c chats about its output"
+        await wait_for(pilot, lambda: not dock.chat.steering)
+        await wait_for(pilot, lambda: dock.chat.state == "open")
+        assert transcript(dock)[-1] == (
+            "chat--notice:The designer finished: this chat is about its output."
         )
+        assert dock.chat.identifier == "PRE-364"
 
 
 class Steps:

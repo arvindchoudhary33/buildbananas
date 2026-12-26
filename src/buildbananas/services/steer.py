@@ -74,9 +74,7 @@ class JobSteer:
 
     async def send(self, text: str) -> None:
         if self.ended:
-            raise ChatError(
-                f"The {self.role} has finished: close with q, then c chats about its output"
-            )
+            raise ChatError(f"The {self.role} has finished")
         steer = Steer(str(uuid.uuid4()), text)
         try:
             await asyncio.to_thread(append_steer, self.root, self.identifier, steer)
@@ -114,10 +112,7 @@ class JobSteer:
 
     def _ending(self, job: Job | None) -> str:
         if job is not None and job.status == "done":
-            return (
-                f"The {self.role} finished and posted its handoff. "
-                "Close with q, then c chats about it."
-            )
+            return f"The {self.role} finished and posted its handoff."
         return f"The {self.role} stopped: {job.error if job else 'its job is gone'}."
 
     async def _follow(self) -> None:
