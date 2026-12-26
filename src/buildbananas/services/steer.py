@@ -67,7 +67,7 @@ class JobSteer:
         self.on_event(History(tuple(self._items(events, history=True))))
         self.on_event(
             Notice(
-                f"The {self.role} reads a message after its current step. X stops it."
+                f"The {self.role} reads a message after its current step. Esc, then X stops it."
             )
         )
         self._follower = asyncio.create_task(self._follow())

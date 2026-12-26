@@ -30,6 +30,7 @@ from buildbananas.core.commands import (
     GLOBAL,
     PANE_NAMES,
     PANES,
+    PROMPT,
     SEARCH,
     CommandLineError,
     Context,
@@ -69,7 +70,6 @@ from buildbananas.state.store import (
     TaskCreated,
 )
 from buildbananas.state.view import View, load_view, save_view
-from buildbananas.ui import vim
 from buildbananas.ui.board_rows import DONE, TaskRow
 from buildbananas.ui.keyed_screen import CANCELLED, KeyedScreen, check_handlers
 from buildbananas.ui.keys.engine import (
@@ -94,7 +94,7 @@ PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body", CHAT: "#chat-input"}
 
 NO_FOLDS = "Nothing to fold in the chat"
 # Commands a project screen runs: those of its panes, and those that work anywhere.
-PROJECT_COMMANDS = scoped(COMMANDS, (GLOBAL, *PANES, SEARCH))
+PROJECT_COMMANDS = scoped(COMMANDS, (GLOBAL, *PANES, SEARCH, PROMPT))
 
 
 class ProjectScreen(KeyedScreen):
@@ -171,15 +171,6 @@ class ProjectScreen(KeyedScreen):
             "stage_build": lambda *_: self.set_filter_stage("build"),
             "stage_verify": lambda *_: self.set_filter_stage("verify"),
             "stage_all": lambda *_: self.set_filter_stage(None),
-            "insert": lambda *_: self.enter_insert(),
-            "append": lambda *_: self.enter_insert(self.chat_input.append),
-            "insert_line_start": lambda *_: self.enter_insert(
-                self.chat_input.insert_line_start
-            ),
-            "append_line_end": lambda *_: self.enter_insert(
-                self.chat_input.append_line_end
-            ),
-            "open_line": lambda *_: self.enter_insert(self.chat_input.open_line),
             "send": lambda *_: self.send_chat(),
             "interrupt": lambda *_: self.interrupt_chat(),
             "copy_id": lambda *_: self.copy_task_part("ID", lambda i: i.identifier),
@@ -192,36 +183,6 @@ class ProjectScreen(KeyedScreen):
             "yank_reply": lambda *_: self.yank_reply(),
             "finalize": lambda *_: self.finalize_chat(),
             "post": lambda *_: self.post_final(),
-            "cursor_left": lambda count, _: self.chat_input.left(count),
-            "cursor_right": lambda count, _: self.chat_input.right(count),
-            "word_next": lambda count, _: self.chat_input.move(
-                vim.next_word_start, count
-            ),
-            "word_back": lambda count, _: self.chat_input.move(
-                vim.prev_word_start, count
-            ),
-            "word_end": lambda count, _: self.chat_input.move(vim.word_end, count),
-            "line_start": lambda *_: self.chat_input.line_start(),
-            "line_end": lambda *_: self.chat_input.line_end(),
-            "delete_word": lambda count, _: self.chat_input.delete_to(
-                vim.delete_word_end, count
-            ),
-            "change_word": lambda count, _: self.enter_insert(
-                partial(self.chat_input.delete_to, vim.change_word_end, count)
-            ),
-            "delete_line": lambda count, _: self.chat_input.delete_lines(count),
-            "delete_inner_word": lambda *_: self.chat_input.delete_object(
-                vim.inner_word
-            ),
-            "delete_a_word": lambda *_: self.chat_input.delete_object(vim.a_word),
-            "change_inner_word": lambda *_: self.enter_insert(
-                partial(self.chat_input.delete_object, vim.inner_word, change=True)
-            ),
-            "change_a_word": lambda *_: self.enter_insert(
-                partial(self.chat_input.delete_object, vim.a_word, change=True)
-            ),
-            "paste": lambda *_: self.chat_input.paste(),
-            "undo": lambda *_: self.chat_input.undo(),
             "close_chat": lambda *_: self.close_chat(),
             "refresh": lambda *_: self.action_refresh(),
             "command_line": lambda *_: self.open_command_line(),
@@ -374,7 +335,7 @@ class ProjectScreen(KeyedScreen):
         if mode in (Mode.COMMAND, Mode.SEARCH):
             self.close_command_line()
         if mode is Mode.INSERT:
-            self.chat_input.set_insert(False)
+            self.focus_pane(BOARD)
 
     def after_key(self) -> None:
         self.refresh_status_line()
@@ -469,8 +430,7 @@ class ProjectScreen(KeyedScreen):
             self.close_command_line(restore_focus=False)
         # Where the focus is now, not where this event says it went: a command
         # from the `:` line may have focused the chat since the line gave focus back.
-        if self.keys.mode is Mode.INSERT and self.app.focused is not self.chat_input:
-            self.leave_insert()
+        self.sync_typing()
         pane = self.focused_pane()
         if pane is not None and pane != self._pane:
             self._pane = pane
@@ -759,7 +719,7 @@ class ProjectScreen(KeyedScreen):
         if chats.busy:
             self.notify(
                 f"{chats.name.capitalize()} is still answering: "
-                "stop it with Esc in the chat, or wait",
+                "stop it with Ctrl-x in the chat, or wait",
                 severity="warning",
             )
             return
@@ -790,7 +750,7 @@ class ProjectScreen(KeyedScreen):
         if field.text.strip():
             return
         field.text = text
-        field.go(len(field.text))
+        field.move_cursor(field.document.end)
         self.enter_insert()
 
     def open_console(self, arg: str | None) -> bool | None:
@@ -809,7 +769,7 @@ class ProjectScreen(KeyedScreen):
         if chats.busy:
             self.notify(
                 f"{chats.name.capitalize()} is still answering: "
-                "stop it with Esc in the chat, or wait",
+                "stop it with Ctrl-x in the chat, or wait",
                 severity="warning",
             )
             return None
@@ -835,9 +795,7 @@ class ProjectScreen(KeyedScreen):
                 )
         elif isinstance(line, FinalReady):
             # Typing, help or the command line keep the keys: ask once they are done.
-            if self.keys.mode is not Mode.NORMAL or isinstance(
-                self.app.screen, ModalScreen
-            ):
+            if not self.keys_free():
                 self.chats.note("Ready to post: press Ctrl-s in the chat")
             else:
                 self.dispatch(self.commands["post"])
@@ -846,14 +804,31 @@ class ProjectScreen(KeyedScreen):
             if not field.text:
                 field.text = line.text
 
+    def sync_typing(self) -> None:
+        """The keys type into the chat's box exactly while it has the focus."""
+        typing = self.app.focused is self.chat_input
+        if self.keys.mode is Mode.INSERT and not typing:
+            self.leave_insert()
+        elif self.keys.mode is Mode.NORMAL and typing:
+            self.enter_insert()
+
+    def close_question(self) -> None:
+        super().close_question()
+        # The dialog's focus is restored after it goes.
+        self.app.call_later(self.sync_typing)
+
+    def keys_free(self) -> bool:
+        """No help or dialog is open, and no draft is being typed in the chat."""
+        if isinstance(self.app.screen, ModalScreen):
+            return False
+        if self.keys.mode is Mode.INSERT:
+            return not self.chat_input.text
+        return self.keys.mode is Mode.NORMAL
+
     def show_console_question(self) -> bool:
         """Show the next waiting question, unless typing, help or a dialog has the keys."""
         questions = self.chats.questions
-        if (
-            not questions
-            or self.keys.mode is not Mode.NORMAL
-            or isinstance(self.app.screen, ModalScreen)
-        ):
+        if not questions or not self.keys_free():
             return False
         question = questions[0]
         # Answered once shown: no other dialog may show it while this one waits.
@@ -884,16 +859,12 @@ class ProjectScreen(KeyedScreen):
         self.show_workspace(DETAIL)
         self.refresh_status_line()
 
-    def enter_insert(self, edit: Callable[[], None] | None = None) -> None:
-        if edit:
-            edit()
+    def enter_insert(self) -> None:
         self.keys.enter(Mode.INSERT)
-        self.chat_input.set_insert(True)
         self.refresh_status_line()
 
     def leave_insert(self) -> None:
         self.keys.enter(Mode.NORMAL)
-        self.chat_input.set_insert(False)
         self.refresh_status_line()
 
     def send_chat(self) -> None:
@@ -909,7 +880,7 @@ class ProjectScreen(KeyedScreen):
 
     def interrupt_chat(self) -> None:
         if not self.chats.interrupt():
-            self.escape()
+            self.notify("The chat is not answering")
 
     def finalize_chat(self) -> None:
         if self.chats.final_ready:
@@ -933,7 +904,6 @@ class ProjectScreen(KeyedScreen):
         if not reply:
             self.notify("No reply to yank yet")
             return
-        self.chat_input.register = (reply, False)
         self.app.copy_to_clipboard(reply)
         self.notify("Yanked the last reply")
 
@@ -1021,7 +991,7 @@ class ProjectScreen(KeyedScreen):
             self.notify(f"{editor} exited with {code}: the message is unchanged")
             return
         field.text = text.removesuffix("\n")
-        field.go(len(field.text))
+        field.move_cursor(field.document.end)
 
     def highlighted_issue(self) -> Issue | None:
         return self.store.selected_issue

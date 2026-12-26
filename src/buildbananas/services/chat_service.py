@@ -551,7 +551,7 @@ class ChatService:
         if problem or self.session is None:
             return problem or ""
         if self.busy:
-            return "The chat is still answering: wait, or stop it with Esc"
+            return "The chat is still answering: wait, or stop it with Ctrl-x"
         self.finalizing = True
         self.final = None
         what = "summary" if self.stage == "build" else self.stage
@@ -580,7 +580,7 @@ class ChatService:
             raise StepError(problem or "")
         if self.busy:
             raise StepError(
-                "The chat is still answering: wait, or stop it with Esc, "
+                "The chat is still answering: wait, or stop it with Ctrl-x, "
                 "then press s again"
             )
         session, stage = self.session, self.stage

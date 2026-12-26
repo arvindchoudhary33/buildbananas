@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import NamedTuple
 
-from buildbananas.core.commands import GLOBAL, PANES, SEARCH, STANDALONE
+from buildbananas.core.commands import GLOBAL, PANES, PROMPT, SEARCH, STANDALONE
 from buildbananas.ui.keys.tokens import display
 
 COUNT_START = frozenset("123456789")
@@ -102,6 +102,12 @@ class KeyEngine:
             if SEARCH in binding.scopes
             for sequence in binding.sequences
         }
+        self._prompt = {
+            sequence: binding
+            for binding in bindings
+            if PROMPT in binding.scopes
+            for sequence in binding.sequences
+        }
         self.mode = Mode.NORMAL
         self.last = ""
         self._pending: tuple[str, ...] = ()
@@ -128,7 +134,11 @@ class KeyEngine:
             if token == ESCAPE:
                 self.mode = Mode.NORMAL
                 return Consumed()
-            binding = self._search.get((token,)) if self.mode is Mode.SEARCH else None
+            binding = None
+            if self.mode is Mode.SEARCH:
+                binding = self._search.get((token,))
+            elif self.mode is Mode.INSERT:
+                binding = self._prompt.get((token,))
             if binding:
                 self.last = display((token,))
                 return Run(binding.command, None)

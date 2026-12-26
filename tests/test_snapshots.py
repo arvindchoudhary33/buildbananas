@@ -233,7 +233,7 @@ def chat_with_a_reply(app: BuildBananasApp, monkeypatch: pytest.MonkeyPatch):
         await settled(app)(pilot)
         await pilot.press("c")
         await wait_for(pilot, lambda: dock.chat.state == "open")
-        await pilot.press(*"why", "space", *"two", "space", *"files", "escape", "enter")
+        await pilot.press(*"why", "space", *"two", "space", *"files", "enter")
         # The app sends from a worker; the reply waits until the client has the message.
         await wait_for(pilot, lambda: bool(clients[-1].sent))
         clients[-1].push(
@@ -245,7 +245,7 @@ def chat_with_a_reply(app: BuildBananasApp, monkeypatch: pytest.MonkeyPatch):
             result(0.04),
         )
         await wait_for(pilot, lambda: dock.border_subtitle == "ready · $0.04")
-        await pilot.press("i", *"and", "space", *"the", "space", *"store?")
+        await pilot.press(*"and", "space", *"the", "space", *"store?")
         # The picture once the whole reply and the typed text are drawn, not after a guess.
         await wait_for(
             pilot,

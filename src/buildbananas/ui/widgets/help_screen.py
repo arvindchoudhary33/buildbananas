@@ -12,7 +12,14 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
-from buildbananas.core.commands import GLOBAL, PANE_NAMES, PANES, SEARCH, Command
+from buildbananas.core.commands import (
+    GLOBAL,
+    PANE_NAMES,
+    PANES,
+    PROMPT,
+    SEARCH,
+    Command,
+)
 from buildbananas.ui.keys.engine import KeyBinding
 from buildbananas.ui.keys.tokens import display
 
@@ -68,9 +75,8 @@ def _names(command: Command) -> str:
 def _where(scopes: tuple[str, ...]) -> str:
     if GLOBAL in scopes or set(PANES) <= set(scopes):
         return "everywhere"
-    return ", ".join(
-        PANE_NAMES.get(s, "while filtering" if s == SEARCH else s) for s in scopes
-    )
+    typing = {SEARCH: "while filtering", PROMPT: "while typing in the chat"}
+    return ", ".join(PANE_NAMES.get(s, typing.get(s, s)) for s in scopes)
 
 
 def search_sections(sections: Sequence[HelpSection], text: str) -> list[HelpSection]:

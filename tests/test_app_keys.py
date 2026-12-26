@@ -1824,11 +1824,11 @@ async def test_gl_opens_the_log_tab_from_anywhere(make_app) -> None:
     ("pane", "keys", "note"),
     [
         ("detail", ("left_curly_bracket",), "{ works in the task list"),
-        ("board", ("i",), "i works in the chat"),
+        ("board", ("i",), "i does nothing: ? lists every key"),
         ("board", ("Q",), "Q does nothing: ? lists every key"),
         ("detail", ("g", "q"), "gq does nothing: ? lists every key"),
         ("board", ("ctrl+w", "x"), "<C-w>x does nothing: ? lists every key"),
-        ("board", ("ctrl+s",), "<C-s> works in the chat"),
+        ("board", ("ctrl+s",), None),
         ("board", ("pagedown", "left"), None),
     ],
 )

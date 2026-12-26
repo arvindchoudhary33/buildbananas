@@ -88,6 +88,11 @@ async def press_text(pilot, value: str) -> None:
     await pilot.press(*(KEY_NAMES.get(char, char) for char in value))
 
 
+async def send_pressed(pilot, chats: Chats) -> None:
+    await pilot.press("enter")
+    await wait_for(pilot, lambda: bool(chats.client.sent))
+
+
 async def loaded(app: BuildBananasApp, pilot) -> None:
     await wait_for(pilot, lambda: app.project_screen.board.issue is not None)
     await wait_for(pilot, lambda: not any(w.is_running for w in app.workers))
@@ -128,7 +133,7 @@ async def send(pilot, message: str) -> None:
     the client has not had yet, which the real API never does.
     """
     await press_text(pilot, message)
-    await pilot.press("escape", "enter")
+    await pilot.press("enter")
     workers = pilot.app.workers
     await wait_for(
         pilot, lambda: all(w.is_finished for w in workers if w.group == "chat-send")
@@ -172,7 +177,7 @@ async def test_a_turn_streams_into_the_transcript(chat_app, chats: Chats) -> Non
         await send(pilot, "why two files?")
         await wait_for(pilot, lambda: chats.client.sent == ["why two files?"])
         assert dock.input.text == ""
-        assert app.keys.mode is Mode.NORMAL
+        assert app.keys.mode is Mode.INSERT
         assert dock.border_subtitle == "answering · $0.00"
         chats.client.push(
             text("Because **one** "),
@@ -194,17 +199,18 @@ async def test_a_turn_streams_into_the_transcript(chat_app, chats: Chats) -> Non
         )
 
 
-async def test_enter_and_shift_enter_add_lines_in_insert(
-    chat_app, chats: Chats
-) -> None:
+async def test_shift_enter_adds_a_line_and_enter_sends(chat_app, chats: Chats) -> None:
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
-        await press_text(pilot, "one\ntwo")
+        await press_text(pilot, "one")
         await pilot.press("shift+enter")
-        await press_text(pilot, "three")
-        assert dock.input.text == "one\ntwo\nthree"
+        await press_text(pilot, "two")
+        assert dock.input.text == "one\ntwo"
         assert chats.client.sent == []
+        await send_pressed(pilot, chats)
+        assert chats.client.sent == ["one\ntwo"]
+        assert dock.input.text == ""
 
 
 async def test_a_message_mid_turn_shows_where_it_was_sent(
@@ -216,7 +222,6 @@ async def test_a_message_mid_turn_shows_where_it_was_sent(
         await send(pilot, "rename it")
         chats.client.push(text("Renaming"))
         await wait_for(pilot, lambda: len(dock.log.children) == 2)
-        await pilot.press("i")
         await send(pilot, "keep an alias")
         chats.client.push(text("Kept."), result(0.3))
         await wait_for(pilot, lambda: dock.border_subtitle == "ready · $0.30")
@@ -230,14 +235,13 @@ async def test_a_message_mid_turn_shows_where_it_was_sent(
         ]
 
 
-async def test_esc_in_normal_stops_a_running_reply(chat_app, chats: Chats) -> None:
+async def test_ctrl_x_stops_a_running_reply(chat_app, chats: Chats) -> None:
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
-        await pilot.press("ctrl+w", "j", "i")
         await send(pilot, "write it all out")
         await wait_for(pilot, lambda: dock.chat.busy)
-        await pilot.press("escape")
+        await pilot.press("ctrl+x")
         await wait_for(pilot, lambda: chats.client.interrupts == 1)
         assert dock.border_subtitle == "stopping · $0.00"
         chats.client.push(result(0.05, terminal_reason="aborted_streaming"))
@@ -266,7 +270,7 @@ async def test_the_workspace_shows_the_task_or_the_chat(chat_app, chats: Chats) 
         assert dock.display
         await pilot.press("tab")
         assert app.project_screen.detail.display and not dock.display
-        await pilot.press("tab", "q")
+        await pilot.press("ctrl+w", "q")
         await wait_for(pilot, lambda: chats.client.disconnected)
         assert app.project_screen.detail.display and not dock.display
 
@@ -275,10 +279,10 @@ async def test_q_closes_the_chat_and_its_session(chat_app, chats: Chats) -> None
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
-        await pilot.press("escape", "q")
+        await pilot.press("escape", "ctrl+w", "q")
         await wait_for(pilot, lambda: chats.client.disconnected)
         assert not dock.display
-        assert app.project_screen.focused_pane() == "detail"
+        assert app.project_screen.focused_pane() == "board"
         assert app.project_screen.context().chat is None
 
 
@@ -288,7 +292,7 @@ async def test_a_second_q_asks_before_quitting(chat_app, chats: Chats) -> None:
         dock = await opened(app, pilot)
         exits: list[bool] = []
         app.exit = lambda *_, **__: exits.append(True)
-        await pilot.press("escape", "q", "q")
+        await pilot.press("escape", "ctrl+w", "q", "q")
         await wait_for(pilot, lambda: chats.client.disconnected)
         assert not dock.display
         assert app.question is not None
@@ -359,7 +363,7 @@ async def test_a_busy_chat_is_not_replaced(chat_app, chats: Chats) -> None:
         await send(pilot, "think hard")
         await wait_for(pilot, lambda: dock.chat.busy)
         notes = notes_of(app)
-        await pilot.press("ctrl+w", "h", "j", "c")
+        await pilot.press("escape", "ctrl+w", "h", "j", "c")
         assert "still answering" in notes[-1]
         assert dock.chat.identifier == "PRE-336"
 
@@ -367,67 +371,27 @@ async def test_a_busy_chat_is_not_replaced(chat_app, chats: Chats) -> None:
 async def test_tab_out_of_insert_returns_to_normal(chat_app, chats: Chats) -> None:
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
-        dock = await opened(app, pilot)
+        await opened(app, pilot)
         await pilot.press("tab")
         assert app.project_screen.focused_pane() != "chat"
         assert app.keys.mode is Mode.NORMAL
-        assert dock.input.read_only
         await pilot.press("ctrl+w", "j")
         assert app.project_screen.focused_pane() == "chat"
 
 
-async def test_vim_edits_in_normal_mode(chat_app, chats: Chats) -> None:
-    app = chat_app()
-    async with app.run_test(size=(120, 36)) as pilot:
-        dock = await opened(app, pilot)
-        field = dock.input
-        await press_text(pilot, "foo bar baz")
-        await pilot.press("escape", "0", "d", "w")
-        assert field.text == "bar baz"
-        await pilot.press("u")
-        assert field.text == "foo bar baz"
-        await pilot.press("dollar_sign", "b", "c", "w")
-        assert app.keys.mode is Mode.INSERT
-        await press_text(pilot, "qux")
-        await pilot.press("escape")
-        assert field.text == "foo bar qux"
-        await pilot.press("d", "d")
-        assert field.text == ""
-        await pilot.press("p")
-        assert field.text == "\nfoo bar qux"
-        await pilot.press("o")
-        await press_text(pilot, "end")
-        await pilot.press("escape", "2", "w")
-        assert field.cursor_location == (2, 2)
-        await pilot.press("0", "l", "a")
-        await press_text(pilot, "!")
-        assert field.text == "\nfoo bar qux\nen!d"
-
-
-async def test_yy_yanks_the_last_reply(chat_app, chats: Chats) -> None:
-    app = chat_app()
-    async with app.run_test(size=(120, 36)) as pilot:
-        dock = await opened(app, pilot)
-        notes = notes_of(app)
-        await pilot.press("escape", "y", "y")
-        assert notes[-1] == "No reply to yank yet"
-        await pilot.press("i")
-        await send(pilot, "hi")
-        chats.client.push(text("Hello."), result(0.01))
-        await wait_for(pilot, lambda: served(app).chats.last_reply == "Hello.")
-        await pilot.press("y", "y", "p")
-        assert notes[-1] == "Yanked the last reply"
-        assert dock.input.text == "Hello."
-
-
-async def test_the_task_copy_keys_stay_out_of_the_chat(chat_app, chats: Chats) -> None:
+async def test_ctrl_y_yanks_the_last_reply(chat_app, chats: Chats) -> None:
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         await opened(app, pilot)
         notes = notes_of(app)
-        await pilot.press("escape", "y", "i")
-        assert notes[-1] == "yi works in the task list and the workspace"
-        assert app.clipboard == ""
+        await pilot.press("ctrl+y")
+        assert notes[-1] == "No reply to yank yet"
+        await send(pilot, "hi")
+        chats.client.push(text("Hello."), result(0.01))
+        await wait_for(pilot, lambda: served(app).chats.last_reply == "Hello.")
+        await pilot.press("ctrl+y")
+        await wait_for(pilot, lambda: notes[-1] == "Yanked the last reply")
+        assert app.clipboard == "Hello."
 
 
 async def test_ctrl_g_edits_the_message_in_the_editor(
@@ -551,11 +515,9 @@ async def test_quitting_closes_the_session(chat_app, chats: Chats) -> None:
         (("ctrl+w", "h"), "board"),
         (("ctrl+w", "k"), "detail"),
         (("space", "w", "l"), "detail"),
-        (("tab",), "board"),
-        (("shift+tab",), "detail"),
     ],
 )
-async def test_normal_mode_keys_leave_the_chat(
+async def test_keys_after_esc_move_on_from_the_chat(
     chat_app, chats: Chats, keys: tuple[str, ...], pane: str
 ) -> None:
     app = chat_app()
@@ -569,77 +531,13 @@ async def test_normal_mode_keys_leave_the_chat(
         assert app.project_screen.chat_dock.display == (pane == "board")
 
 
-async def test_esc_from_a_zoomed_chat_unzooms_first(chat_app, chats: Chats) -> None:
-    app = chat_app()
-    async with app.run_test(size=(120, 36)) as pilot:
-        await opened(app, pilot)
-        await pilot.press("escape", "ctrl+w", "o")
-        assert app.project_screen.zoomed
-        await pilot.press("escape")
-        assert not app.project_screen.zoomed
-        assert app.project_screen.focused_pane() == "chat"
-
-
-async def test_h_and_l_move_the_cursor_in_the_chat(chat_app, chats: Chats) -> None:
-    app = chat_app()
-    async with app.run_test(size=(120, 36)) as pilot:
-        dock = await opened(app, pilot)
-        await press_text(pilot, "abc")
-        await pilot.press("escape")
-        assert dock.input.cursor_location == (0, 2)
-        await pilot.press("h", "h", "h")
-        assert dock.input.cursor_location == (0, 0)
-        await pilot.press("2", "l")
-        assert dock.input.cursor_location == (0, 2)
-        await pilot.press("l")
-        assert dock.input.cursor_location == (0, 2)
-        assert app.project_screen.focused_pane() == "chat"
-
-
 async def test_ctrl_bracket_is_escape(chat_app, chats: Chats) -> None:
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         await opened(app, pilot)
         await pilot.press("ctrl+left_square_bracket")
         assert app.keys.mode is Mode.NORMAL
-        assert app.project_screen.chat_dock.input.read_only
-        await pilot.press("ctrl+left_square_bracket")
         assert app.project_screen.focused_pane() == "board"
-
-
-async def test_capital_i_and_a_insert_at_the_line_ends(chat_app, chats: Chats) -> None:
-    app = chat_app()
-    async with app.run_test(size=(120, 36)) as pilot:
-        dock = await opened(app, pilot)
-        await press_text(pilot, "  mid")
-        await pilot.press("escape", "I")
-        assert app.keys.mode is Mode.INSERT
-        await press_text(pilot, "<")
-        await pilot.press("escape", "A")
-        await press_text(pilot, ">")
-        assert dock.input.text == "  <mid>"
-
-
-async def test_word_objects_act_on_the_word_under_the_cursor(
-    chat_app, chats: Chats
-) -> None:
-    app = chat_app()
-    async with app.run_test(size=(120, 36)) as pilot:
-        dock = await opened(app, pilot)
-        field = dock.input
-        await press_text(pilot, "fix the old name")
-        await pilot.press("escape", "b", "b", "l", "c", "i", "w")
-        assert app.keys.mode is Mode.INSERT
-        await press_text(pilot, "new")
-        await pilot.press("escape")
-        assert field.text == "fix the new name"
-        await pilot.press("d", "i", "w")
-        assert field.text == "fix the  name"
-        await pilot.press("u", "d", "a", "w")
-        assert field.text == "fix the name"
-        await pilot.press("0", "c", "a", "w")
-        assert field.text == "the name"
-        assert app.keys.mode is Mode.INSERT
 
 
 async def test_a_reopened_chat_shows_its_history_and_total_cost(
@@ -704,7 +602,7 @@ def posts(monkeypatch: pytest.MonkeyPatch) -> Posts:
 
 
 async def finalize(app: BuildBananasApp, pilot, chats: Chats, reply: str) -> None:
-    await pilot.press("escape", "ctrl+s")
+    await pilot.press("ctrl+s")
     await wait_for(pilot, lambda: len(chats.client.sent) == 1)
     chats.client.push(text(reply), result(0.3))
     await wait_for(pilot, lambda: not app.project_screen.chats.busy)
@@ -792,7 +690,6 @@ async def test_a_message_after_the_final_asks_again(
         await finalize(app, pilot, chats, FINAL)
         await confirm_shown(app, pilot)
         await pilot.press("n")
-        await pilot.press("i")
         await send(pilot, "one more thing")
         await wait_for(pilot, lambda: len(chats.client.sent) == 2)
         assert served(app).chats.final is None
@@ -813,7 +710,7 @@ async def test_ctrl_s_waits_for_a_running_reply(
         await send(pilot, "why?")
         await wait_for(pilot, lambda: chats.client.sent == ["why?"])
         await pilot.press("ctrl+s")
-        assert notes[-1] == "The chat is still answering: wait, or stop it with Esc"
+        assert notes[-1] == "The chat is still answering: wait, or stop it with Ctrl-x"
         assert chats.client.sent == ["why?"]
 
 
@@ -832,7 +729,7 @@ async def test_a_stopped_final_turn_is_not_checked(
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
-        await pilot.press("escape", "ctrl+s")
+        await pilot.press("ctrl+s")
         await wait_for(pilot, lambda: len(chats.client.sent) == 1)
         chats.client.push(text(FINAL), result(0.3, terminal_reason="aborted_streaming"))
         await wait_for(pilot, lambda: transcript(dock)[-1] == "chat--notice:Stopped.")
@@ -921,7 +818,7 @@ def edits(monkeypatch: pytest.MonkeyPatch, worktrees: list[str]) -> Edits:
 
 
 async def close_build_chat(app: BuildBananasApp, pilot) -> None:
-    await pilot.press("escape", "q")
+    await pilot.press("escape", "ctrl+w", "q")
     await wait_for(pilot, lambda: not app.project_screen.chats.is_open)
     await app.workers.wait_for_complete()
 
@@ -1047,9 +944,9 @@ async def test_a_final_that_arrives_while_typing_waits_for_ctrl_s(
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         dock = await opened(app, pilot)
-        await pilot.press("escape", "ctrl+s")
+        await pilot.press("ctrl+s")
         await wait_for(pilot, lambda: len(chats.client.sent) == 1)
-        await pilot.press("i", "h", "i")
+        await pilot.press("h", "i")
         chats.client.push(text(FINAL), result(0.3))
         await wait_for(pilot, lambda: served(app).chats.final == FINAL)
         await wait_for(
@@ -1057,7 +954,7 @@ async def test_a_final_that_arrives_while_typing_waits_for_ctrl_s(
         )
         assert app.question is None
         assert dock.input.text == "hi"
-        await pilot.press("escape", "ctrl+s")
+        await pilot.press("ctrl+s")
         await confirm_shown(app, pilot)
         assert len(chats.client.sent) == 1
 
@@ -1234,6 +1131,7 @@ async def test_closing_the_console_says_no_to_waiting_questions(
     app = chat_app()
     async with app.run_test(size=(120, 36)) as pilot:
         await console_opened(app, pilot)
+        await press_text(pilot, "hi")
         verdict = ask_tool(chats, "approve", task="PRE-336")
         await wait_for(pilot, lambda: bool(app.project_screen.chats.questions))
         app.project_screen.close_chat()
@@ -1352,7 +1250,7 @@ async def test_ctrl_s_has_nothing_to_post_in_the_console(
     async with app.run_test(size=(120, 36)) as pilot:
         await console_opened(app, pilot)
         notes = notes_of(app)
-        await pilot.press("escape", "ctrl+s")
+        await pilot.press("ctrl+s")
         assert notes[-1] == "The console has no handoff to post: use c on a task"
         assert chats.client.sent == []
 
@@ -1414,10 +1312,10 @@ async def test_c_on_a_running_task_steers_its_agent(
         assert transcript(dock) == [
             "md:Reading the runner first.",
             "chat--tool:Read runner.py",
-            "chat--notice:The designer reads a message after its current step. X stops it.",
+            "chat--notice:The designer reads a message after its current step. Esc, then X stops it.",
         ]
         await press_text(pilot, "use the cache too")
-        await pilot.press("escape", "enter")
+        await pilot.press("enter")
         await wait_for(
             pilot, lambda: read_steers(state_root(tmp_path), "PRE-364", 0)[0] != []
         )
@@ -1446,9 +1344,8 @@ async def test_c_on_a_running_task_steers_its_agent(
             "The agent is still working and posts its own handoff when it finishes"
         )
         # One the job never forwards, as the agent had already given its last answer.
-        await pilot.press("i")
         await press_text(pilot, "one more thing")
-        await pilot.press("escape", "enter")
+        await pilot.press("enter")
         await wait_for(
             pilot, lambda: len(read_steers(state_root(tmp_path), "PRE-364", 0)[0]) == 2
         )
@@ -1608,7 +1505,7 @@ async def test_closing_the_chat_stops_the_steps(
         await press_s(app, pilot)
         await pilot.press("y")
         await wait_for(pilot, lambda: len(chats.client.sent) == 1)
-        await pilot.press("q")
+        await pilot.press("escape", "ctrl+w", "q")
         await wait_for(pilot, lambda: any(n.startswith("Stopped") for n in notes))
         assert (
             "Stopped at step 1 of 5 (Write the final design): The chat stopped "
