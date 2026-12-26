@@ -69,6 +69,8 @@ CLOSE_GRACE_SECONDS = 10
 
 CHAT_BRIEF = """You are the {role} in a staged workflow. The user wants to talk through the {stage} output of the task below with you: answer their questions and make the changes they ask for. Keep replies short, in markdown. Rewrite the full output only when asked."""
 
+QUESTIONS_BRIEF = """You are the {role} in a staged workflow. The task below has no {stage} output yet, and the user wants to talk it through first. Do not write a {stage} until the user says so. Ask what you need to know to make the problem clear, one or two questions at a time, look at the code where it helps, and point out anything that already exists or conflicts. Once the problem is clear, say so and offer a title and a task description (what it is, why it is needed, what done looks like) for the user to approve. Keep replies short, in markdown."""
+
 BUILD_RULES = """You are in the task's git worktree. Stay inside it. Do not commit, push or switch branches. The user commits."""
 
 CHANGES_SECTION = "Changes from chat"
@@ -604,7 +606,9 @@ def chat_context(
     """What a fresh chat knows: the stage's guide, the task, its current output and
     the comments."""
     role = role_of(issue.stage)
-    parts = [CHAT_BRIEF.format(role=role, stage=issue.stage)]
+    output = latest_handoff(comments, role)
+    brief = CHAT_BRIEF if output or role == "builder" else QUESTIONS_BRIEF
+    parts = [brief.format(role=role, stage=issue.stage)]
     if role == "builder":
         parts.append(BUILD_RULES)
     if section := guide_section(role, guide).strip():
@@ -616,7 +620,6 @@ def chat_context(
     if role == "builder":
         design = latest_handoff(comments, "designer")
         parts.append(f"# Approved design\n\n{design or '(none)'}")
-    output = latest_handoff(comments, role)
     parts.append(f"# Current {issue.stage} output\n\n{output or '(none yet)'}")
     discussion = "\n\n".join(f"{c.author}: {c.body}" for c in comments if c.is_feedback)
     parts.append(f"# Comments, oldest first\n\n{discussion or '(none)'}")

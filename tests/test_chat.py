@@ -522,6 +522,14 @@ async def test_a_task_chat_reads_its_guide_from_the_repo(
     await session.close()
 
 
+def test_a_design_chat_without_output_asks_questions_first() -> None:
+    context = chat_context(issue(1, "Chat", "design"), [])
+    assert "Do not write a design until the user says so" in context
+    with_output = chat_context(issue(1, "Chat", "design"), COMMENTS[:4])
+    assert "talk through the design output" in with_output
+    assert "Do not write a design" not in with_output
+
+
 def test_context_without_output() -> None:
     context = chat_context(issue(1, "Chat", "design"), [])
     assert "# Current design output\n\n(none yet)" in context
