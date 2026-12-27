@@ -126,6 +126,15 @@ def guide_section(role: str, guide: str | None) -> str:
     )
 
 
+def _design_section(design: str | None) -> str:
+    if design:
+        return f"# Approved design\n\n{design}\n\n"
+    return (
+        "# Approved design\n\nThis project has no design stage: the task above is "
+        "the spec. Where this brief says the approved design, read the task.\n\n"
+    )
+
+
 def build_design_prompt(
     issue: Issue, comments: Sequence[Comment], guide: str | None = None
 ) -> str:
@@ -141,7 +150,10 @@ def build_design_prompt(
 
 
 def build_build_prompt(
-    issue: Issue, comments: Sequence[Comment], design: str, guide: str | None = None
+    issue: Issue,
+    comments: Sequence[Comment],
+    design: str | None,
+    guide: str | None = None,
 ) -> str:
     discussion = _discussion(comments)
     return (
@@ -149,8 +161,7 @@ def build_build_prompt(
         f"{guide_section('builder', guide)}"
         f"# Task {issue.identifier}: {issue.title}\n\n"
         f"{issue.description or '(no description)'}\n\n"
-        f"# Approved design\n\n"
-        f"{design}\n\n"
+        f"{_design_section(design)}"
         f"# Comments, oldest first (the latest may be feedback to address)\n\n"
         f"{discussion}"
     )
@@ -159,7 +170,7 @@ def build_build_prompt(
 def build_verify_prompt(
     issue: Issue,
     comments: Sequence[Comment],
-    design: str,
+    design: str | None,
     build: str,
     guide: str | None = None,
 ) -> str:
@@ -169,8 +180,7 @@ def build_verify_prompt(
         f"{guide_section('verifier', guide)}"
         f"# Task {issue.identifier}: {issue.title}\n\n"
         f"{issue.description or '(no description)'}\n\n"
-        f"# Approved design\n\n"
-        f"{design}\n\n"
+        f"{_design_section(design)}"
         f"# Approved build: the builder's summary\n\n"
         f"{build}\n\n"
         f"# Comments, oldest first\n\n"

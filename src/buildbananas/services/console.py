@@ -26,9 +26,12 @@ from claude_agent_sdk.types import McpSdkServerConfig, PermissionResult
 from buildbananas.core.commands import Command, Context
 from buildbananas.core.models import STAGE_PREFIX, Comment, Issue, split_discussion
 from buildbananas.core.workflow import (
+    DEFAULT_GATES,
+    STAGE_NAMES,
     STATUS_ROLES,
     ConfigError,
     Workflow,
+    pipeline_problems,
 )
 from buildbananas.services.config import CONFIG_FILE, config_path, write_config
 from buildbananas.services.guides import (
@@ -57,7 +60,7 @@ CREATE_STAGE_LABELS = "create_stage_labels"
 CREATE_PROJECT = "create_project"
 # What `:setup` puts in the console's input, for the user to change and send.
 SETUP_REQUEST = f"""Set up this project in two steps.
-1. Connect Linear. Find the teams with linear_teams and look at a team with linear_team. Ask me which team and project to use; if I want a new project, create it with create_project. Then propose which of the team's statuses each workflow status maps to: {", ".join(f"{role} ({what})" for role, what in STATUS_ROLES.items())}. Write {CONFIG_FILE} with write_config once I agree. If the team lacks stage labels, offer to create them with create_stage_labels.
+1. Connect Linear. Find the teams with linear_teams and look at a team with linear_team. Ask me which team and project to use; if I want a new project, create it with create_project. Then propose which of the team's statuses each workflow status maps to: {", ".join(f"{role} ({what})" for role, what in STATUS_ROLES.items())}. Also propose the pipeline: which of {", ".join(STAGE_NAMES)} run and which stop for my approval (the default is all three, with my approval after design and verify; a small repo may skip design). Write {CONFIG_FILE} with write_config once I agree. If the team lacks stage labels, offer to create them with create_stage_labels.
 2. Write the guides for the designer, builder and verifier. Read the repository first: its layout, docs, config, conventions and tests. Then show me each guide, and write it with write_guide once I agree.
 - Designer: the folder structure, where things belong, how the project designs code and APIs, and the conventions a design must follow.
 - Builder: how code is written here: patterns, shared utilities to reuse, limits such as file size, naming, comments, and the checks to run before handing off.
@@ -68,10 +71,25 @@ Keep each one short and specific to this repo, with real paths and commands."""
 CLARIFY_REQUEST = """I have an idea for a new task. Before creating anything, talk it through with me: ask what you need to know to make it clear, look at the code where it helps, and point out anything that already exists or conflicts with it. When I say so, propose a title and a description (what it is, why it is needed, what done looks like) and create it with new_task.
 
 My idea: {idea}"""
+WRITE_CONFIG_SCHEMA = {
+    "type": "object",
+    "properties": {
+        **{key: {"type": "string"} for key in ("team", "project", *STATUS_ROLES)},
+        "stages": {
+            "type": "string",
+            "description": "The stages that run, in order; omit for all three",
+        },
+        "gates": {
+            "type": "string",
+            "description": "The stages that stop for approval; the last must be one",
+        },
+    },
+    "required": ["team", "project", *STATUS_ROLES],
+}
 LOG_LINES = 60
 DENIED = "The user said no. Do not try it again unless they ask."
 
-CONSOLE_BRIEF = """You are the console of a staged workflow on the Linear project "{project}": tasks move through design, build and verify, with agents doing each stage and the user approving each step.
+CONSOLE_BRIEF = """You are the console of a staged workflow on the Linear project "{project}": tasks move through {stages}, with agents doing each stage and the user approving {gates}.
 The user asks about the tasks and asks you to act on them. Look with list_tasks, show_task and show_log, and the repository with Read, Grep and Glob. Act with run, stop, approve, reject, comment, new_task and close_task.
 Each role has a guide to this project in {guides}/<role>.md ({roles}), which its agent follows. Read them with Read; write one with write_guide when the user asks.
 {config} sets the Linear team, project and statuses. Look at Linear with linear_teams and linear_team; write the file with write_config, create a project with create_project, and add missing stage labels with create_stage_labels, when the user asks.
@@ -316,8 +334,9 @@ def console_tools(
             f"Write {CONFIG_FILE}: the Linear team and project, and the team's "
             "status for each workflow status ("
             + "; ".join(f"{role}: {what}" for role, what in STATUS_ROLES.items())
-            + ")",
-            {"team": str, "project": str, **dict.fromkeys(STATUS_ROLES, str)},
+            + "), and optionally the pipeline: stages and gates, as comma-separated "
+            f"names from {', '.join(STAGE_NAMES)}",
+            WRITE_CONFIG_SCHEMA,
         )(write_config_tool),
         tool(
             CREATE_STAGE_LABELS,
@@ -409,12 +428,16 @@ def console_tools(
         statuses = ", ".join(
             f"{role} {name}" for role, name in chosen.statuses().items()
         )
-        missing = team.missing_stage_labels()
+        missing = team.missing_stage_labels(chosen.stages)
         parts = [
             f"Write {CONFIG_FILE}? Team {chosen.team}, project {chosen.project}.",
             f"Statuses: {statuses}.",
             "It replaces the one there." if exists else "It is new.",
         ]
+        if (chosen.stages, chosen.gates) != (STAGE_NAMES, DEFAULT_GATES):
+            parts.append(
+                f"Stages: {' → '.join(chosen.stages)}; you approve {', '.join(chosen.gates)}."
+            )
         if missing:
             parts.append(f"{team.name} has no {', '.join(missing)} label yet.")
         parts.append("Restart buildbananas to use it.")
@@ -466,7 +489,17 @@ def _chosen(args: Mapping[str, Any]) -> Workflow:
     }
     if missing := [key for key, name in names.items() if not name]:
         raise ConfigError(f"write_config needs {', '.join(missing)}")
-    return Workflow(**names)
+    pipeline = {
+        key: tuple(part.strip() for part in str(args[key]).split(",") if part.strip())
+        for key in ("stages", "gates")
+        if args.get(key)
+    }
+    if "stages" in pipeline and "gates" not in pipeline:
+        raise ConfigError("write_config needs gates when it changes the stages")
+    chosen = Workflow(**names, **pipeline)
+    if problems := pipeline_problems(chosen.stages, chosen.gates):
+        raise ConfigError(f"Pipeline: {problems[0]}")
+    return chosen
 
 
 def _team_and_project(args: Mapping[str, Any]) -> tuple[str, str]:
@@ -513,9 +546,17 @@ def _missing(identifier: object) -> ToolResult:
     return _error(_missing_text(identifier))
 
 
-def console_context(project: str) -> str:
+def console_context(
+    project: str,
+    stages: tuple[str, ...] = STAGE_NAMES,
+    gates: tuple[str, ...] = DEFAULT_GATES,
+) -> str:
     return CONSOLE_BRIEF.format(
         project=project,
+        stages=", ".join(stages),
+        gates="each step"
+        if gates == stages
+        else f"the step after {' and '.join(gates)}",
         guides=GUIDES_FOLDER,
         roles=", ".join(GUIDE_ROLES),
         config=CONFIG_FILE,

@@ -18,7 +18,7 @@ from sdk_fakes import FakeClient, result, text, tool, usage
 from textual.widgets import Markdown, Static
 
 from buildbananas.core.build_report import tree_of
-from buildbananas.core.models import STAGES, Comment, Issue
+from buildbananas.core.models import Comment, Issue
 from buildbananas.core.workflow import Workflow
 from buildbananas.services import chat as chat_module
 from buildbananas.services import chat_service as chat_service_module
@@ -1414,7 +1414,7 @@ def steps(monkeypatch: pytest.MonkeyPatch, posts: Posts) -> Steps:
 
     async def approve(api_key: str, workflow: Workflow, issue: Issue) -> str:
         steps.approved.append(issue.identifier)
-        next_stage = STAGES[STAGES.index(issue.stage) + 1]
+        next_stage = Workflow().next_stage(issue.stage)
         steps.move(
             issue.identifier,
             status="In Progress",

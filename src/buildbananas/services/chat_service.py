@@ -418,7 +418,7 @@ class ChatService:
         try:
             session = await open_console(
                 self.tasks.jobs_root,
-                self.tasks.workflow.project,
+                self.tasks.workflow,
                 repo,
                 tools,
                 partial(self.deliver, generation),

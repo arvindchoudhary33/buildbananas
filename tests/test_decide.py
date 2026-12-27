@@ -289,3 +289,24 @@ def test_a_failed_verification_says_why() -> None:
         "error",
         more="M app.py",
     )
+
+
+def test_the_actions_at_a_gate_follow_the_pipeline() -> None:
+    small = Workflow(team="Pre", stages=("build", "verify"), gates=("verify",))
+    gated = Workflow(team="Pre", stages=("build", "verify"), gates=("build", "verify"))
+    build = issue(6, "Make", "build", "In Review", "started")
+    verify = issue(6, "Check", "verify", "In Review", "started")
+    assert card(verify, small, None, []).actions[1] == (
+        "reject",
+        "send back to build with a note",
+    )
+    assert card(verify, gated, None, []).actions[1] == (
+        "reject",
+        "send back with a note",
+    )
+    assert card(build, gated, None, []).actions[0] == ("approve", "approve → verify")
+    design = issue(6, "Plan", "design", "In Review", "started")
+    assert [a[0] for a in card(design, small, None, []).actions] == [
+        "reject",
+        "chat",
+    ]

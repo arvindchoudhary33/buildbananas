@@ -19,12 +19,10 @@ from buildbananas.core.build_report import (
 from buildbananas.core.commands import has_stage_chat
 from buildbananas.core.jobs import DIED, Job, context_text, duration
 from buildbananas.core.models import (
-    STAGES,
     Comment,
     Issue,
     handoff_tag,
     role_of,
-    sent_back_to,
 )
 from buildbananas.core.workflow import Workflow
 from buildbananas.services.runner import DESIGN_SECTIONS
@@ -122,7 +120,7 @@ def card(
         return Card(issue.status, "muted", text=first_paragraph(issue.description))
     if issue.status == workflow.gate:
         return gate_card(issue, workflow, comments, problem)
-    return ready_card(issue)
+    return ready_card(issue, workflow)
 
 
 def job_card(job: Job, now: float) -> Card:
@@ -247,14 +245,14 @@ def gate_card(
 
 def gate_actions(issue: Issue, workflow: Workflow) -> tuple[tuple[str, str], ...]:
     stage = issue.stage
-    position = STAGES.index(stage) + 1 if stage in STAGES else 0
-    if position == len(STAGES):
+    next_stage = workflow.next_stage(stage)
+    if next_stage is not None:
+        actions = [("approve", f"approve → {next_stage}")]
+    elif stage in workflow.stages:
         actions = [("approve", f"approve → {workflow.done}")]
-    elif position:
-        actions = [("approve", f"approve → {STAGES[position]}")]
     else:
         actions = []
-    back = sent_back_to(stage)
+    back = workflow.sent_back_to(stage)
     to = "" if back == stage else f" to {back}"
     actions.append(("reject", f"send back{to} with a note"))
     if has_stage_chat(issue):
@@ -364,7 +362,7 @@ def verify_parts(handoff: str) -> tuple[tuple[Signal, ...], tuple[Section, ...]]
     return (verdict, *checks), tuple(sections)
 
 
-def ready_card(issue: Issue) -> Card:
+def ready_card(issue: Issue, workflow: Workflow) -> Card:
     stage = issue.stage
     signals = [
         Signal(f"! blocked by {', '.join(issue.blockers)}", "review")
@@ -372,7 +370,7 @@ def ready_card(issue: Issue) -> Card:
         else Signal("✓ nothing blocking", "work")
     ]
     actions: tuple[tuple[str, str], ...] = ()
-    if stage in STAGES:
+    if stage in workflow.stages:
         run = ("run", f"run the {role_of(stage)}")
         actions = (run, ("chat", "chat")) if has_stage_chat(issue) else (run,)
     else:

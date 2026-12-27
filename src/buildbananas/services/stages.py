@@ -15,7 +15,6 @@ from buildbananas.core.models import (
     Issue,
     latest_handoff,
     role_of,
-    runs_on,
 )
 from buildbananas.core.workflow import Workflow
 from buildbananas.services.guides import read_guide
@@ -71,7 +70,7 @@ async def run_stage(
     inbox = inboxes() if inboxes else None
     result = await stage(api_key, workflow, repo, issue, load_comments, on_event, inbox)
     role = role_of(issue.stage)
-    next_stage = runs_on(issue.stage)
+    next_stage = workflow.runs_on(issue.stage)
     if next_stage is None:
         await finish_stage(api_key, workflow, issue, role, result.text)
         return result
@@ -133,7 +132,7 @@ async def build_stage(
 ) -> AgentResult:
     comments = await load_comments(issue)
     design = latest_handoff(comments, "designer")
-    if not design:
+    if not design and "design" in workflow.stages:
         raise LinearError(f"{issue.identifier} has no design comment to build from")
     feedback = [c for c in comments if c.is_feedback]
     # From the repo, not the worktree: your latest guide, committed or not.
@@ -162,8 +161,10 @@ async def verify_stage(
     comments = await load_comments(issue)
     design = latest_handoff(comments, "designer")
     build = latest_handoff(comments, "builder")
-    if not design or not build:
-        raise LinearError(f"{issue.identifier} has no design and build to verify")
+    needs_design = "design" in workflow.stages
+    if (needs_design and not design) or not build:
+        what = "design and build" if needs_design else "build"
+        raise LinearError(f"{issue.identifier} has no {what} to verify")
     await check_handoff(repo, issue.identifier, build, BUILD_CHANGED)
     approved = tree_of(build)
     assert approved is not None

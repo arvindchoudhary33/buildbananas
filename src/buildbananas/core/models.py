@@ -4,12 +4,7 @@ from dataclasses import dataclass
 from buildbananas.core.workflow import Workflow
 
 STAGE_PREFIX = "stage: "
-STAGES = ("design", "build", "verify")
 ROLES = {"design": "designer", "build": "builder", "verify": "verifier"}
-# Sending a verification back reworks the build it checked.
-SENT_BACK_TO = {"verify": "build"}
-# A stage that needs no review of its own: its job runs the next stage straight away.
-RUNS_ON = {"build": "verify"}
 CLOSED_STATUS_TYPES = ("completed", "canceled")
 HANDOFF_PREFIX = "**["
 # The agents whose comments are a stage's handoff; other tagged comments are feedback.
@@ -89,14 +84,6 @@ def role_of(stage: str) -> str:
     return ROLES.get(stage, "designer")
 
 
-def sent_back_to(stage: str) -> str:
-    return SENT_BACK_TO.get(stage, stage)
-
-
-def runs_on(stage: str) -> str | None:
-    return RUNS_ON.get(stage)
-
-
 def handoff_tag(role: str) -> str:
     return f"{HANDOFF_PREFIX}{role}]**"
 
@@ -112,8 +99,12 @@ def latest_handoff(comments: Sequence[Comment], role: str) -> str | None:
 def gate_problem(issue: Issue, workflow: Workflow) -> str | None:
     if issue.status != workflow.gate:
         return f"{issue.identifier} is not waiting at a gate ({issue.status})"
-    if issue.stage not in STAGES:
+    if issue.stage not in ROLES:
         return f"{issue.identifier} has no stage label"
+    if issue.stage not in workflow.stages:
+        return (
+            f"{issue.identifier} is in {issue.stage}, which this project does not run"
+        )
     return None
 
 

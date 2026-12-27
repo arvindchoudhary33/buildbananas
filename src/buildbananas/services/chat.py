@@ -26,6 +26,7 @@ from claude_agent_sdk.types import McpSdkServerConfig, StreamEvent, SystemPrompt
 from buildbananas.core.jobs import HANDOFF_TOKENS, JobState, context_text
 from buildbananas.core.models import Comment, Issue, latest_handoff, role_of
 from buildbananas.core.stream import BUDGET_SUBTYPE, context_size, tool_summary
+from buildbananas.core.workflow import Workflow
 from buildbananas.hooks import compaction_settings
 from buildbananas.services.console import (
     FILE_TOOLS,
@@ -671,7 +672,7 @@ async def open_task_chat(
 
 async def open_console(
     root: Path,
-    project: str,
+    workflow: Workflow,
     repo: str,
     tools: ConsoleTools,
     on_event: OnChatEvent,
@@ -680,6 +681,7 @@ async def open_console(
     client_factory: ClientFactory = ClaudeSDKClient,
 ) -> ChatSession:
     """Open the project's console: its last session, or a new one when `fresh`."""
+    project = workflow.project
     path = console_path(root, project)
     if fresh:
         try:
@@ -693,8 +695,10 @@ async def open_console(
         allowed=(),
         budget_usd=budget_usd or float(MAX_BUDGET_USD),
         resume=start.resume,
-        context=None if start.resume else console_context(project),
-        fresh_context=console_context(project),
+        context=None
+        if start.resume
+        else console_context(project, workflow.stages, workflow.gates),
+        fresh_context=console_context(project, workflow.stages, workflow.gates),
         baseline_usd=start.baseline_usd,
         spent_usd=start.spent_usd,
         mcp_servers={SERVER: tools.server},

@@ -6,12 +6,14 @@ from buildbananas.core.commands import (
     Command,
     CommandLineError,
     Context,
+    gate_steps,
     has_stage_chat,
     registry_problems,
     resolve,
     run_steps,
 )
 from buildbananas.core.models import Issue
+from buildbananas.core.workflow import Workflow
 
 COMMAND_BY_ID = {command.id: command for command in COMMANDS}
 
@@ -319,3 +321,51 @@ def test_chat_window_commands_need_an_open_chat() -> None:
         available = COMMAND_BY_ID[command].available
         assert "No chat is open" in (available(Context()) or "")
         assert available(Context(chat="PRE-1")) is None
+
+
+SKIP_DESIGN = Workflow(team="Pre", stages=("build", "verify"), gates=("verify",))
+GATED_BUILD = Workflow(
+    team="Pre", stages=("build", "verify"), gates=("build", "verify")
+)
+
+
+def test_a_pipeline_that_skips_a_stage_refuses_a_task_left_in_it(tmp_path) -> None:
+    run = COMMAND_BY_ID["run"].available
+    ctx = Context(issue(stage="design"), str(tmp_path), {}, workflow=SKIP_DESIGN)
+    assert run(ctx) == "PRE-1 is in design, which this project does not run"
+    ctx = Context(issue(stage="build"), str(tmp_path), {}, workflow=SKIP_DESIGN)
+    assert run(ctx) is None
+
+
+def test_a_new_task_starts_in_the_pipelines_first_stage() -> None:
+    confirm = COMMAND_BY_ID["new_task"].confirm
+    assert confirm(Context(workflow=SKIP_DESIGN), "Fix it") == (
+        'New build task, Todo: "Fix it"?'
+    )
+    assert confirm(Context(), "Fix it") == 'New design task, Todo: "Fix it"?'
+
+
+def test_the_steps_at_a_gate_follow_the_pipeline() -> None:
+    assert gate_steps(Workflow(), "design") is not None
+    assert [step.text for step in gate_steps(Workflow(), "build")] == [
+        "Approve: build → verify, with its worktree checked",
+        "Start the verifier",
+    ]
+    assert [step.text for step in gate_steps(GATED_BUILD, "build")] == [
+        "Approve: build → verify, with its worktree checked",
+        "Start the verifier",
+    ]
+    assert gate_steps(SKIP_DESIGN, "verify") is None
+    assert gate_steps(Workflow(), "verify") is None
+
+
+def test_approving_the_last_stage_says_done_and_an_earlier_one_says_the_next() -> None:
+    confirm = COMMAND_BY_ID["approve"].confirm
+    at_gate = issue("In Review", "build")
+    assert confirm(Context(at_gate, workflow=GATED_BUILD), None) == (
+        "Approve PRE-1: build → verify, status In Progress?"
+    )
+    last = issue("In Review", "verify")
+    assert confirm(Context(last, workflow=GATED_BUILD), None) == (
+        "Approve PRE-1: verify → Done?"
+    )

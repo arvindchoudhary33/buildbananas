@@ -117,3 +117,8 @@ def test_an_issue_without_its_labels_is_refused() -> None:
     data["labels"] = "stage:build"
     with pytest.raises(WireError, match="labels is not a list"):
         wire.issue_from(data)
+
+
+def test_a_custom_pipeline_comes_back_from_a_snapshot() -> None:
+    workflow = Workflow(team="Pre", stages=("build", "verify"), gates=("verify",))
+    assert wire.workflow_from(sent(asdict(workflow))) == workflow

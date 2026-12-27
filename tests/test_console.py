@@ -460,6 +460,54 @@ async def test_write_config_asks_then_writes_the_file(
     assert "It replaces the one there." in host.asked[-1][1]
 
 
+async def test_write_config_can_choose_the_pipeline(
+    console: ConsoleTools, host: Host, linear: list[str]
+) -> None:
+    chosen = {**CONFIG, "stages": "build, verify", "gates": "verify"}
+    verdict = await console.can_use_tool("mcp__console__write_config", chosen, ASK)
+    assert isinstance(verdict, PermissionResultAllow)
+    assert "Stages: build → verify; you approve verify." in host.asked[-1][1]
+
+    _text, error = await call(console, "write_config", **chosen)
+
+    assert not error
+    assert read_workflow(host.repo) == Workflow(
+        **CONFIG, stages=("build", "verify"), gates=("verify",)
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"stages": "build,verify"}, "Not written: write_config needs gates"),
+        (
+            {"stages": "verify,build", "gates": "build"},
+            "Not written: Pipeline: stages must be in the order",
+        ),
+        (
+            {"stages": "build", "gates": "design"},
+            "Not written: Pipeline: gates lists design, which does not run",
+        ),
+    ],
+)
+async def test_write_config_refuses_a_broken_pipeline(
+    console: ConsoleTools, host: Host, linear: list[str], change: dict, message: str
+) -> None:
+    verdict = await console.can_use_tool(
+        "mcp__console__write_config", {**CONFIG, **change}, ASK
+    )
+    assert isinstance(verdict, PermissionResultDeny)
+    assert message in verdict.message
+    assert host.asked == []
+
+
+def test_the_console_brief_names_the_projects_stages() -> None:
+    brief = console_context("Payments", ("build", "verify"), ("verify",))
+    assert "tasks move through build, verify" in brief
+    assert "the user approving the step after verify" in brief
+    assert "tasks move through design, build, verify" in console_context("Payments")
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [

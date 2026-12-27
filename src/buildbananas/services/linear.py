@@ -8,14 +8,12 @@ from buildbananas.core.models import (
     CLOSED_STATUS_TYPES,
     OPERATOR_TAG,
     STAGE_PREFIX,
-    STAGES,
     Comment,
     Issue,
     gate_problem,
     handoff_tag,
-    sent_back_to,
 )
-from buildbananas.core.workflow import Workflow, status_problems
+from buildbananas.core.workflow import STAGE_NAMES, Workflow, status_problems
 
 API_URL = "https://api.linear.app/graphql"
 
@@ -221,11 +219,10 @@ async def approve(api_key: str, workflow: Workflow, issue: Issue) -> str:
     Returns the stage it moved to, or the done status.
     """
     check_gate(issue, workflow)
-    position = STAGES.index(issue.stage) + 1
-    if position == len(STAGES):
+    next_stage = workflow.next_stage(issue.stage)
+    if next_stage is None:
         await set_status(api_key, issue, workflow.done)
         return workflow.done
-    next_stage = STAGES[position]
     update = await _move_to(api_key, workflow, issue, next_stage)
     await _update(api_key, issue, update)
     return next_stage
@@ -234,7 +231,7 @@ async def approve(api_key: str, workflow: Workflow, issue: Issue) -> str:
 async def reject(api_key: str, workflow: Workflow, issue: Issue, comment: str) -> str:
     """Send the task back with `comment`; returns the stage it went back to."""
     check_gate(issue, workflow)
-    back = sent_back_to(issue.stage)
+    back = workflow.sent_back_to(issue.stage)
     # Before the comment, so a missing status or label writes nothing.
     update = await _move_to(api_key, workflow, issue, back)
     posted = await graphql(
@@ -337,7 +334,7 @@ async def create_issue(
     team = teams[0]
     states = {node["name"]: node["id"] for node in team["states"]["nodes"]}
     labels = {node["name"]: node["id"] for node in team["labels"]["nodes"]}
-    stage_label = STAGE_PREFIX + STAGES[0]
+    stage_label = STAGE_PREFIX + workflow.first_stage()
     missing = [
         name
         for name, found in ((workflow.new, states), (stage_label, labels))
@@ -490,10 +487,10 @@ class Team:
     projects: tuple[str, ...]
     more_projects: bool
 
-    def missing_stage_labels(self) -> list[str]:
+    def missing_stage_labels(self, stages: tuple[str, ...] = STAGE_NAMES) -> list[str]:
         return [
             STAGE_PREFIX + stage
-            for stage in STAGES
+            for stage in stages
             if STAGE_PREFIX + stage not in self.labels
         ]
 

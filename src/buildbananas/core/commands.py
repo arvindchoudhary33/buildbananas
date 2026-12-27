@@ -8,11 +8,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from buildbananas.core.models import (
-    STAGES,
+    ROLES,
     Issue,
     gate_problem,
     role_of,
-    sent_back_to,
 )
 from buildbananas.core.workflow import Workflow
 
@@ -123,16 +122,21 @@ def _can_run(ctx: Context) -> str | None:
         return f"{issue.identifier} already has an agent ({ctx.jobs[issue.identifier]})"
     if problem := _repo_problem(ctx):
         return problem
-    if issue.stage not in STAGES:
+    if issue.stage not in ROLES:
         return f"{issue.identifier} has no stage label"
+    if issue.stage not in ctx.workflow.stages:
+        return (
+            f"{issue.identifier} is in {issue.stage}, which this project does not run"
+        )
     if issue.identifier == ctx.chat:
         return None
-    if issue.status == ctx.workflow.gate and issue.stage in GATE_STEPS:
+    if issue.status == ctx.workflow.gate and gate_steps(ctx.workflow, issue.stage):
         return None
     if issue.status == ctx.workflow.gate:
+        back = ctx.workflow.sent_back_to(issue.stage)
         return (
-            f"The verification of {issue.identifier} is {ctx.workflow.gate}: approve it "
-            f"with a ({ctx.workflow.done}), or send it back to build with x"
+            f"The {_noun(issue.stage)} of {issue.identifier} is {ctx.workflow.gate}: "
+            f"approve it with a ({ctx.workflow.done}), or send it back to {back} with x"
         )
     if issue.status not in (ctx.workflow.new, ctx.workflow.working):
         return f"{issue.identifier} is {issue.status}: approve or reject it first"
@@ -140,21 +144,29 @@ def _can_run(ctx: Context) -> str | None:
 
 
 FINAL_NAMES = {"design": "design", "build": "build summary"}
-APPROVE_DESIGN = Step("approve", "Approve: design → build", "approved the design")
 CLOSE_CHAT = Step("close_chat", "Close the chat", "closed the chat")
-START_BUILDER = Step("start", "Start the builder", "started the builder")
-# What `s` does on a task waiting at a gate it can pass: approve, then run the next agent.
-GATE_STEPS = {
-    "design": (APPROVE_DESIGN, START_BUILDER),
-    "build": (
+
+
+def _noun(stage: str) -> str:
+    return {"verify": "verification"}.get(stage, stage)
+
+
+def gate_steps(workflow: Workflow, stage: str) -> tuple[Step, Step] | None:
+    """What `s` does on a task waiting at a gate it can pass: approve, then run the
+    next agent. None at the last stage, which only `a` approves."""
+    next_stage = workflow.next_stage(stage)
+    if next_stage is None:
+        return None
+    checked = ", with its worktree checked" if stage == "build" else ""
+    role = role_of(next_stage)
+    return (
         Step(
             "approve",
-            "Approve: build → verify, with its worktree checked",
-            "approved the build",
+            f"Approve: {stage} → {next_stage}{checked}",
+            f"approved the {_noun(stage)}",
         ),
-        Step("start", "Start the verifier", "started the verifier"),
-    ),
-}
+        Step("start", f"Start the {role}", f"started the {role}"),
+    )
 
 
 def run_steps(ctx: Context) -> tuple[Step, ...]:
@@ -167,7 +179,9 @@ def run_steps(ctx: Context) -> tuple[Step, ...]:
     start = Step("start", f"Start the {role}", f"started the {role}")
     if issue.identifier != ctx.chat:
         if issue.status == ctx.workflow.gate:
-            return GATE_STEPS[issue.stage]
+            steps = gate_steps(ctx.workflow, issue.stage)
+            assert steps is not None
+            return steps
         return (start,)
     write = Step(
         "write",
@@ -180,7 +194,10 @@ def run_steps(ctx: Context) -> tuple[Step, ...]:
         f"posted the {role} handoff",
     )
     written = () if ctx.final_stage == issue.stage else (write,)
-    approve, start_next = GATE_STEPS[issue.stage]
+    steps = gate_steps(ctx.workflow, issue.stage)
+    if steps is None:
+        return (*written, post, CLOSE_CHAT)
+    approve, start_next = steps
     return (*written, post, approve, CLOSE_CHAT, start_next)
 
 
@@ -269,7 +286,9 @@ def _confirm_run(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
     steps = run_steps(ctx)
     if len(steps) > 1:
-        then = "the build" if issue.stage == "design" else "its verification"
+        then = {"build": "the build"}.get(
+            ctx.workflow.next_stage(issue.stage) or "", "its verification"
+        )
         verb = "Approve" if issue.identifier != ctx.chat else "Finish"
         question = f"{verb} the {issue.stage} of {issue.identifier} and start {then}?"
         return numbered(question, tuple(step.text for step in steps))
@@ -291,9 +310,9 @@ def _confirm_cancel(ctx: Context, _: str | None) -> str:
 
 def _confirm_approve(ctx: Context, _: str | None) -> str:
     issue = _selected(ctx)
-    if issue.stage == STAGES[-1]:
+    next_stage = ctx.workflow.next_stage(issue.stage)
+    if next_stage is None:
         return f"Approve {issue.identifier}: {issue.stage} → {ctx.workflow.done}?"
-    next_stage = STAGES[STAGES.index(issue.stage) + 1]
     return (
         f"Approve {issue.identifier}: {issue.stage} → {next_stage}, "
         f"status {ctx.workflow.working}?"
@@ -302,7 +321,7 @@ def _confirm_approve(ctx: Context, _: str | None) -> str:
 
 def _confirm_reject(ctx: Context, note: str | None) -> str:
     issue = _selected(ctx)
-    start = f"Send {issue.identifier} back to {sent_back_to(issue.stage)}"
+    start = f"Send {issue.identifier} back to {ctx.workflow.sent_back_to(issue.stage)}"
     return f"{start} with this note:" if note is None else f'{start} with "{note}"?'
 
 
@@ -313,7 +332,7 @@ def _confirm_comment(ctx: Context, text: str | None) -> str:
 
 
 def _confirm_new(ctx: Context, title: str | None) -> str:
-    start = f"New {STAGES[0]} task, {ctx.workflow.new}"
+    start = f"New {ctx.workflow.first_stage()} task, {ctx.workflow.new}"
     return f"{start}, titled:" if title is None else f'{start}: "{title}"?'
 
 

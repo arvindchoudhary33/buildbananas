@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from buildbananas.core.jobs import DIED, Job, stop_note, superseded
-from buildbananas.core.models import STAGES, Comment, Issue, latest_handoff, role_of
+from buildbananas.core.models import Comment, Issue, latest_handoff, role_of
 from buildbananas.core.workflow import Workflow
 from buildbananas.services.jobs import (
     JobControlError,
@@ -217,7 +217,11 @@ class TaskService:
         if issue is None:
             raise StepError(f"{identifier} is no longer on the board")
         await self.approve(issue)
-        next_stage = STAGES[STAGES.index(issue.stage) + 1]
+        next_stage = self.workflow.next_stage(issue.stage)
+        if next_stage is None:
+            raise StepError(
+                f"{issue.stage} is the last stage: there is nothing to start"
+            )
         moved = self.store.issues.get(identifier)
         if moved is None or moved.stage != next_stage:
             raise StepError(
@@ -340,7 +344,7 @@ class TaskService:
         for identifier, job in jobs.items():
             if identifier in self.stopping:
                 continue
-            if not superseded(job, self.store.issues.get(identifier)):
+            if not superseded(job, self.store.issues.get(identifier), self.workflow):
                 continue
             # The board refreshes only after your own actions, so a task changed
             # elsewhere looks moved on: ask Linear before stopping its job.
@@ -348,7 +352,7 @@ class TaskService:
                 issue = await fetch_issue(self.api_key, identifier)
             except LinearError:
                 continue
-            if reason := superseded(job, issue):
+            if reason := superseded(job, issue, self.workflow):
                 await self.stop_and_tell(identifier, reason)
             else:
                 self.refresh()

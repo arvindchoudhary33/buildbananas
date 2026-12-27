@@ -542,3 +542,50 @@ async def test_a_rejected_project_says_so(monkeypatch: pytest.MonkeyPatch) -> No
         linear.LinearError, match=r"^Linear rejected the project Checkout$"
     ):
         await linear.create_project("key", "Platform", "Checkout")
+
+
+SKIP_DESIGN = Workflow(team="Pre", stages=("build", "verify"), gates=("verify",))
+GATED_BUILD = Workflow(
+    team="Pre", stages=("build", "verify"), gates=("build", "verify")
+)
+
+
+async def test_a_task_starts_at_the_pipelines_first_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_create(monkeypatch, project_refs(labels=("stage: build",)))
+
+    await linear.create_issue("key", SKIP_DESIGN, "Fix it")
+
+    assert sent[1]["input"]["labelIds"] == ["id-stage: build"]
+
+
+async def test_approving_a_gated_build_moves_it_to_verify_and_a_gated_verify_to_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_writes(monkeypatch, team_refs())
+    build = issue(1, "Task", "build", "In Review", "started")
+    assert await linear.approve("key", GATED_BUILD, build) == "verify"
+    verify = issue(1, "Task", "verify", "In Review", "started")
+    assert await linear.approve("key", GATED_BUILD, verify) == "Done"
+    assert sent[-1]["input"] == {"stateId": "Done"}
+
+
+async def test_a_gated_build_before_the_verification_is_not_sent_back_a_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = serve_writes(monkeypatch, team_refs())
+    verify = issue(1, "Task", "verify", "In Review", "started")
+
+    assert await linear.reject("key", GATED_BUILD, verify, "No") == "verify"
+    assert sent[2]["input"] == {"stateId": "In Progress"}
+
+
+async def test_a_task_in_a_stage_the_pipeline_skips_cannot_be_approved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve_writes(monkeypatch, team_refs())
+    design = issue(1, "Task", "design", "In Review", "started")
+
+    with pytest.raises(linear.LinearError, match="does not run"):
+        await linear.approve("key", SKIP_DESIGN, design)

@@ -144,6 +144,66 @@ async def test_the_verifier_needs_a_design_and_a_build(
     assert runs == []
 
 
+SKIP_DESIGN = Workflow(team="Pre", stages=("build", "verify"), gates=("verify",))
+
+
+async def test_a_pipeline_without_design_verifies_a_build_from_the_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, comments = await built(tmp_path)
+    runs, _ = fake_verifier(monkeypatch, "Checked it.\nVERDICT: pass")
+
+    async def load(_: Issue) -> list[Comment]:
+        return comments[1:2]
+
+    await stages.verify_stage("key", SKIP_DESIGN, str(repo), VERIFY, load)
+
+    prompt = runs[0][1]
+    assert "This project has no design stage: the task above is the spec." in prompt
+    assert "A screen." not in prompt
+
+
+async def test_a_pipeline_without_design_still_needs_a_build_to_verify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, _ = await built(tmp_path)
+    runs, _ = fake_verifier(monkeypatch, "VERDICT: pass")
+
+    async def load(_: Issue) -> list[Comment]:
+        return []
+
+    with pytest.raises(LinearError, match="has no build to verify"):
+        await stages.verify_stage("key", SKIP_DESIGN, str(repo), VERIFY, load)
+    assert runs == []
+
+
+async def test_a_builder_without_a_design_stage_builds_from_the_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, _ = await built(tmp_path)
+    prompts: list[str] = []
+
+    async def run_build(worktree, prompt, on_event, inbox, identifier) -> AgentResult:
+        prompts.append(prompt)
+        return AgentResult("Built it.\nCOMMIT: feat: setup", 1.0)
+
+    async def set_status(api_key: str, task: Issue, status: str) -> None:
+        pass
+
+    async def load(_: Issue) -> list[Comment]:
+        return []
+
+    monkeypatch.setattr(stages, "run_build", run_build)
+    monkeypatch.setattr(stages, "set_status", set_status)
+    build = issue(1, "Add a setup screen", "build", "Todo", "unstarted")
+
+    await stages.build_stage("key", SKIP_DESIGN, str(repo), build, load)
+    assert "has no design stage" in prompts[0]
+
+    with pytest.raises(LinearError, match="has no design comment to build from"):
+        await stages.build_stage("key", Workflow(), str(repo), build, load)
+
+
 async def test_run_stage_posts_the_verifier_handoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -228,6 +288,40 @@ async def test_a_build_runs_on_into_its_verification(
     assert result.cost_usd == 1.5
 
 
+async def test_a_gated_build_stops_for_review_instead_of_running_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _worktree, comments = await built(tmp_path)
+    posted: list[tuple[str, str]] = []
+    handed: list[str] = []
+    nexts: list[str] = []
+
+    async def run_build(worktree, prompt, on_event, inbox, identifier) -> AgentResult:
+        await asyncio.to_thread((Path(worktree) / "app.py").write_text, "v2\n")
+        return AgentResult("Built it.\nCOMMIT: feat: setup", 1.0)
+
+    async def hand_on(*args) -> None:
+        handed.append("handed on")
+
+    async def finish_stage(
+        api_key: str, workflow: Workflow, task: Issue, role: str, text: str
+    ) -> None:
+        posted.append((task.stage, role))
+
+    async def load(_: Issue) -> list[Comment]:
+        return list(comments[:1])
+
+    monkeypatch.setattr(stages, "run_build", run_build)
+    monkeypatch.setattr(stages, "hand_on", hand_on)
+    monkeypatch.setattr(stages, "finish_stage", finish_stage)
+    gated = Workflow(team="Pre", stages=("build", "verify"), gates=("build", "verify"))
+    build = issue(1, "Add a setup screen", "build", "In Progress", "started")
+
+    await stages.run_stage("key", gated, str(repo), build, load, on_next=nexts.append)
+
+    assert (posted, handed, nexts) == ([("build", "builder")], [], [])
+
+
 async def test_a_design_stops_for_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -275,7 +369,7 @@ def test_a_job_handing_on_is_not_superseded(
 ) -> None:
     running = job("PRE-1", "running", job_stage)
     task = issue(1, "Task", issue_stage, "In Progress", "started")
-    assert (superseded(running, task) is not None) is stops
+    assert (superseded(running, task, Workflow()) is not None) is stops
 
 
 async def test_each_stage_gets_its_own_guide_from_the_repo(

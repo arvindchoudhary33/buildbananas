@@ -8,7 +8,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
-from buildbananas.core.models import Issue, role_of, runs_on
+from buildbananas.core.models import Issue, role_of
+from buildbananas.core.workflow import Workflow
 
 # The job writes a heartbeat every 10 s.
 HEARTBEAT_STALE_SECONDS = 60
@@ -115,22 +116,26 @@ def activity(lines: Iterable[str], limit: int = ACTIVITY_LIMIT) -> tuple[Activit
     return tuple(reversed(calls[-limit:]))
 
 
-def superseded(job: Job, issue: Issue | None) -> str | None:
+def superseded(job: Job, issue: Issue | None, workflow: Workflow) -> str | None:
     """Why a job that is still going should stop, now that Linear has moved on."""
     # A missing issue may only be outside the fetched page, so it is left alone.
     if not job.active or issue is None:
         return None
     if issue.closed:
         return f"superseded: {issue.identifier} is {issue.status}"
-    if issue.stage != job.state.stage and not handing_on(issue.stage, job.state.stage):
+    if issue.stage != job.state.stage and not handing_on(
+        workflow, issue.stage, job.state.stage
+    ):
         return f"superseded: stage is now {issue.stage}"
     return None
 
 
-def handing_on(issue_stage: str, job_stage: str) -> bool:
+def handing_on(workflow: Workflow, issue_stage: str, job_stage: str) -> bool:
     """The job is moving the task on to the stage it runs next, and Linear or the
     job's file has not caught up yet."""
-    return job_stage == runs_on(issue_stage) or issue_stage == runs_on(job_stage)
+    return job_stage == workflow.runs_on(
+        issue_stage
+    ) or issue_stage == workflow.runs_on(job_stage)
 
 
 def shown(job: Job, issue: Issue) -> bool:

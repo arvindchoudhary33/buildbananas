@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from buildbananas.core.jobs import JobState, Steer, stop_note
-from buildbananas.core.models import STAGES, Comment, Issue
+from buildbananas.core.models import ROLES, Comment, Issue
 from buildbananas.core.settings import SettingsError, read_settings
 from buildbananas.core.stream import Progress
 from buildbananas.core.workflow import ConfigError, Workflow
@@ -301,8 +301,8 @@ def main(argv: list[str] | None = None) -> None:
     identifier, stage = args
     if not SAFE_NAME.fullmatch(identifier):
         sys.exit(f"Not an issue identifier: {identifier!r}")
-    if stage not in STAGES:
-        sys.exit(f"Stage must be one of {', '.join(STAGES)}, got {stage!r}")
+    if stage not in ROLES:
+        sys.exit(f"Stage must be one of {', '.join(ROLES)}, got {stage!r}")
     job = Job(default_root(), identifier, stage)
     sys.exit(0 if asyncio.run(job.run()) else 1)
 

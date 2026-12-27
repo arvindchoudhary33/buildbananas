@@ -262,7 +262,14 @@ def project_entry_from(data: Json) -> ProjectEntry:
 
 
 def workflow_from(data: Json) -> Workflow:
-    return built(Workflow, data)
+    """JSON has lists where a workflow holds tuples."""
+    if not isinstance(data, dict):
+        raise WireError("Workflow is not an object")
+    tuples = {
+        key: tuple(value) if isinstance(value, list) else value
+        for key, value in data.items()
+    }
+    return built(Workflow, tuples)
 
 
 def sync_from(data: Json) -> Sync:
