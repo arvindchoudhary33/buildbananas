@@ -571,6 +571,8 @@ def test_setup_asks_for_linear_then_the_guides() -> None:
     assert "new (a new task" in SETUP_REQUEST
     assert "write_config" in SETUP_REQUEST
     assert "create_stage_labels" in SETUP_REQUEST
+    assert '"How to run it" section' in SETUP_REQUEST
+    assert "names of the environment variables" in SETUP_REQUEST
     assert "create it with create_project" in SETUP_REQUEST
     assert "\n2. Write the guides" in SETUP_REQUEST
     brief = console_context("Payments")

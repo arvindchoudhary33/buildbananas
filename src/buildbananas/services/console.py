@@ -62,6 +62,7 @@ SETUP_REQUEST = f"""Set up this project in two steps.
 - Designer: the folder structure, where things belong, how the project designs code and APIs, and the conventions a design must follow.
 - Builder: how code is written here: patterns, shared utilities to reuse, limits such as file size, naming, comments, and the checks to run before handing off.
 - Verifier: exactly which commands check the project (lint, format check, types, tests), how to run them, and what else to check in a change.
+- The builder and verifier guides also end with a "How to run it" section, so an agent can run and check the app without rediscovering how: the command that starts it, the services it needs (database, Redis and the like) and how to start them, and the names of the environment variables it reads, never their values. Take them from the README, compose files, scripts and config, not from a guess; leave out what you cannot find.
 Keep each one short and specific to this repo, with real paths and commands."""
 # The first message of a console opened to shape an idea into a task.
 CLARIFY_REQUEST = """I have an idea for a new task. Before creating anything, talk it through with me: ask what you need to know to make it clear, look at the code where it helps, and point out anything that already exists or conflicts with it. When I say so, propose a title and a description (what it is, why it is needed, what done looks like) and create it with new_task.
