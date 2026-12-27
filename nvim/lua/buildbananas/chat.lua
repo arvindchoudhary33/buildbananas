@@ -75,11 +75,14 @@ local function show_status(s)
   end
 end
 
+local ask_question
+
 local function take_state(s, state)
   if state and state.status then
     s.status = state.status
     show_status(s)
   end
+  ask_question(s, state)
 end
 
 local function edit(s, fn)
@@ -120,6 +123,10 @@ local function apply(s, line)
         block(buf, { "-- " .. note }, true)
       end)
     end
+  elseif kind == "final_ready" then
+    edit(s, function(buf)
+      block(buf, { "-- the final passed its check: <localleader>p posts it" }, true)
+    end)
   elseif kind == "chat_closed" then
     edit(s, function(buf)
       block(buf, { "-- chat closed: " .. line.error }, true)
@@ -203,6 +210,69 @@ local function ask_console(s, snapshot)
   end)
 end
 
+--- Answers the first question the console waits on, then asks the next. A dismissed
+--- prompt answers no: the agent waits for an answer, and no never writes anything.
+function ask_question(s, chat)
+  local question = chat and chat.questions and chat.questions[1]
+  if not question or s.asking then
+    return
+  end
+  s.asking = true
+  local prompt = question.title .. ": " .. question.text
+  vim.ui.select({ "Yes", "No" }, { prompt = prompt }, function(choice)
+    s.asking = false
+    if session ~= s then
+      return
+    end
+    s.bananad:call("chat.answer", { project = s.project, question = question.id, yes = choice == "Yes" }, function(err, state)
+      if err then
+        -- Another front end answered it first.
+        vim.notify(err.message, vim.log.levels.WARN)
+        return
+      end
+      if session == s then
+        ask_question(s, state)
+      end
+    end)
+  end)
+end
+
+local function final(s)
+  s.bananad:call("chat.final", { project = s.project }, function(err, state)
+    if err then
+      return vim.notify(err.message, vim.log.levels.ERROR)
+    end
+    take_state(s, state)
+    if state.final_ready then
+      vim.notify("The final is ready: post it with <localleader>p")
+    else
+      vim.notify("Asked for the final: it is checked when it arrives")
+    end
+  end)
+end
+
+local function post(s)
+  s.bananad:call("action.check", { project = s.project, command = "post" }, function(err, check)
+    if err then
+      return vim.notify(err.message, vim.log.levels.ERROR)
+    end
+    if check.problem then
+      return vim.notify(check.problem, vim.log.levels.WARN)
+    end
+    vim.ui.select({ "Yes", "No" }, { prompt = check.confirm }, function(choice)
+      if choice ~= "Yes" or session ~= s then
+        return
+      end
+      s.bananad:call("chat.post", { project = s.project }, function(post_err)
+        if post_err then
+          return vim.notify(post_err.message, vim.log.levels.ERROR)
+        end
+        vim.notify("Posting the final…")
+      end)
+    end)
+  end)
+end
+
 local function send(s)
   local text = table.concat(vim.api.nvim_buf_get_lines(s.input, 0, -1, false), "\n")
   if text:match("^%s*$") then
@@ -249,18 +319,19 @@ local function scratch(name)
   return buf
 end
 
---- Opens the task's chat, or joins it when it is already the open one.
----@param bananad buildbananas.Client
----@param project string
----@param issue table
-function M.open(bananad, project, issue)
+local HINT = " Enter send · Ctrl-j new line · Ctrl-c (normal mode) stop the reply · <localleader>f final · <localleader>p post"
+
+--- The two buffers and their windows, keys and cleanup; `name` is the chat's, `issue`
+--- its task, or nil for the console.
+local function new_session(bananad, project, name, issue)
   M.close()
   local s = {
     bananad = bananad,
     project = project,
-    identifier = issue.identifier,
-    transcript = scratch("buildbananas://chat/" .. issue.identifier),
-    input = scratch("buildbananas://message/" .. issue.identifier),
+    identifier = issue and issue.identifier or "console",
+    console = issue == nil,
+    transcript = scratch("buildbananas://chat/" .. name),
+    input = scratch("buildbananas://message/" .. name),
     status = "opening",
   }
   session = s
@@ -278,7 +349,7 @@ function M.open(bananad, project, issue)
   vim.api.nvim_win_set_buf(0, s.input)
   vim.wo[0].wrap = true
   vim.wo[0].winfixheight = true
-  vim.wo[0].winbar = " Enter send · Ctrl-j new line · Ctrl-c (normal mode) stop the reply"
+  vim.wo[0].winbar = HINT
 
   local function map(mode, lhs, fn, buf, desc)
     vim.keymap.set(mode, lhs, fn, { buffer = buf, desc = desc })
@@ -287,12 +358,16 @@ function M.open(bananad, project, issue)
   map({ "n", "i" }, "<C-s>", function() send(s) end, s.input, "Send message")
   map("n", "<C-c>", function() interrupt(s) end, s.input, "Interrupt the reply")
   map("n", "q", M.close, s.transcript, "Close chat")
-  local views = require("buildbananas.view")
   for _, buf in ipairs({ s.transcript, s.input }) do
-    for lhs, view in pairs({ ["<localleader>d"] = "design", ["<localleader>l"] = "log", ["<localleader>g"] = "diff" }) do
-      map("n", lhs, function()
-        views[view](bananad, project, issue)
-      end, buf, "Task " .. view)
+    map("n", "<localleader>f", function() final(s) end, buf, "Ask for the final")
+    map("n", "<localleader>p", function() post(s) end, buf, "Post the final")
+    if issue then
+      local views = require("buildbananas.view")
+      for lhs, view in pairs({ ["<localleader>d"] = "design", ["<localleader>l"] = "log", ["<localleader>g"] = "diff" }) do
+        map("n", lhs, function()
+          views[view](bananad, project, issue)
+        end, buf, "Task " .. view)
+      end
     end
   end
   vim.api.nvim_create_autocmd("BufWipeout", {
@@ -304,17 +379,25 @@ function M.open(bananad, project, issue)
       end
     end,
   })
+  return s
+end
 
-  local function failed(err)
-    vim.notify(err.message, vim.log.levels.ERROR)
-    if session == s then
-      M.close()
-    end
+local function failed(s, err)
+  vim.notify(err.message, vim.log.levels.ERROR)
+  if session == s then
+    M.close()
   end
+end
 
+--- Opens the task's chat, or joins it when it is already the open one.
+---@param bananad buildbananas.Client
+---@param project string
+---@param issue table
+function M.open(bananad, project, issue)
+  local s = new_session(bananad, project, issue.identifier, issue)
   bananad:call("subscribe", { project = project }, function(err, snapshot)
     if err then
-      return failed(err)
+      return failed(s, err)
     end
     if session ~= s then
       return
@@ -333,6 +416,42 @@ function M.open(bananad, project, issue)
         if open_err.message:find(NO_STAGE_CHAT, 1, true) then
           return ask_console(s, snapshot)
         end
+        return no_chat(s, open_err)
+      end
+      take_state(s, state)
+    end)
+  end)
+end
+
+--- Opens the project's console, the chat across every task. With `idea`, a fresh
+--- console talks it through before creating a task.
+---@param bananad buildbananas.Client
+---@param project string
+---@param idea string?
+function M.open_console(bananad, project, idea)
+  local s = new_session(bananad, project, "console", nil)
+  bananad:call("subscribe", { project = project }, function(err, snapshot)
+    if err then
+      return failed(s, err)
+    end
+    if session ~= s then
+      return
+    end
+    if snapshot.chat.open and snapshot.chat.console and not idea then
+      for _, line in ipairs(snapshot.transcript) do
+        apply(s, line)
+      end
+      take_state(s, snapshot.chat)
+    end
+    local method, params = "chat.console", { project = project }
+    if idea then
+      method, params = "chat.clarify", { project = project, idea = idea }
+    end
+    bananad:call(method, params, function(open_err, state)
+      if session ~= s then
+        return
+      end
+      if open_err then
         return no_chat(s, open_err)
       end
       take_state(s, state)
