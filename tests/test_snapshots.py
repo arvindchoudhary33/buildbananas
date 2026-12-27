@@ -202,6 +202,12 @@ def test_help_search(make_app, snap_compare) -> None:
     assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
 
 
+def test_the_action_menu(make_app, snap_compare) -> None:
+    app = make_app()
+    keys = ("j", "j", "j", "j", "j", "enter")
+    assert snap_compare(app, terminal_size=WIDE, run_before=settled(app, *keys))
+
+
 def test_cached_tasks_while_refreshing(
     make_app, snap_compare, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

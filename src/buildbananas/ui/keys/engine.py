@@ -17,6 +17,7 @@ class Mode(Enum):
     CONFIRM = "CONFIRM"
     HELP = "HELP"
     CHATS = "CHATS"
+    MENU = "MENU"
 
 
 @dataclass(frozen=True)

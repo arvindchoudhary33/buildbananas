@@ -7,7 +7,7 @@ import pytest
 from bananad_harness import served, state_root
 from conftest import NOW, SAMPLE, issue, job, wait_for
 from textual import events
-from textual.widgets import Input, Markdown, Static
+from textual.widgets import Input, Markdown, OptionList, Static
 
 from buildbananas.bananad.client import NOT_RUNNING, Client
 from buildbananas.core.commands import COMMANDS
@@ -29,6 +29,7 @@ from buildbananas.ui.keyed_screen import (
     WHICH_KEY_DELAY,
 )
 from buildbananas.ui.widgets import toast as toast_module
+from buildbananas.ui.widgets.action_menu import ActionMenuScreen
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.command_line import CommandLine
 from buildbananas.ui.widgets.decide_view import ActionLine, DecideView
@@ -688,6 +689,46 @@ async def test_run_asks_before_starting_an_agent(
         await pilot.press("s", "y")
         await wait_for(pilot, lambda: bool(started))
         assert started == ["PRE-364"]
+
+
+async def test_enter_on_a_task_lists_its_actions_and_runs_one(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("j", "j", "j", "j", "j", "enter")
+        menu = app.screen
+        assert isinstance(menu, ActionMenuScreen)
+        ids = [command.id for command, _ in menu.entries]
+        assert "run" in ids and "approve" not in ids
+        assert app.project_screen.keys.mode.value == "MENU"
+        await pilot.press(*["j"] * ids.index("run"), "enter")
+        await pilot.pause()
+        await pilot.pause()
+        assert question(app) == "Run the designer on PRE-364? Sets In Progress."
+        assert app.project_screen.keys.mode.value == "CONFIRM"
+
+
+async def test_a_click_on_an_action_runs_it(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("j", "j", "j", "j", "j", "enter")
+        ids = [command.id for command, _ in app.screen.entries]
+        await pilot.click(OptionList, offset=(4, ids.index("run")))
+        await pilot.pause()
+        await pilot.pause()
+        assert question(app) == "Run the designer on PRE-364? Sets In Progress."
+
+
+async def test_escape_closes_the_action_menu_and_runs_nothing(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(120, 30)) as pilot:
+        await loaded(app, pilot)
+        await pilot.press("j", "j", "j", "j", "j", "enter", "escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, ActionMenuScreen)
+        assert app.project_screen.keys.mode.value == "NORMAL"
+        assert app.project_screen.store.jobs == {}
 
 
 async def test_without_bananad_the_tui_says_how_to_start_it(tmp_path: Path) -> None:

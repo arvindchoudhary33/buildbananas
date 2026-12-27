@@ -382,7 +382,15 @@ COMMANDS = (
         "previous task that needs you",
         ("prev",),
     ),
-    Command("open", MOVE, (BOARD,), ("l", "<CR>"), "open task, or fold", ("open",)),
+    Command("open", MOVE, (BOARD,), ("l",), "open task, or fold", ("open",)),
+    Command(
+        "actions",
+        MOVE,
+        (BOARD,),
+        ("<CR>",),
+        "what the task can do now, or fold",
+        ("actions",),
+    ),
     Command("open_project", MOVE, (OVERVIEW,), ("l", "<CR>"), "open the project"),
     Command(
         "focus_board",
@@ -795,6 +803,31 @@ def resolve(commands: tuple[Command, ...], text: str) -> tuple[Command, str | No
     if arg and not command.arg:
         raise CommandLineError(f"{command.names[0]} takes no argument")
     return command, arg
+
+
+# The task commands the action menu lists, in order, when they are available.
+MENU = (
+    "open",
+    "chat",
+    "run",
+    "cancel",
+    "approve",
+    "reject",
+    "comment",
+    "close_task",
+    "copy_id",
+    "copy_url",
+    "copy_branch",
+    "copy_commit",
+    "open_linear",
+)
+
+
+def menu_commands(ctx: Context) -> list[Command]:
+    """What the task in `ctx` can do in its current state, in menu order."""
+    by_id = {c.id: c for c in COMMANDS}
+    commands = (by_id[i] for i in MENU)
+    return [c for c in commands if c.available(ctx) is None]
 
 
 def scoped(

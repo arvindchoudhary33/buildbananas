@@ -32,9 +32,11 @@ from buildbananas.core.commands import (
     PANES,
     PROMPT,
     SEARCH,
+    Command,
     CommandLineError,
     Context,
     has_stage_chat,
+    menu_commands,
     resolve,
     scoped,
 )
@@ -70,7 +72,7 @@ from buildbananas.state.store import (
     TaskCreated,
 )
 from buildbananas.state.view import View, load_view, save_view
-from buildbananas.ui.board_rows import DONE, TaskRow
+from buildbananas.ui.board_rows import DONE, TaskRow, stage_name
 from buildbananas.ui.keyed_screen import CANCELLED, KeyedScreen, check_handlers
 from buildbananas.ui.keys.engine import (
     KeyEngine,
@@ -78,6 +80,7 @@ from buildbananas.ui.keys.engine import (
     Unbound,
 )
 from buildbananas.ui.keys.tokens import display
+from buildbananas.ui.widgets.action_menu import ActionMenuScreen
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.chat_dock import ChatDock
 from buildbananas.ui.widgets.chat_input import ChatInput
@@ -143,6 +146,7 @@ class ProjectScreen(KeyedScreen):
             "prev_group": lambda count, _: self.board.hop(-1, count or 1),
             "next_group": lambda count, _: self.board.hop(1, count or 1),
             "open": lambda *_: self.open_row(),
+            "actions": lambda *_: self.open_actions(),
             "fold": lambda *_: self.fold(),
             "section": lambda *_: self.fold(),
             "unfold_all": lambda *_: self.fold_all(False),
@@ -531,6 +535,27 @@ class ProjectScreen(KeyedScreen):
             self.focus_pane(DETAIL)
         else:
             self.board.toggle_fold()
+
+    def open_actions(self) -> None:
+        issue = self.highlighted_issue()
+        if issue is None or not isinstance(self.board.row, TaskRow):
+            self.board.toggle_fold()
+            return
+        entries = [
+            (command, self.key_for(command.id))
+            for command in menu_commands(self.context())
+        ]
+        self.keys.enter(Mode.MENU)
+        self.refresh_status_line()
+        title = f"{issue.identifier} · {stage_name(issue.stage)}"
+        self.app.push_screen(ActionMenuScreen(title, entries), self.action_chosen)
+
+    def action_chosen(self, command: Command | None) -> None:
+        self.keys.enter(Mode.NORMAL)
+        self.refresh_status_line()
+        self.app.call_later(self.dialog_closed)
+        if command is not None:
+            self.app.call_later(self.dispatch, command)
 
     def fold(self) -> None:
         """za folds the group in the task list, or the section in the workspace."""
