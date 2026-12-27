@@ -81,6 +81,7 @@ class StatusLine(Static):
         self.mode = "NORMAL"
         self.subject = ""
         self.pending = ""
+        self.hint = ""
 
     def on_mount(self) -> None:
         self.unsubscribe = self.store.subscribe(self.on_store)
@@ -93,8 +94,8 @@ class StatusLine(Static):
         if not isinstance(event, Notice | JobEnded):
             self.refresh()
 
-    def show_state(self, mode: str, subject: str, pending: str) -> None:
-        self.mode, self.subject, self.pending = mode, subject, pending
+    def show_state(self, mode: str, subject: str, pending: str, hint: str = "") -> None:
+        self.mode, self.subject, self.pending, self.hint = mode, subject, pending, hint
         self.refresh()
 
     def style_of(self, tone: str):
@@ -128,6 +129,8 @@ class StatusLine(Static):
         parts = []
         if self.pending:
             parts.append((0, Text(self.pending, self.style_of("bright"))))
+        if self.hint:
+            parts.append((5, Text(self.hint)))
         if label:
             parts.append((3, Text(label, self.style_of("stale") if stale else "")))
         parts += [(1, need), (2, work), (4, Text("? help"))]

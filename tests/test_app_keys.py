@@ -146,6 +146,15 @@ async def test_tab_cycles_panes_through_the_engine(make_app) -> None:
         assert app.project_screen.focused_pane() == "detail"
 
 
+async def test_the_status_line_hints_the_keys_of_the_pane(make_app) -> None:
+    app = make_app()
+    async with app.run_test(size=(160, 30)) as pilot:
+        await loaded(app, pilot)
+        assert "j move · l open · / filter" in status_line(app)
+        await pilot.press("ctrl+w", "l")
+        assert "j scroll · h back · L tab" in status_line(app)
+
+
 async def test_pane_moves(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(120, 30)) as pilot:
@@ -1540,7 +1549,7 @@ async def test_a_click_on_a_widget_that_just_went_away_is_ignored(
 
 
 def chip(app: BuildBananasApp) -> str:
-    return status_line(app)
+    return app.project_screen.query_one(StatusLine).left().plain
 
 
 def board_keys(board: Board) -> list[str]:

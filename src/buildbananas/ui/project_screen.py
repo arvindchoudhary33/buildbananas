@@ -77,6 +77,7 @@ from buildbananas.ui.keys.engine import (
     Mode,
     Unbound,
 )
+from buildbananas.ui.keys.tokens import display
 from buildbananas.ui.widgets.board import Board
 from buildbananas.ui.widgets.chat_dock import ChatDock
 from buildbananas.ui.widgets.chat_input import ChatInput
@@ -95,6 +96,13 @@ PANE_TARGETS = {BOARD: "#board", DETAIL: "#detail-body", CHAT: "#chat-input"}
 NO_FOLDS = "Nothing to fold in the chat"
 # Commands a project screen runs: those of its panes, and those that work anywhere.
 PROJECT_COMMANDS = scoped(COMMANDS, (GLOBAL, *PANES, SEARCH, PROMPT))
+
+
+HINTS = {
+    BOARD: (("down", "move"), ("open", "open"), ("search", "filter")),
+    DETAIL: (("down", "scroll"), ("back", "back"), ("next_tab", "tab")),
+    CHAT: (("focus_board", "tasks"), ("close_chat", "close")),
+}
 
 
 class ProjectScreen(KeyedScreen):
@@ -418,8 +426,29 @@ class ProjectScreen(KeyedScreen):
             issue = self.highlighted_issue()
             subject = issue.identifier if issue else ""
         self.query_one(StatusLine).show_state(
-            self.keys.mode.value, subject, self.keys.pending
+            self.keys.mode.value, subject, self.keys.pending, self.key_hint()
         )
+
+    def key_hint(self) -> str:
+        """The keys that matter where the focus is, from the keymap in use."""
+        pane = self.focused_pane()
+        if pane is None or self.keys.mode in (Mode.COMMAND, Mode.SEARCH):
+            return ""
+        if pane == CHAT and self.keys.mode is Mode.INSERT:
+            wanted = (("send", "send"), ("interrupt", "stop"))
+            tail = ["Esc leave"]
+        else:
+            wanted = HINTS[pane]
+            tail = []
+        first = {
+            b.command: display(b.sequences[0])
+            for b in self.keys.bindings
+            if b.sequences
+        }
+        shown = [
+            f"{first[command]} {label}" for command, label in wanted if command in first
+        ]
+        return " · ".join(shown + tail)
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
         # Shutting down removes the widgets, and focus moves as each one goes.
