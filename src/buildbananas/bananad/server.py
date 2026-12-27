@@ -166,7 +166,7 @@ class Project:
             workflow,
             repo,
             Store(workflow),
-            Cache(project_folder(cache_root, workflow.project)),
+            Cache(project_folder(cache_root, workflow.project, repo)),
             state_root,
             settings.stall_minutes,
             self.spawner,

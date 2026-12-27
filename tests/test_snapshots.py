@@ -211,7 +211,11 @@ def test_the_action_menu(make_app, snap_compare) -> None:
 def test_cached_tasks_while_refreshing(
     make_app, snap_compare, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    cache = Cache(project_folder(tmp_path / "cache", "Agent Workflow Harness"))
+    cache = Cache(
+        project_folder(
+            tmp_path / "cache", "Agent Workflow Harness", str(tmp_path / "repo")
+        )
+    )
     cache.save_issues(SAMPLE, NOW - 900)
     app = make_app()
 

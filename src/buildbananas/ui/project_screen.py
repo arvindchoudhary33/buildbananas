@@ -232,7 +232,7 @@ class ProjectScreen(KeyedScreen):
 
     @property
     def view_folder(self) -> Path:
-        return project_folder(self.view_root, self.workflow.project)
+        return project_folder(self.view_root, self.workflow.project, self.repo)
 
     @property
     def board(self) -> Board:

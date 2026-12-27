@@ -23,7 +23,7 @@ LONG_HANDOFF = Comment(
 
 
 def view_folder(tmp_path: Path) -> Path:
-    return project_folder(tmp_path / "state", PROJECT)
+    return project_folder(tmp_path / "state", PROJECT, str(tmp_path / "repo"))
 
 
 def serve_handoff(monkeypatch: pytest.MonkeyPatch) -> None:

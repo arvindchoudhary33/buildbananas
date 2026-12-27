@@ -3,6 +3,7 @@
 A file that is missing, corrupt or from another version reads as an empty dict.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -23,8 +24,11 @@ def slug(project: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", project.lower()).strip("-") or "project"
 
 
-def project_folder(root: Path, project: str) -> Path:
-    return root / slug(project)
+def project_folder(root: Path, project: str, repo: str | None) -> Path:
+    """One folder per repo: two repos on one Linear project must not share a cache."""
+    where = os.path.realpath(repo) if repo else ""
+    digest = hashlib.sha1(where.encode()).hexdigest()[:8]
+    return root / f"{slug(project)}-{digest}"
 
 
 def read_json(path: Path, version: int) -> dict:

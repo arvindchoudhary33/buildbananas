@@ -1,4 +1,5 @@
 import json
+import re
 import time
 from pathlib import Path
 
@@ -13,14 +14,19 @@ from buildbananas.ui.widgets.status_line import sync_label
 
 @pytest.fixture
 def cache(tmp_path: Path) -> Cache:
-    return Cache(project_folder(tmp_path / "cache", "Agent Workflow Harness"))
+    return Cache(project_folder(tmp_path / "cache", "Agent Workflow Harness", None))
 
 
-def test_project_folder_is_a_slug(tmp_path: Path) -> None:
-    assert project_folder(tmp_path, "Agent Workflow Harness").name == (
-        "agent-workflow-harness"
-    )
-    assert project_folder(tmp_path, "../..").name == "project"
+def test_project_folder_is_a_slug_and_a_repo(tmp_path: Path) -> None:
+    name = project_folder(tmp_path, "Agent Workflow Harness", "/work/a").name
+    assert re.fullmatch(r"agent-workflow-harness-[0-9a-f]{8}", name)
+    assert project_folder(tmp_path, "../..", None).name.startswith("project-")
+
+
+def test_two_repos_on_one_project_get_their_own_folders(tmp_path: Path) -> None:
+    first = project_folder(tmp_path, "Same", "/work/a")
+    assert first != project_folder(tmp_path, "Same", "/work/b")
+    assert first == project_folder(tmp_path, "Same", "/work/a")
 
 
 def test_issues_round_trip(cache: Cache) -> None:
@@ -76,7 +82,7 @@ def test_write_failure_is_a_cache_error(tmp_path: Path) -> None:
     blocker = tmp_path / "cache"
     blocker.write_text("a file where the folder should be")
     with pytest.raises(WriteError):
-        Cache(project_folder(blocker, "p")).save_issues(SAMPLE, 1.0)
+        Cache(project_folder(blocker, "p", None)).save_issues(SAMPLE, 1.0)
 
 
 def test_sync_label() -> None:

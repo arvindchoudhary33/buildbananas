@@ -23,7 +23,7 @@ OLD_HANDOFF = Comment("bot", "**[designer]**\n\nOld design.", "2026-11-30T10:00:
 
 
 def cache_for(tmp_path: Path) -> Cache:
-    return Cache(project_folder(tmp_path / "cache", PROJECT))
+    return Cache(project_folder(tmp_path / "cache", PROJECT, str(tmp_path / "repo")))
 
 
 def serve(monkeypatch: pytest.MonkeyPatch, issues: list[Issue]) -> None:
