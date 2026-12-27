@@ -102,7 +102,12 @@ PROJECT_COMMANDS = scoped(COMMANDS, (GLOBAL, *PANES, SEARCH, PROMPT))
 
 
 HINTS = {
-    BOARD: (("down", "move"), ("open", "open"), ("search", "filter")),
+    BOARD: (
+        ("down", "move"),
+        ("open", "open"),
+        ("new_task", "new"),
+        ("search", "filter"),
+    ),
     DETAIL: (("down", "scroll"), ("back", "back"), ("next_tab", "tab")),
     CHAT: (("focus_board", "tasks"), ("close_chat", "close")),
 }

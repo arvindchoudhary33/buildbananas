@@ -151,7 +151,7 @@ async def test_the_status_line_hints_the_keys_of_the_pane(make_app) -> None:
     app = make_app()
     async with app.run_test(size=(160, 30)) as pilot:
         await loaded(app, pilot)
-        assert "j move · l open · / filter" in status_line(app)
+        assert "j move · l open · o new · / filter" in status_line(app)
         await pilot.press("ctrl+w", "l")
         assert "j scroll · h back · L tab" in status_line(app)
 
