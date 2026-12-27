@@ -57,11 +57,12 @@ def job_json(job: Job) -> Json:
     return {**asdict(job), "active": job.active}
 
 
-def snapshot(project: ProjectService, key: str) -> Json:
+def snapshot(project: ProjectService, key: str, linked: bool) -> Json:
     """Everything a front end shows, to start from before events arrive."""
     store = project.store
     return {
         "project": key,
+        "linked": linked,
         "workflow": asdict(project.tasks.workflow),
         "issues": [issue_json(issue) for issue in store.issues.values()],
         "jobs": {i: job_json(job) for i, job in store.jobs.items()},

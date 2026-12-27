@@ -23,6 +23,11 @@ def config_path(repo: str) -> Path:
     return project_file(repo, CONFIG_NAME)
 
 
+def is_linked(repo: str) -> bool:
+    """Whether the repo has said which Linear project it belongs to."""
+    return config_path(repo).is_file()
+
+
 def read_workflow(repo: str | None) -> Workflow:
     """The repo's workflow; the defaults when there is no repo or no config file."""
     if not repo:

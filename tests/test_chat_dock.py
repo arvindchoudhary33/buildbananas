@@ -1035,6 +1035,35 @@ async def test_setup_opens_the_console_with_the_setup_request(
         assert tools["type"] == "sdk"
 
 
+async def test_an_unlinked_repo_asks_to_be_set_up_and_yes_opens_the_setup(
+    make_app, chats: Chats
+) -> None:
+    app = make_app(linked=False)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await wait_for(pilot, lambda: app.question is not None)
+        assert "not linked to a Linear project" in str(
+            app.question.query_one("#question-text", Static).render()
+        )
+        assert app.project_screen.board.issue is None
+        await pilot.press("y")
+        dock = app.project_screen.chat_dock
+        await wait_for(pilot, lambda: dock.chat.state == "open")
+        assert dock.chat.console
+        assert dock.input.text == SETUP_REQUEST
+
+
+async def test_no_to_the_setup_leaves_an_empty_board(make_app, chats: Chats) -> None:
+    app = make_app(linked=False)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await wait_for(pilot, lambda: app.question is not None)
+        await pilot.press("n")
+        await pilot.pause()
+        assert app.question is None
+        assert not app.project_screen.chats.is_open
+        assert app.project_screen.board.issue is None
+        assert app.project_screen.store.issues == {}
+
+
 async def test_console_from_the_command_line_is_ready_to_type(
     chat_app, chats: Chats
 ) -> None:

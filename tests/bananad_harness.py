@@ -20,7 +20,9 @@ from buildbananas.bananad.client import Client
 from buildbananas.bananad.protocol import LINE_LIMIT, METHOD_NOT_FOUND
 from buildbananas.bananad.server import Daemon, Project
 from buildbananas.core.models import Comment, Issue
+from buildbananas.core.workflow import Workflow
 from buildbananas.services import tasks as tasks_module
+from buildbananas.services.config import config_path, write_config
 from buildbananas.ui.app import BuildBananasApp
 
 TODO = issue(2, "Two", "design")
@@ -91,12 +93,20 @@ PONG = {
 }
 
 
+def link(repo: Path) -> None:
+    """Give the repo a config.toml, as a repo set up for Linear has; without
+    one it is unlinked and shows no tasks."""
+    if not config_path(str(repo)).exists():
+        write_config(str(repo), Workflow(team="Pre"))
+
+
 @pytest.fixture
 async def running(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, short_dir: Path
 ) -> AsyncIterator[Running]:
     repo = tmp_path / "repo"
     repo.mkdir()
+    link(repo)
 
     async def main_worktree(folder: str) -> str | None:
         return str(repo) if folder.startswith(str(repo)) else None
@@ -205,8 +215,12 @@ def make_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         issues: Sequence[Issue] = SAMPLE,
         settings: dict[str, str] | None = None,
         start: bool = True,
+        linked: bool = True,
     ) -> BuildBananasApp:
-        """`start`: on the repo's board, or else on the list of every project."""
+        """`start`: on the repo's board, or else on the list of every project.
+        `linked`: the repo has a config.toml, as a repo set up for Linear does."""
+        if linked:
+            link(repo)
 
         async def fetch_issues(
             api_key: str, project: str, team: str | None

@@ -286,6 +286,8 @@ class RemoteProject:
         self.commands = {command.id: command for command in COMMANDS}
         self.client: Client | None = None
         self.key: str | None = None
+        # False: the repo has no config.toml, so it shows no tasks.
+        self.linked = True
         # Where the selected task's log was read up to: task, job run, offset.
         self.log_read: tuple[str, float, int] | None = None
         # Events that came before the snapshot they follow was loaded.
@@ -331,6 +333,7 @@ class RemoteProject:
 
     def load(self, snapshot: Json) -> None:
         store = self.store
+        self.linked = snapshot["linked"]
         store.workflow = wire.workflow_from(snapshot["workflow"])
         sync = wire.sync_from(snapshot["sync"])
         store.set_jobs({i: wire.job_from(job) for i, job in snapshot["jobs"].items()})

@@ -271,10 +271,30 @@ class ProjectScreen(KeyedScreen):
             self.pop_until_active()
             self.dismiss(str(error))
             return
+        if not self.project.linked:
+            self.ask_to_set_up()
+            return
         self.action_refresh()
         # On a widget, not the app: an app timer outlives the widgets at shutdown.
         self.board.set_interval(VIEW_SAVE_INTERVAL, self.save_view)
         self.board.set_interval(JOB_POLL_INTERVAL, self.follow_log)
+
+    def ask_to_set_up(self) -> None:
+        self.open_question(
+            f"Set up {self.folder}?",
+            f"{self.folder} is not linked to a Linear project, so it shows no tasks. "
+            "Set it up now?",
+            False,
+            self.set_up_answered,
+        )
+
+    def set_up_answered(self, reply: str | None) -> None:
+        self.close_question()
+        self.app.call_later(self.dialog_closed)
+        if reply is None:
+            self.notify(f"Run :setup to link {self.folder} to a Linear project")
+            return
+        self.prefill_console(SETUP_REQUEST)
 
     def follow_log(self) -> None:
         self.spawn(self.project.follow_log, "log", exclusive=True, fatal=False)

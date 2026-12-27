@@ -47,7 +47,7 @@ from buildbananas.core.settings import Settings, SettingsError, read_settings
 from buildbananas.core.transcript import transcript
 from buildbananas.core.workflow import ConfigError, Workflow
 from buildbananas.services.chat_service import ChatService, Line
-from buildbananas.services.config import read_workflow
+from buildbananas.services.config import is_linked, read_workflow
 from buildbananas.services.linear import LinearError
 from buildbananas.services.project import ACTION_ERRORS, ACTIONS, ProjectService
 from buildbananas.services.tasks import TaskService, Work
@@ -158,6 +158,8 @@ class Project:
         counts_changed: Callable[[], None],
     ) -> None:
         self.key = repo
+        # An unlinked repo shows no tasks: it would be another project's.
+        self.linked = is_linked(repo)
         self.poll_seconds = poll_seconds
         self.counts_changed = counts_changed
         self.spawner = Spawner(self.failed)
@@ -190,8 +192,9 @@ class Project:
         return self.service.chats
 
     def start(self) -> None:
-        self.tasks.load_cache()
-        self.tasks.refresh()
+        if self.linked:
+            self.tasks.load_cache()
+            self.tasks.refresh()
         self._poller = asyncio.create_task(self._poll())
 
     async def _poll(self) -> None:
@@ -464,7 +467,7 @@ class Daemon:
 
     async def project_open(self, _: Connection, params: Mapping[str, Any]) -> Any:
         project = await self.open(text(params, "path"))
-        return wire.snapshot(project.service, project.key)
+        return wire.snapshot(project.service, project.key, project.linked)
 
     async def open(self, path: str) -> Project:
         if not os.path.isabs(path):
@@ -577,14 +580,16 @@ class Daemon:
         return self.issue(project, params) if params.get("task") is not None else None
 
     async def project_refresh(self, _: Connection, params: Mapping[str, Any]) -> Any:
-        self.project(params).tasks.refresh()
+        project = self.project(params)
+        if project.linked:
+            project.tasks.refresh()
         return None
 
     async def subscribe(self, connection: Connection, params: Mapping[str, Any]) -> Any:
         project = self.project(params)
         # No await between the snapshot and joining, so no event falls between.
         project.subscribers.add(connection)
-        return wire.snapshot(project.service, project.key)
+        return wire.snapshot(project.service, project.key, project.linked)
 
     async def unsubscribe(
         self, connection: Connection, params: Mapping[str, Any]

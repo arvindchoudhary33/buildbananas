@@ -35,6 +35,7 @@ from buildbananas.core.models import Issue
 from buildbananas.services import chat_service as chat_service_module
 from buildbananas.services import tasks as tasks_module
 from buildbananas.services.chat import TextChunk
+from buildbananas.services.config import config_path
 from buildbananas.services.worktree import ensure_worktree
 from buildbananas.state.chat_files import ChatRecord, chat_path, save_chat
 from buildbananas.state.job_files import EVENTS_FILE, job_folder
@@ -57,6 +58,20 @@ async def test_a_project_opens_with_its_tasks(running: Running) -> None:
     again = await client.call("project.open", path=str(running.repo))
     assert {i["identifier"] for i in again["issues"]} == {"PRE-2", "PRE-3"}
     assert again["issues"][0]["stage"] == "design"
+
+
+async def test_an_unlinked_repo_opens_with_no_tasks_and_never_asks_linear(
+    running: Running,
+) -> None:
+    config_path(str(running.repo)).unlink()
+    client = await running.client()
+    snapshot = await client.call("project.open", path=str(running.repo))
+    assert snapshot["linked"] is False
+    await client.call("project.refresh", project=str(running.repo))
+    await asyncio.sleep(0.05)
+    again = await client.call("project.open", path=str(running.repo))
+    assert again["issues"] == []
+    assert again["sync"]["source"] != "live"
 
 
 async def test_a_path_outside_a_repo_is_refused(running: Running) -> None:
